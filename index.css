@@ -1,10 +1,12 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap');
+
 body
 {
 	display: block;
 	background-color: lightblue;
 	padding: 0;
 	margin: 0;
-	font-family: Monaco;
+	font-family: Monaco, 'JetBrains Mono', monospace;
 	line-height: 1.6;
 }
 header
@@ -21,7 +23,7 @@ h1
 {
 	color: black;
 	margin: 0;
-	font-family: Monaco;
+	font-family: Monaco, 'JetBrains Mono', monospace;
 	font-size: 32px;
 }
 p
@@ -63,7 +65,7 @@ a:hover
 	border: 2px solid black;
 	color: black;
 	text-decoration: none;
-	font-family: Monaco;
+	font-family: Monaco, 'JetBrains Mono', monospace;
 	font-size: 14px;
 	transition: all 0.2s ease;
 }
@@ -88,3 +90,16 @@ main
 	font-size: 14px;
 	margin-top: 40px;
 }
+.theme-btn { cursor: pointer; line-height: inherit; }
+
+/* Dark mode */
+html.dark { color-scheme: dark; }
+html.dark body { background-color: #0e1824; color: #eaf2f5; }
+html.dark header { background-color: #0e1824; }
+html.dark h1 { color: #eaf2f5; }
+html.dark p, html.dark ul { color: #cfe0e8; }
+html.dark a { color: #6aadff; }
+html.dark a:hover { color: #8fc4ff; }
+html.dark .button { background-color: #1e2a38; border-color: #2c3e50; color: #eaf2f5; }
+html.dark .button:hover { background-color: #eaf2f5; color: #0e1824; }
+html.dark .last-updated { color: #8fa6b4; }

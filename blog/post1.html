@@ -10,6 +10,7 @@
     <meta property="og:url" content="https://ryan-ltt.github.io/blog/post1.html">
     <meta name="theme-color" content="#add8e6">
     <meta name="twitter:card" content="summary">
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="blog_post.css">
     <style>
         .concerts-list {
@@ -361,10 +362,33 @@
             outline: 2px solid #888;
             outline-offset: 2px;
         }
+        /* Dark mode */
+        html.dark .concert-card, html.dark .stats-card { background: #1e2a38; border-color: #2c3e50; }
+        html.dark .concert-body, html.dark .stats-body, html.dark .stats-tabs,
+        html.dark .stats-controls { border-color: #2c3e50; }
+        html.dark .stats-tab { border-right-color: #2c3e50; color: #a8bcc8; }
+        html.dark .concert-header:hover, html.dark .stats-header:hover,
+        html.dark .stats-tab:hover:not(.active) { background: #253545; }
+        html.dark .stats-tab.active { background: #eaf2f5; color: #0e1824; }
+        html.dark .concert-venue, html.dark .concert-date, html.dark .stats-summary,
+        html.dark .switch-label { color: #a8bcc8; }
+        html.dark .concert-setlist, html.dark .opener-setlist, html.dark .opener-head,
+        html.dark .stats-row-name { color: #cfe0e8; }
+        html.dark .concert-notes, html.dark .opener-head.opener-nosetlist { color: #8fa6b4; }
+        html.dark .concert-toggle, html.dark .concert-feat, html.dark .openers-label,
+        html.dark .opener-toggle, html.dark .stats-row-count,
+        html.dark .concert-setlist .setlist-encore, html.dark .opener-setlist .setlist-encore,
+        html.dark .concert-setlist .setlist-song::before, html.dark .opener-setlist .setlist-song::before { color: #7d8f9c; }
+        html.dark .concert-notes, html.dark .concert-openers, html.dark .stats-row { border-color: #24303f; }
+        html.dark .switch .track { background: #0e1824; border-color: #8fa6b4; }
+        html.dark .switch .knob { background: #eaf2f5; }
+        html.dark .switch input:checked + .track { background: #eaf2f5; border-color: #eaf2f5; }
+        html.dark .switch input:checked + .track .knob { background: #0e1824; }
     </style>
 </head>
 <body>
     <div class="blog-post">
+        <button class="theme-btn theme-btn-corner" id="themeToggle" onclick="toggleTheme()" title="toggle dark mode">◑</button>
         <a href="/blog/" class="back-link">← back to blog</a>
 
         <h1>all the concerts i've ever been to</h1>

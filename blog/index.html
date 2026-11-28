@@ -10,13 +10,19 @@
     <meta property="og:url" content="https://ryan-ltt.github.io/blog/">
     <meta name="theme-color" content="#add8e6">
     <meta name="twitter:card" content="summary">
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="blog.css">
 </head>
 <body>
-    <a href="/" class="back-link">← back to home</a>
-    
-    <h1>Blog</h1>
-    
+    <header>
+        <h1>Blog</h1>
+        <nav class="nav-buttons">
+            <a href="/" class="button">home</a>
+            <a href="/projects/" class="button">projects</a>
+            <button class="button theme-btn" id="themeToggle" onclick="toggleTheme()" title="toggle dark mode">◑</button>
+        </nav>
+    </header>
+
     <div class="blog-list">
         <div class="blog-entry">
             <div class="blog-date">2026-11-16</div>

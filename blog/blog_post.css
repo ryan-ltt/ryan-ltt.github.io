@@ -15,6 +15,7 @@ body
 	background-color: white;
 	padding: 60px;
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+	position: relative;
 }
 .back-link
 {
@@ -100,6 +101,40 @@ h2
 	padding: 0;
 }
 
+/* Dark mode toggle (top-right corner of the post card) */
+.theme-btn-corner
+{
+	position: absolute;
+	top: 20px;
+	right: 20px;
+	z-index: 1000;
+	padding: 10px 20px;
+	background: white;
+	border: 2px solid black;
+	color: black;
+	font-family: Monaco, 'JetBrains Mono', monospace;
+	font-size: 14px;
+	line-height: 1.6;
+	cursor: pointer;
+	transition: all 0.2s ease;
+}
+.theme-btn-corner:hover { background: black; color: white; }
+html.dark .theme-btn-corner { background: #1e2a38; border-color: #2c3e50; color: #eaf2f5; }
+html.dark .theme-btn-corner:hover { background: #eaf2f5; color: #0e1824; }
+
+/* Dark mode */
+html.dark { color-scheme: dark; }
+html.dark body { background-color: #0e1824; color: #eaf2f5; }
+html.dark .blog-post { background-color: #16202c; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
+html.dark h1, html.dark h2 { color: #eaf2f5; }
+html.dark .post-date, html.dark .back-link { color: #8fa6b4; }
+html.dark .back-link:hover { color: #eaf2f5; }
+html.dark .post-content p { color: #cfe0e8; }
+html.dark .post-content a { color: #6aadff; }
+html.dark .post-content a:hover { color: #8fc4ff; }
+html.dark .post-content code, html.dark .post-content pre { background-color: #1e2a38; }
+html.dark .post-content pre code { background-color: transparent; }
+
 /* phones: less padding and smaller text so more words fit per line */
 @media (max-width: 600px)
 {
@@ -114,6 +149,11 @@ h2
 	.back-link
 	{
 		margin-bottom: 20px;
+	}
+	.theme-btn-corner
+	{
+		top: 10px;
+		right: 10px;
 	}
 	h1
 	{
