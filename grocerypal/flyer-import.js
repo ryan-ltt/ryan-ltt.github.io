@@ -212,33 +212,6 @@ async function friendlyGeminiError(resp) {
     return raw.split('\n')[0]; // first line only — raw errors are very long
 }
 
-// ── Validity date detection from full text (kept for manual fallback) ─────
-const MONTHS  = 'January|February|March|April|May|June|July|August|September|October|November|December';
-const DAYS    = 'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday';
-const ORDINAL = '(?:st|nd|rd|th)?';
-
-function parseValidityRange(text) {
-    const dateAtom = `(?:(?:${DAYS}),?\\s+)?(?:${MONTHS})\\s+\\d{1,2}${ORDINAL}`;
-    const sep  = `(?:\\s+to\\s+|\\s*[–—-]\\s*)`;
-    const year = `(?:,?\\s*(\\d{4}))?`;
-    const re   = new RegExp(`(${dateAtom})${sep}(${dateAtom})${year}`, 'i');
-    const m    = text.match(re);
-    if (!m) return null;
-    const yr   = m[3] || new Date().getFullYear().toString();
-    const from = parseLooseDate(m[1], yr);
-    const to   = parseLooseDate(m[2], yr);
-    if (!from || !to) return null;
-    return { from, to };
-}
-
-function parseLooseDate(str, yr) {
-    const mo   = new RegExp(`(${MONTHS})`, 'i').exec(str);
-    const dayM = /\d{1,2}/.exec(str);
-    if (!mo || !dayM) return null;
-    const d = new Date(`${mo[1]} ${dayM[0]}, ${yr}`);
-    return isNaN(d) ? null : d.toISOString().slice(0, 10);
-}
-
 function prefillChain(text) {
     const lower = text.toLowerCase();
     const chainMap = [

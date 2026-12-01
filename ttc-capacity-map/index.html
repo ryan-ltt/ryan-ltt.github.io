@@ -943,7 +943,6 @@ playBtn.addEventListener("click", () => {
 });
 
 /* ---------- other controls ---------- */
-function setPressed(ids, on) { for (const id of ids) document.getElementById(id).setAttribute("aria-pressed", String(id === on)); }
 
 document.getElementById("open-method").addEventListener("click", () => document.getElementById("method").showModal());
 document.getElementById("close-method").addEventListener("click", () => document.getElementById("method").close());

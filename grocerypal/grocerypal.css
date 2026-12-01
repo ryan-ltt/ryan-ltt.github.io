@@ -990,11 +990,6 @@ main {
     background: #fffbeb;
 }
 
-.warn-flag {
-    color: #d97706;
-    font-size: 16px;
-}
-
 .flyer-submit-row {
     display: flex;
     gap: 12px;

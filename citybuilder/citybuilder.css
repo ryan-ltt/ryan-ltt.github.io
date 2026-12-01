@@ -191,46 +191,6 @@ body.fullscreen #gameCanvas {
 .law-row { cursor: help; }
 .law-row:hover { background: #f5f5f5; }
 
-.tool-btn {
-  width: 100%;
-  padding: 7px 8px;
-  margin: 3px 0;
-  border: 2px solid #000;
-  cursor: pointer;
-  font-family: Monaco, monospace;
-  font-size: 12px;
-  text-align: left;
-  transition: filter 0.1s, box-shadow 0.1s;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  box-sizing: border-box;
-}
-
-.tool-btn:hover {
-  filter: brightness(1.12);
-}
-
-.tool-btn.selected {
-  border-width: 3px;
-  box-shadow: 3px 3px 0px #000;
-}
-
-.tool-swatch {
-  width: 14px;
-  height: 14px;
-  border: 1px solid rgba(0, 0, 0, 0.4);
-  flex-shrink: 0;
-}
-
-.tool-desc {
-  font-size: 11px;
-  font-family: Monaco, monospace;
-  color: #333;
-  margin: 0;
-  line-height: 1.5;
-}
-
 .zoom-row {
   display: flex;
   align-items: center;

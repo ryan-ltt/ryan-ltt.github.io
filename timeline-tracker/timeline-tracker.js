@@ -235,21 +235,6 @@ function stitchWays(ways) {
     return result;
 }
 
-function overpassToGeoJSON(relation) {
-    // Only include actual route ways; exclude platform/stop-area ways which
-    // can be closed loops and cause the stitcher to create visible circles.
-    const nonRouteRoles = new Set(['platform', 'hail_and_ride', 'stop']);
-    const ways = (relation.members || [])
-        .filter(m => m.type === 'way' && m.geometry && m.geometry.length > 0
-                  && !nonRouteRoles.has(m.role));
-    const latLngs = stitchWays(ways);
-    if (latLngs.length === 0) return null;
-    return {
-        type: 'LineString',
-        coordinates: latLngs.map(([lat, lng]) => [lng, lat]), // GeoJSON = [lng, lat]
-    };
-}
-
 // Extract GeoJSON for the segment of a route relation between two stop nodes.
 // OSM route relations list members (stop nodes + way members) in travel order.
 // We find the member-array indices of the entry and exit stop nodes, then keep

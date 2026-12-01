@@ -134,8 +134,7 @@
 				const cashAfter = player.money - price;
 				if (cashAfter < g.minCashReserve * (1 - g.riskAversion * 0.5)) return false;
 				const val = propertyValue(game, pos, g);
-				// buy if perceived value exceeds price scaled by threshold tolerance
-				const willingnessPrice = price * (1 - g.buyThreshold * 0.3 + 0.3);
+				// buy if perceived value is close to price (note: g.buyThreshold is not consulted here)
 				return val >= price * 0.9 && cashAfter >= g.minCashReserve * 0.4 && price <= player.money;
 			},
 

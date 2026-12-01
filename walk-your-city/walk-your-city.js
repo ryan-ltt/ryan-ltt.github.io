@@ -1323,24 +1323,6 @@ async function toggleWay(wayId) {
     updateStatus();
 }
 
-function refreshStreetHeader(streetKey) {
-    const wrap = document.querySelector(`.street-group[data-street-key="${CSS.escape(streetKey)}"]`);
-    if (!wrap) return;
-    const street = cityState.streets.get(streetKey);
-    if (!street) return;
-
-    const { ways } = cityState;
-    const walkedSegs = street.wayIds.filter(id => walks.has(id));
-    const walkedLen = walkedSegs.reduce((s, id) => s + (ways.get(id)?.length_m ?? 0), 0);
-    const allWalked = walkedSegs.length === street.wayIds.length;
-    const someWalked = walkedSegs.length > 0;
-
-    const header = wrap.querySelector('.street-header');
-    header.className = 'street-header' + (allWalked ? ' all-walked' : someWalked ? ' some-walked' : '');
-    header.querySelector('.street-prog').textContent =
-        formatLength(walkedLen) + ' / ' + formatLength(street.totalLengthM);
-}
-
 // --- Fly to segment (mark tab) ---
 function flyToWay(wayId) {
     const w = cityState.ways.get(wayId);

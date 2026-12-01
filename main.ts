@@ -70,14 +70,12 @@ function handleClick(button: HTMLButtonElement) {
   // Update game state
 
   gameState[indexValue] = player;
-  console.log(button.dataset.player);
   turnCount++;
 
   // Then update UI
   updateButtonWithPlayer(button);
 
   // Check win conditions
-  console.log(gameState);
   hasWon = checkWin(gameState);
   if (hasWon) {
     gameText.innerText =

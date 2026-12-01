@@ -782,10 +782,7 @@
 			let bidders = this.activePlayers().map(p => p.id);
 			let highBid = 0;
 			let highBidder = null;
-			let lastRaiseIdx = -1;
-			if (bidders.length <= 1 && bidders.length > 0) {
-				// still run a trivial auction so the single active player can grab it cheaply
-			}
+			// a single active bidder still runs a trivial auction so they can grab it cheaply
 			if (bidders.length === 0) return;
 			let idx = 0;
 			let roundsWithNoRaise = 0;

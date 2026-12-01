@@ -57,11 +57,9 @@ const CHAINS = Object.keys(CHAIN_LABELS);
 function chainIdSuffix(c) { return c.charAt(0).toUpperCase() + c.slice(1); }
 // Fresh price object with every chain null.
 function emptyPrices() { return Object.fromEntries(CHAINS.map(c => [c, null])); }
-const CATEGORIES = ['produce','dairy','meat','bakery','pantry','frozen','household'];
 
 // L/100km per car class (EV handled separately in ¢/km)
 const CAR_FUEL = { small: 7, sedan: 9, suv: 12, truck: 14, hybrid: 5 };
-const EV_CENTS_PER_KM = 2; // default
 
 const OSRM_CAR  = 'https://routing.openstreetmap.de/routed-car/route/v1/driving';
 const OSRM_FOOT = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';

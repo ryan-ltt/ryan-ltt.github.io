@@ -1032,45 +1032,6 @@
 			}
 		}
 
-		/** Returns [{key, label, color, icon, owned, total, complete}] for every color group plus
-		 * rail/utility, for whichever groups this player owns at least one property in - used for
-		 * the at-a-glance icon strip on each player card. */
-		_ownershipSummary(playerId) {
-			const groups = [];
-			for (const groupKey of Object.keys(Board.GROUP_MEMBERS)) {
-				const members = Board.GROUP_MEMBERS[groupKey];
-				const owned = members.filter(pos => this._previewOwner(pos) === playerId).length;
-				if (owned > 0) {
-					groups.push({ key: groupKey, label: groupKey, color: GROUP_COLORS[groupKey], icon: null, owned, total: members.length, complete: owned === members.length });
-				}
-			}
-			const railOwned = Board.RAIL_POSITIONS.filter(pos => this._previewOwner(pos) === playerId).length;
-			if (railOwned > 0) {
-				groups.push({ key: 'rail', label: 'Rails', color: null, icon: TYPE_ICONS.rail, owned: railOwned, total: Board.RAIL_POSITIONS.length, complete: railOwned === Board.RAIL_POSITIONS.length });
-			}
-			const utilOwned = Board.UTILITY_POSITIONS.filter(pos => this._previewOwner(pos) === playerId).length;
-			if (utilOwned > 0) {
-				groups.push({ key: 'utility', label: 'Utilities', color: null, icon: TYPE_ICONS.utility, owned: utilOwned, total: Board.UTILITY_POSITIONS.length, complete: utilOwned === Board.UTILITY_POSITIONS.length });
-			}
-			return groups;
-		}
-
-		/** Preview-aware property count and monopoly count for playerId, honoring this._tradePreview
-		 * the same way _previewOwner does (see _renderPlayers). Kept local to ui.js rather than
-		 * touching strategy.js's countMonopolies/game.js's ownsFullGroup, since those are read by
-		 * bots/sims against real state and must stay untouched by a display-only concern. */
-		_previewPropertyStats(playerId) {
-			let propertyCount = 0, monopolies = 0;
-			for (const posStr of Object.keys(this.game.properties)) {
-				if (this._previewOwner(Number(posStr)) === playerId) propertyCount++;
-			}
-			for (const groupKey of Object.keys(Board.GROUP_MEMBERS)) {
-				const members = Board.GROUP_MEMBERS[groupKey];
-				if (members.every(pos => this._previewOwner(pos) === playerId)) monopolies++;
-			}
-			return { propertyCount, monopolies };
-		}
-
 		// The real Monopoly bank hands each player this exact bill breakdown at game start (not the
 		// generic greedy change-making below, which would give 3x$500 for $1500 - see
 		// _denominateCash), per the standard rulebook: 2x$500, 4x$100, 1x$50, 1x$20, 2x$10, 1x$5,
@@ -3075,14 +3036,6 @@
 		_modalTradeResponse(ctx) {
 			this._negotiationRound = 0;
 			this._showTradeOffer(ctx, ctx.trade, 'initial');
-		}
-
-		/** Human-readable value (to `pid`) of one proposer-framed trade, used for the negotiation
-		 * fairness readouts. Prices properties from pid's own perspective + cash + cards. */
-		_tradeSideValue(pid, props, money, cards, genome) {
-			let v = (money || 0) + (cards || 0) * 60;
-			for (const pos of props) v += estimateAssetValue(this.game, pid, pos, genome || BEST_GENOME);
-			return Math.round(v);
 		}
 
 		/** Shows the current offer on the table to the human, with Accept / Counter / Reject.
