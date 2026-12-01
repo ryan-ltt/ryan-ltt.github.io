@@ -14,6 +14,8 @@ header
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
+	flex-wrap: wrap;
+	gap: 15px;
 	padding: 20px 40px;
 	background-color: lightblue;
 	max-width: 900px;
@@ -88,7 +90,7 @@ main
 .project-grid
 {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
 	gap: 15px;
 }
 .project-card
@@ -163,6 +165,13 @@ main
 	opacity: 0.6;
 }
 .theme-btn { cursor: pointer; line-height: inherit; }
+
+@media (max-width: 480px)
+{
+	header { padding: 20px; }
+	main { padding: 0 20px 40px 20px; }
+	.project-date { font-size: 12px; }
+}
 
 /* Dark mode */
 html.dark { color-scheme: dark; }

@@ -384,6 +384,15 @@
         html.dark .switch .knob { background: #eaf2f5; }
         html.dark .switch input:checked + .track { background: #eaf2f5; border-color: #eaf2f5; }
         html.dark .switch input:checked + .track .knob { background: #0e1824; }
+
+        /* phones: bump the small print up a step so it stays readable */
+        @media (max-width: 600px) {
+            .concert-venue, .concert-date, .concert-setlist, .opener-setlist,
+            .concert-notes, .stats-summary, .stats-tab, .switch-label,
+            .opener-toggle, .opener-head, .stats-row { font-size: 13px; }
+            .concert-feat, .openers-label,
+            .opener-setlist .setlist-encore, .concert-setlist .setlist-encore { font-size: 12px; }
+        }
     </style>
 </head>
 <body>

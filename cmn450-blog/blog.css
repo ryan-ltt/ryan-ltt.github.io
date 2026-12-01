@@ -53,6 +53,12 @@ h1
 	color: var(--ink);
 	margin-bottom: 1.6rem;
 }
+main
+{
+	max-width: 780px;
+	margin: 0 auto;
+	padding: 0 1.5rem 3rem;
+}
 .blog-list
 {
 	display: flex;

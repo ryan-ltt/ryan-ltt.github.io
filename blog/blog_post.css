@@ -135,16 +135,16 @@ html.dark .post-content a:hover { color: #8fc4ff; }
 html.dark .post-content code, html.dark .post-content pre { background-color: #1e2a38; }
 html.dark .post-content pre code { background-color: transparent; }
 
-/* phones: less padding and smaller text so more words fit per line */
+/* phones: less padding so more words fit per line, text kept readable */
 @media (max-width: 600px)
 {
 	body
 	{
-		padding: 12px;
+		padding: 8px;
 	}
 	.blog-post
 	{
-		padding: 24px 18px;
+		padding: 24px 16px;
 	}
 	.back-link
 	{
@@ -173,7 +173,7 @@ html.dark .post-content pre code { background-color: transparent; }
 	}
 	.post-content
 	{
-		font-size: 14px;
+		font-size: 15px;
 		line-height: 1.7;
 	}
 }
