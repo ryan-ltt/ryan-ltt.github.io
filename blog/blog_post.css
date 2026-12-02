@@ -177,3 +177,99 @@ html.dark .post-content pre code { background-color: transparent; }
 		line-height: 1.7;
 	}
 }
+
+/* ---------- votes + comments (feedback.js) ---------- */
+#post-feedback
+{
+	margin-top: 50px;
+	padding-top: 30px;
+	border-top: 2px solid black;
+}
+.votes
+{
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-bottom: 10px;
+}
+.vote-btn, .comment-form button
+{
+	padding: 8px 16px;
+	background: white;
+	border: 2px solid black;
+	color: black;
+	font-family: Monaco, 'JetBrains Mono', monospace;
+	font-size: 14px;
+	cursor: pointer;
+	transition: all 0.2s ease;
+}
+.vote-btn:hover, .comment-form button:hover, .vote-btn.active
+{
+	background: black;
+	color: white;
+}
+.vote-btn:disabled, .comment-form button:disabled { opacity: 0.6; cursor: wait; }
+.comments-list { margin-bottom: 24px; }
+.comment
+{
+	border-left: 3px solid lightblue;
+	padding: 4px 0 4px 14px;
+	margin-bottom: 18px;
+}
+.comment-meta { color: #666666; font-size: 13px; margin-bottom: 4px; }
+.comment-meta strong { color: black; }
+.comment p, .comments-empty
+{
+	margin: 0;
+	color: #333333;
+	line-height: 1.6;
+	white-space: pre-wrap;
+	word-wrap: break-word;
+}
+.comments-empty { color: #666666; font-size: 14px; }
+.comment-form
+{
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.comment-form input, .comment-form textarea
+{
+	padding: 10px;
+	border: 2px solid black;
+	background: white;
+	color: black;
+	font-family: Monaco, 'JetBrains Mono', monospace;
+	font-size: 14px;
+	resize: vertical;
+}
+.comment-form input[name="name"] { max-width: 260px; }
+.comment-form .hp { position: absolute; left: -9999px; }
+.comment-form-row { display: flex; align-items: center; gap: 12px; }
+.comment-status { color: #666666; font-size: 13px; }
+
+html.dark #post-feedback { border-top-color: #2c3e50; }
+html.dark .comment-meta, html.dark .comments-empty, html.dark .comment-status { color: #8fa6b4; }
+html.dark .comment-meta strong { color: #eaf2f5; }
+html.dark .comment p { color: #cfe0e8; }
+html.dark .comment { border-left-color: #2c3e50; }
+html.dark .vote-btn, html.dark .comment-form button,
+html.dark .comment-form input, html.dark .comment-form textarea
+{
+	background: #1e2a38;
+	border-color: #2c3e50;
+	color: #eaf2f5;
+}
+html.dark .vote-btn:hover, html.dark .comment-form button:hover, html.dark .vote-btn.active
+{
+	background: #eaf2f5;
+	color: #0e1824;
+}
+
+@media (max-width: 600px)
+{
+	#post-feedback { margin-top: 32px; padding-top: 20px; }
+	.comment-form input[name="name"] { max-width: none; }
+	.comment-form input, .comment-form textarea { font-size: 16px; } /* stops iOS zoom-on-focus */
+}
