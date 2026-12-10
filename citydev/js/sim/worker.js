@@ -1,6 +1,8 @@
 // The simulation worker (SPEC §11): owns the clock, the people and the trains. The main thread only draws.
 //
 // Messages in:  {type: 'speed', value}  ·  {type: 'pause', value}
+//               {type: 'lines', lines}  (the player's lines, all of them, in rail.json's line format plus
+//                `stops`: definitions of stops not in rail.json; takes effect at once, see setPlayerLines)
 // Messages out: {type: 'ready', anchor, ...}
 //               {type: 'frame', minute, span, people: {n, pos, modes}, trains: {n, pos, lines, loads},
 //                travelling, onTransit}  (2×/s while running; one last one on pause). For people `pos` holds
@@ -10,13 +12,15 @@
 //                metres), so the GPU moves trains along their track between frames at any speed.
 //               {type: 'presence', minute, counts}  (people in each zone right now, real people, hourly)
 //               {type: 'stats', lines: {boardings, onBoard, leftBehind}, modes}  (people today, 1×/s)
+//               {type: 'network', lines, rows, paths, pathRows}  (after an edit: every line, retired ones
+//                flagged, and the path rows of new services to add to the GPU texture)
 //               {type: 'traffic', period, kind, ratios}  (each period: how much slower than free flow each
 //                simulated street is expected to be, 0..255 = 1×..6×, in the order of `trafficEdges` in `ready`)
 
 import { buildPopulation, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
-import { buildNetwork, computePaths, kindOf, pointAt, Trains } from './transit.js';
-import { chooseTrip, KNOBS, MODES, setUpTravel } from './travel.js';
+import { buildNetwork, kindOf, pathJob, pathJobSteps, pointAt, SERVICE_PERIODS, servicePeriodOf, setPlayerLines, Trains } from './transit.js';
+import { chooseTrip, KNOBS, MODES, setUpTravel, transitFrom } from './travel.js';
 import { bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
 import { mulberry32 } from './rng.js';
 import { dateOf, DAY_MIN, GAME_SECONDS_PER_SECOND, START_MINUTE } from './calendar.js';
@@ -38,7 +42,9 @@ let city;
 let net;
 let travel;
 let trains;
-let paths = null;
+let paths = null; // transit path costs for the current service period
+let transitOcc = null; // the current service period: {start, end, kind, period}
+let transitJob = null; // path costs being built: a job with {occ, version, urgent}
 let rng;
 let minute = START_MINUTE;
 let speed = 1;
@@ -64,11 +70,13 @@ let bikeJobState = null;
 let bootMinute = START_MINUTE;
 
 // A background job: a generator run a few steps a tick, paced to end by its deadline (game minute) with time to
-// spare: each tick earns the steps it needs, and runs them while it is under MAX_SLICE_MS. `now` finishes it.
+// spare: each tick earns the steps it needs, and runs them while it is under MAX_SLICE_MS. `now` finishes it;
+// an `urgent` job takes a full slice every tick whatever the speed.
 const job = (steps, total, extra) => ({ steps, total, done: 0, credit: 0, result: undefined, ...extra });
 function runJob(j, deadline, now = false) {
   if (j.result !== undefined) return true;
-  if (!now) {
+  if (j.urgent) j.credit = Infinity;
+  else if (!now) {
     const perTick = Math.max(1e-6, (speed * GAME_SECONDS_PER_SECOND * TICK_MS) / 1000 / 60);
     const ticksLeft = Math.max(1, (deadline - minute) / perTick);
     j.credit += Math.max(0, (2 * (j.total - j.done)) / ticksLeft);
@@ -90,6 +98,11 @@ async function boot() {
     ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json'].map(data));
   city = buildPopulation(zones, buildings, gateways, SEED);
   net = buildNetwork(rail, city.kx, city.ky);
+  transitOcc = transitAt(minute);
+  startTransitJob(transitOcc);
+  runJob(transitJob, 0, true);
+  paths = transitJob.result;
+  transitJob = null;
   travel = setUpTravel(city, net, bikeshare);
   roads = buildRoads(streets, city, gateways.gateways);
   travel.Z = roads.Z;
@@ -118,7 +131,7 @@ async function boot() {
   const b = batches[0];
   while (b.next < b.trips.n && b.trips.depart[b.next] < minute) b.next++;
   trains.start(minute);
-  refreshPaths();
+  setHour();
   postMessage({
     type: 'ready',
     k: K,
@@ -127,8 +140,8 @@ async function boot() {
     roles: Object.fromEntries(ROLES.map((r, i) => [r, city.roleCount[i]])),
     modes: MODES,
     anchor: [AX, AY],
-    ...servicePaths(),
-    lines: net.lines.map((l) => ({ id: l.id, colour: l.colour, mode: l.mode, cap: l.cap })),
+    ...servicePaths(net.services.map((_, v) => v)),
+    lines: lineInfo(),
     trafficEdges: roads.simEdges,
     minute,
   });
@@ -210,8 +223,52 @@ function roadTick() {
   }
 }
 
-function refreshPaths() {
-  paths = computePaths(net, kindOf(minute), Math.floor(minute / 60) % 24, paths);
+// ---------------------------------------------------------------- transit
+const lineInfo = () => net.lines.map((l) => ({ id: l.id, colour: l.colour, mode: l.mode, cap: l.cap, retired: l.retired }));
+
+function transitAt(m) {
+  const day = Math.floor(m / DAY_MIN);
+  const period = servicePeriodOf(Math.floor(m / 60) % 24);
+  const P = SERVICE_PERIODS[period];
+  return { start: day * DAY_MIN + P.from * 60, end: day * DAY_MIN + P.to * 60, kind: kindOf(day * DAY_MIN), period };
+}
+
+function startTransitJob(occ, urgent = false) {
+  transitJob = job(pathJob(net, occ.kind, occ.period), pathJobSteps(net), { occ, version: net.version, urgent });
+}
+
+// The next period's costs are built during this one; after an edit, this period's first.
+function transitTick() {
+  if (minute >= transitOcc.end) {
+    transitOcc = transitAt(minute);
+    const j = transitJob;
+    if (!j || j.occ.start !== transitOcc.start || j.version !== net.version) startTransitJob(transitOcc);
+    runJob(transitJob, 0, true);
+    paths = transitJob.result;
+    transitJob = null;
+  }
+  if (!transitJob) startTransitJob(transitAt(transitOcc.end));
+  const j = transitJob;
+  if (runJob(j, transitOcc.end - 5) && j.occ.start === transitOcc.start) {
+    paths = j.result;
+    transitJob = null;
+  }
+}
+
+// The player's lines changed: new services start running (with vehicles already along them), retired ones
+// stop sending vehicles and their waiting riders find another way; path costs follow within seconds.
+function setLines(defs) {
+  const { added, retired } = setPlayerLines(net, defs);
+  trains.start(minute, added);
+  for (const r of trains.retire(retired)) reroute(r, minute);
+  startTransitJob(transitOcc, true);
+  const rows = servicePaths(added);
+  postMessage({ type: 'network', lines: lineInfo(), rows: added, ...rows }, [rows.paths.buffer]);
+}
+
+function setHour() {
+  travel.kind = kindOf(minute);
+  travel.hour = Math.floor(minute / 60) % 24;
   city.season = dateOf(minute).season;
 }
 
@@ -228,10 +285,11 @@ function tick() {
     trains.leftBehind.fill(0);
   }
   roadTick();
+  transitTick();
   const hour = Math.floor(minute / 60);
   if (hour !== lastHour) {
     lastHour = hour;
-    refreshPaths();
+    setHour();
     presence();
   }
 
@@ -299,8 +357,18 @@ function nextLeg(trip, time) {
     const dir = net.services[l.v].dirs[l.d];
     trip.readyAt = time;
     trip.stop = dir.stops[l.from];
-    trains.wait(dir.node0 + l.from, trip);
+    if (net.services[l.v].retired) reroute(trip, time);
+    else trains.wait(dir.node0 + l.from, trip);
   }
+}
+
+// At a stop whose line no longer runs: the rest of the way by transit if there is one, else a lift.
+function reroute(trip, time) {
+  const legs = transitFrom(travel, paths, trip.stop, trip.tx, trip.ty);
+  if (!legs) { giveUp(trip, time); return; }
+  trip.legs = legs;
+  trip.leg = -1;
+  nextLeg(trip, time);
 }
 
 // Off the platform and on with the rest of the trip by other means: a lift from here to the destination.
@@ -324,13 +392,14 @@ function finish(trip, time) {
   }
 }
 
-// Every service's path resampled every PATH_STEP metres, one row each, for the map's GPU to look up.
+// Services' paths resampled every PATH_STEP metres, one row each (row = service index), for the map's GPU to
+// look up. `rows`: the services to send, in order.
 const PATH_STEP = 20;
 const PATH_WIDTH = 4096; // 82 km a row; the longest service is under 50 km
-function servicePaths() {
-  const rows = net.services.length;
-  const data = new Float32Array(PATH_WIDTH * rows * 2);
-  net.services.forEach((v, r) => {
+function servicePaths(rows) {
+  const data = new Float32Array(PATH_WIDTH * rows.length * 2);
+  rows.forEach((vi, r) => {
+    const v = net.services[vi];
     const length = v.cum[v.cum.length - 1];
     for (let i = 0; i < PATH_WIDTH; i++) {
       const [lon, lat] = pointAt(v, Math.min(length, i * PATH_STEP));
@@ -338,7 +407,7 @@ function servicePaths() {
       data[2 * (r * PATH_WIDTH + i) + 1] = mercY(lat) - AY;
     }
   });
-  return { paths: data, pathWidth: PATH_WIDTH, pathRows: rows, pathStep: PATH_STEP };
+  return { paths: data, pathWidth: PATH_WIDTH, pathRows: net.services.length, pathStep: PATH_STEP };
 }
 
 // Web Mercator (0..1), relative to an anchor near the city so float32 keeps sub-metre precision.
@@ -392,7 +461,7 @@ function frame() {
   }
   const T = trains.list.length;
   const tpos = new Float32Array(4 * T);
-  const tline = new Uint8Array(T);
+  const tline = new Uint16Array(T);
   const tload = new Uint8Array(T);
   let riding = 0;
   trains.list.forEach((tr, i) => {
@@ -416,9 +485,9 @@ function stats() {
   for (const tr of trains.list) onBoard[net.services[tr.v].line] += tr.riders.length * K;
   postMessage({
     type: 'stats',
-    lines: Object.fromEntries(net.lines.map((l, i) => [l.id, {
+    lines: Object.fromEntries(net.lines.flatMap((l, i) => (l.retired ? [] : [[l.id, {
       boardings: trains.boardings[i], onBoard: onBoard[i], leftBehind: trains.leftBehind[i],
-    }])),
+    }]]))),
     modes: Object.fromEntries(MODES.map((m, i) => [m, modesToday[i]])),
   });
 }
@@ -433,6 +502,7 @@ onmessage = (e) => {
   const m = e.data;
   if (m.type === 'speed') speed = m.value;
   if (m.type === 'pause') paused = m.value;
+  if (m.type === 'lines' && city) setLines(m.lines);
 };
 
 boot().catch((err) => postMessage({ type: 'error', message: err.message }));

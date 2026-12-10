@@ -17,7 +17,7 @@
 //
 // Legs: {move: true, mode, fx, fy, tx, ty, min} (lon/lat) or the transit legs from transit.legsBetween.
 
-import { DETOUR, WALK_M_PER_MIN, WEIGHT, legsBetween, stopsNear } from './transit.js';
+import { DETOUR, WALK_M_PER_MIN, WEIGHT, headway, legsBetween, pathCost, stopsNear } from './transit.js';
 import { NO_ROUTE } from './roads.js';
 
 export const MODES = ['walk', 'bike', 'car', 'lift', 'transit'];
@@ -101,7 +101,6 @@ function dockNear(T, x, y) {
 // The cheapest stop pair for a trip: {cost, a, b, ma, mb} (generalized minutes), or null.
 function bestTransit(T, paths, fx, fy, tx, ty, fromStop, toStop) {
   const { net } = T;
-  const S = net.S;
   const near = (x, y, fixed) => (fixed >= 0 ? [[fixed, 0]] : stopsNear(net, x, y));
   const A = near(fx * net.kx, fy * net.ky, fromStop);
   if (!A.length) return null;
@@ -112,11 +111,17 @@ function bestTransit(T, paths, fx, fy, tx, ty, fromStop, toStop) {
     const ca = (WEIGHT.walk * DETOUR * ma) / WALK_M_PER_MIN;
     for (const [b, mb] of B) {
       if (a === b) continue;
-      const c = ca + paths.D[a * S + b] + (WEIGHT.walk * DETOUR * mb) / WALK_M_PER_MIN - WEIGHT.transfer;
+      const c = ca + pathCost(paths, a, b) + (WEIGHT.walk * DETOUR * mb) / WALK_M_PER_MIN - WEIGHT.transfer;
       if (c < Infinity && (!best || c < best.cost)) best = { cost: c, a, b, ma, mb };
     }
   }
   return best;
+}
+
+// Every vehicle on the path runs this hour (path costs are per service period; a line may stop for part of it).
+function runningNow(T, legs) {
+  for (const l of legs) if (l.ride && headway(T.net, l.v, T.kind, T.hour) === Infinity) return false;
+  return true;
 }
 
 // The fare for a transit path: one fare a trip (2-hour transfers, One Fare with GO), GO and UP by distance.
@@ -242,22 +247,31 @@ function evaluate(T, paths, trips, j) {
   const t = bestTransit(T, paths, fx, fy, tx, ty, -1, -1);
   if (t) {
     t.legs = legsBetween(net, paths, t.a, t.b);
-    if (t.legs) options.push(['transit', t.cost + fareOf(T, t.legs, age, metres) / vot + K.asc.transit, 0, t]);
+    if (t.legs && runningNow(T, t.legs)) options.push(['transit', t.cost + fareOf(T, t.legs, age, metres) / vot + K.asc.transit, 0, t]);
   }
   return { options, done, move };
 }
 
 function transitTrip(T, paths, t, trips, j) {
-  const { net, city } = T;
-  const inner = t.legs ?? legsBetween(net, paths, t.a, t.b);
+  const { city } = T;
   const o = trips.fromGate[j] >= 0 ? city.nz + trips.fromGate[j] : trips.fromZone[j];
   const d = trips.toGate[j] >= 0 ? city.nz + trips.toGate[j] : trips.toZone[j];
-  if (!inner) return { mode: M.lift, o, d, legs: [{ move: true, mode: M.lift, fx: trips.fx[j], fy: trips.fy[j], tx: trips.tx[j], ty: trips.ty[j], min: 15 }] };
+  const fx = trips.fx[j]; const fy = trips.fy[j]; const tx = trips.tx[j]; const ty = trips.ty[j];
+  const legs = transitLegs(T, paths, t, fx, fy, tx, ty);
+  if (!legs) return { mode: M.lift, o, d, legs: [{ move: true, mode: M.lift, fx, fy, tx, ty, min: 15 }] };
+  return { mode: M.transit, o, d, legs };
+}
+
+// The legs of a transit trip from (fx, fy) to (tx, ty) via stops t.a and t.b, or null if none runs now.
+function transitLegs(T, paths, t, fx, fy, tx, ty) {
+  const { net } = T;
+  const inner = t.legs ?? legsBetween(net, paths, t.a, t.b);
+  if (!inner || !runningNow(T, inner)) return null;
   const sa = net.stops[t.a];
   const sb = net.stops[t.b];
-  const walk = (fx, fy, tx, ty, m) => ({ move: true, mode: M.walk, fx, fy, tx, ty, min: (DETOUR * m) / WALK_M_PER_MIN });
+  const walk = (x0, y0, x1, y1, m) => ({ move: true, mode: M.walk, fx: x0, fy: y0, tx: x1, ty: y1, min: (DETOUR * m) / WALK_M_PER_MIN });
   const legs = [];
-  if (t.ma > 0) legs.push(walk(trips.fx[j], trips.fy[j], sa.lon, sa.lat, t.ma));
+  if (t.ma > 0) legs.push(walk(fx, fy, sa.lon, sa.lat, t.ma));
   for (const l of inner) {
     if (l.walk) {
       const a = net.stops[l.a];
@@ -265,6 +279,14 @@ function transitTrip(T, paths, t, trips, j) {
       legs.push(walk(a.lon, a.lat, b.lon, b.lat, Math.hypot(a.x - b.x, a.y - b.y)));
     } else legs.push(l);
   }
-  if (t.mb > 0) legs.push(walk(sb.lon, sb.lat, trips.tx[j], trips.ty[j], t.mb));
-  return { mode: M.transit, o, d, legs };
+  if (t.mb > 0) legs.push(walk(sb.lon, sb.lat, tx, ty, t.mb));
+  return legs;
+}
+
+// A rider at a stop whose next vehicle no longer runs (a line changed or removed): the rest of the trip by
+// transit from there, or null.
+export function transitFrom(T, paths, stop, tx, ty) {
+  const s = T.net.stops[stop];
+  const t = bestTransit(T, paths, s.lon, s.lat, tx, ty, stop, -1);
+  return t ? transitLegs(T, paths, t, s.lon, s.lat, tx, ty) : null;
 }

@@ -14,7 +14,7 @@ const DATA = path.join(here, '..', 'data', 'toronto');
 const SIM = pathToFileURL(path.join(here, '..', 'js', 'sim')).href + '/';
 const { buildPopulation, K } = await import(SIM + 'population.js');
 const { planDay } = await import(SIM + 'trips.js');
-const { buildNetwork, computePaths } = await import(SIM + 'transit.js');
+const { buildNetwork, computePaths, SERVICE_PERIODS, servicePeriodOf } = await import(SIM + 'transit.js');
 const { setUpTravel, chooseTrip, KNOBS } = await import(SIM + 'travel.js');
 const { buildRoads, skimJob, bikeJob, Flows, PERIODS, periodOf, encodeSlowdown, roadsKey } = await import(SIM + 'roads.js');
 const { mulberry32 } = await import(SIM + 'rng.js');
@@ -37,8 +37,8 @@ city.season = 0; // the game opens in spring
 
 const out = { roads: roadsKey(roads), days: DAYS, built: new Date().toISOString().slice(0, 10), slowdown: {} };
 for (const [kind, day] of Object.entries(KINDS)) {
-  const paths = [];
-  for (let h = 0; h < 24; h++) paths.push(computePaths(net, kind, h, paths[h - 1]));
+  const paths = SERVICE_PERIODS.map((_, p) => computePaths(net, kind, p));
+  T.kind = kind;
   const times = PERIODS.map(() => roads.t0.slice());
   let flows = PERIODS.map(() => null);
   for (let it = 0; it < DAYS; it++) {
@@ -58,7 +58,8 @@ for (const [kind, day] of Object.entries(KINDS)) {
       const h = Math.floor(trips.depart[j] / 60) % 24;
       const p = periodOf(h);
       T.carSkim = skims[p];
-      const c = chooseTrip(T, paths[h], trips, j, rng);
+      T.hour = h;
+      const c = chooseTrip(T, paths[servicePeriodOf(h)], trips, j, rng);
       if (c.mode === 2) { flows[p].add(c.o, c.d, K); cars++; }
       else if (c.mode === 3) flows[p].add(c.o, c.d, K * KNOBS.liftVehicles);
     }

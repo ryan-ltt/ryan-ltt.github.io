@@ -247,6 +247,8 @@ async function boot() {
     } else if (m.type === 'stats') {
       lastStats = m;
       if (selected) updateLineLive(panel, m.lines[selected]);
+    } else if (m.type === 'network') {
+      movers?.setNetwork(m);
     } else if (m.type === 'traffic') {
       traffic?.update(m.ratios);
       const kind = { weekday: 'weekday', saturday: 'Saturday', sunday: 'Sunday' }[m.kind] ?? m.kind;

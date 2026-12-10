@@ -104,8 +104,7 @@ export class Movers {
     this.map = map;
     this.anchor = ready.anchor;
     this.modeRGB = ready.modes.map((m) => hex(MODE_STYLE[m][1]));
-    this.lineRGB = ready.lines.map((l) => hex(l.colour));
-    this.lineKind = Uint8Array.from(ready.lines, (l) => (l.mode === 'streetcar' ? 2 : 1));
+    this.setLines(ready.lines);
     // Load ramp for train outlines, 0..255.
     this.loadRGBA = new Uint8Array(256 * 4);
     for (let i = 0; i < 256; i++) {
@@ -150,6 +149,8 @@ export class Movers {
     };
     // Service paths, one row each: points every `pathStep` metres.
     this.pathStep = ready.pathStep;
+    this.pathWidth = ready.pathWidth;
+    this.pathData = ready.paths; // kept to grow the texture when lines are added
     this.pathTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.pathTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, ready.pathWidth, ready.pathRows, 0, gl.RG, gl.FLOAT, ready.paths);
@@ -183,6 +184,25 @@ export class Movers {
     const c = this.map.getCanvas();
     this.canvas.width = c.width;
     this.canvas.height = c.height;
+  }
+
+  setLines(lines) {
+    this.lineRGB = lines.map((l) => hex(l.colour));
+    this.lineKind = Uint8Array.from(lines, (l) => (l.mode === 'streetcar' || l.mode === 'bus' ? 2 : 1));
+  }
+
+  // Lines were added or changed: new colours, and the new services' path rows.
+  setNetwork(m) {
+    this.setLines(m.lines);
+    const w = 2 * this.pathWidth;
+    const data = new Float32Array(w * m.pathRows);
+    data.set(this.pathData.subarray(0, Math.min(this.pathData.length, data.length)));
+    m.rows.forEach((row, i) => data.set(m.paths.subarray(i * w, (i + 1) * w), row * w));
+    this.pathData = data;
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.pathTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, this.pathWidth, m.pathRows, 0, gl.RG, gl.FLOAT, data);
+    this.draw();
   }
 
   setSpeed(speed) {
