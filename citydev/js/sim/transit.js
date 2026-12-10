@@ -1,6 +1,7 @@
 // Transit (SPEC §5.3, §5.4, §12.1): the network, frequency-based path costs, and the vehicles that actually run.
 //
-// Network: stops, lines, and each line's services (a path with ordered stops, run in one or both directions).
+// Network: stops, lines, and each line's services (a path with ordered stops, run in one or both directions;
+// a bus route's two directions are one-way services, oneWay 'out' and 'back', as they may use different streets).
 // It is append-only while the game runs: stops, lines and services keep their index for good, and a line that
 // is changed or removed is retired (no more departures, no longer offered) and, if changed, added again as a
 // new line. So trip legs, vehicles and waiting riders can hold indices across edits.
@@ -21,11 +22,19 @@ import { dateOf } from './calendar.js';
 export const MODE = {
   subway: { cruiseKmh: 40, dwellMin: 0.5, accessM: 1200, label: 'train' },
   lrt: { cruiseKmh: 28, dwellMin: 0.4, accessM: 1000, label: 'train' },
-  streetcar: { cruiseKmh: 16, dwellMin: 0.35, accessM: 600, label: 'streetcar' },
+  // Streetcars and buses on streets run at the congested road speed (see profileOf) when their streets are known;
+  // cruiseKmh is the fallback.
+  streetcar: { cruiseKmh: 16, dwellMin: 0.35, accessM: 600, label: 'streetcar', road: { maxKmh: 50, accelMin: 0.25 } },
   regional: { cruiseKmh: 70, dwellMin: 1, accessM: 1500, label: 'train' },
-  bus: { cruiseKmh: 20, dwellMin: 0.3, accessM: 500, label: 'bus' }, // until buses use road times (M3 stage 3)
+  bus: { cruiseKmh: 20, dwellMin: 0.3, accessM: 500, label: 'bus', road: { maxKmh: 60, accelMin: 0.25 } },
 };
 export const WALK_M_PER_MIN = 80;
+const ROAD_CRUISE = 0.85; // share of the speed limit kept between stops (signals, merging, pulling out)
+const DEFAULT_KMH = 40; // streets with no speed limit in the data
+const SIGNAL_MIN = 0.25; // average wait at a traffic signal (some are green)
+const SERVICE_TO_ROAD = [3, 0, 1, 2, 3]; // service period -> road period (roads.js PERIODS)
+// Streetcars on their own right-of-way (Harbourfront, Spadina, St. Clair): no car traffic in their way.
+const OWN_WAY = new Set(['509', '510', '512']);
 export const DETOUR = 1.3; // street distance per straight-line metre
 export const WEIGHT = { walk: 2, wait: 2, transfer: 5 };
 const TRANSFER_WALK_M = 300;
@@ -73,7 +82,7 @@ export function setPlayerLines(net, defs) {
     for (const s of def.stops ?? []) if (!net.info.has(s.id)) net.info.set(s.id, s);
     const hash = JSON.stringify([def.mode, def.vehicle, def.tripsPerHour, def.services]);
     const cur = net.lines.find((l) => l.player && !l.retired && l.id === def.id);
-    if (cur && cur.hash === hash) { keep.add(cur); continue; }
+    if (cur && cur.hash === hash) { keep.add(cur); Object.assign(cur, { name: def.name, colour: def.colour }); continue; }
     const li = addLine(net, def, hash);
     keep.add(net.lines[li]);
     added.push(...net.lines[li].services);
@@ -107,8 +116,9 @@ function addLine(net, l, hash = null) {
     const st = sv.stops.map(([id]) => stopOf(net, id));
     const at = sv.stops.map(([, d]) => d);
     const v = net.services.length;
+    const road = sv.road ? roadOf(sv.road) : null;
     const dirs = [];
-    for (const d of sv.loop ? [0] : [0, 1]) {
+    for (const d of sv.loop || sv.oneWay ? [0] : [0, 1]) {
       const order = st.map((_, k) => k);
       if (d === 1) order.reverse();
       const s = order.map((k) => st[k]);
@@ -120,15 +130,128 @@ function addLine(net, l, hash = null) {
         depart.push(arrive[k] + m.dwellMin);
       }
       // node0: this direction's first route stop, a stable key for riders waiting at its stops.
-      dirs.push({ stops: s, pos, arrive, depart, node0: net.routeStops });
+      const dir = { stops: s, pos, arrive, depart, node0: net.routeStops, roadAt: road ? order.map((k) => road.stopAt[k]) : null };
+      dirs.push(dir);
       net.routeStops += s.length;
       net.dirRefs.push([v, dirs.length - 1]);
     }
-    net.services.push({ line: li, path, cum, loop: sv.loop, dirs, share: 1, retired: false });
+    const service = { line: li, path, cum, loop: sv.loop, oneWay: sv.oneWay ?? null, dirs, share: 1, retired: false, road };
+    net.services.push(service);
+    if (road) freeProfiles(net, service);
     line.services.push(v);
   }
-  for (const v of line.services) net.services[v].share = 1 / line.services.length;
+  // A line's frequency is shared among its services: those running both ways together, and one-way services
+  // (a bus route's outbound and inbound, which may use different streets) per direction.
+  const group = (v) => net.services[v].oneWay ?? 'both';
+  for (const v of line.services) net.services[v].share = 1 / line.services.filter((u) => group(u) === group(v)).length;
   return li;
+}
+
+// A service's streets: {edges (street edge ids, in order), ends (metres along at each edge's end), stopAt (each
+// stop's metres along, in the service's stop order), signals (metres along of each traffic signal)}, in its own
+// road coordinates.
+const roadOf = (r) => ({ edges: Int32Array.from(r.edges), ends: Float64Array.from(r.ends), stopAt: Float64Array.from(r.stopAt),
+  signals: Float64Array.from(r.signals ?? []) });
+
+// Give road-running services their streets after the network is built (streetcars, matched by the worker):
+// Map service -> road (see roadOf). Services not in the map keep their timetable.
+export function attachRoads(net, roads) {
+  for (const [v, r] of roads) {
+    const sv = net.services[v];
+    sv.road = roadOf(r);
+    sv.dirs.forEach((dir, d) => {
+      dir.roadAt = d === 0 ? sv.road.stopAt : Float64Array.from(sv.road.stopAt).reverse();
+      dir.prof = null;
+    });
+    freeProfiles(net, sv);
+  }
+  finalize(net);
+}
+
+// Minutes to the end of each of a road's edges for a vehicle of `mode` (ratio: slowdown per street edge, or null
+// for free flow).
+function roadClock(net, road, mode, ratio) {
+  const { len, kmh } = net.streets;
+  const max = MODE[mode].road.maxKmh;
+  const T = new Float64Array(road.edges.length);
+  let t = 0;
+  let prev = 0;
+  for (let i = 0; i < road.edges.length; i++) {
+    const e = road.edges[i];
+    const v = Math.min(max, (kmh[e] || DEFAULT_KMH) * ROAD_CRUISE);
+    t += ((road.ends[i] - prev) / 1000 / v) * 60 * (ratio ? ratio[e] : 1);
+    prev = road.ends[i];
+    T[i] = t;
+  }
+  return T;
+}
+
+// Minutes from the road's start to metres x along it, with SIGNAL_MIN for each signal before x.
+function clockAt(road, T, x) {
+  const { ends, signals } = road;
+  let n = 0;
+  while (n < signals.length && signals[n] < x) n++;
+  const wait = n * SIGNAL_MIN;
+  let lo = 0;
+  let hi = ends.length - 1;
+  if (x <= 0) return 0;
+  if (x >= ends[hi]) return T[hi] + wait;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (ends[mid] < x) lo = mid + 1; else hi = mid; }
+  const e0 = lo ? ends[lo - 1] : 0;
+  const t0 = lo ? T[lo - 1] : 0;
+  return t0 + ((T[lo] - t0) * (x - e0)) / (ends[lo] - e0 || 1) + wait;
+}
+
+// Arrival and departure minutes at each stop of a direction on its road.
+function roadTimes(net, sv, dir, ratio) {
+  const mode = net.lines[sv.line].mode;
+  const m = MODE[mode];
+  const T = roadClock(net, sv.road, mode, ratio);
+  const arrive = [0];
+  const depart = [0];
+  for (let k = 1; k < dir.stops.length; k++) {
+    const run = Math.abs(clockAt(sv.road, T, dir.roadAt[k]) - clockAt(sv.road, T, dir.roadAt[k - 1]));
+    arrive.push(depart[k - 1] + run + m.road.accelMin);
+    depart.push(arrive[k] + m.dwellMin);
+  }
+  return { arrive, depart };
+}
+
+// End-to-end minutes on a road (roadOf's shape, stops at road.stopAt) for vehicles leaving in this period, for the
+// route tool's estimates.
+export function roadRunMinutes(net, mode, road, kind, period) {
+  const r = roadOf(road);
+  const rr = net.roadRatio?.(kind, SERVICE_TO_ROAD[period]);
+  const T = roadClock(net, r, mode, rr?.ratio ?? null);
+  const m = MODE[mode];
+  const n = r.stopAt.length;
+  return Math.abs(clockAt(r, T, r.stopAt[n - 1]) - clockAt(r, T, r.stopAt[0])) + (n - 1) * m.road.accelMin + Math.max(0, n - 2) * m.dwellMin;
+}
+
+// Free-flow times become the default timetable (used when no congestion is known).
+function freeProfiles(net, sv) {
+  if (!net.streets) return;
+  for (const dir of sv.dirs) Object.assign(dir, roadTimes(net, sv, dir, null));
+}
+
+// A direction's timetable for vehicles leaving in this kind of day and service period: {arrive, depart}
+// (minutes from leaving the first stop). On streets, from the period's congested road times (net.roadRatio,
+// set by the worker; cached until those change); otherwise the fixed one.
+export function profileOf(net, v, d, kind, period) {
+  const sv = net.services[v];
+  const dir = sv.dirs[d];
+  if (!sv.road || !net.streets || !net.roadRatio) return dir;
+  const line = net.lines[sv.line];
+  const rp = SERVICE_TO_ROAD[period];
+  const rr = OWN_WAY.has(line.id) ? null : net.roadRatio(kind, rp);
+  const key = `${kind}:${rp}`;
+  const epoch = rr?.epoch ?? 0;
+  if (!dir.prof) dir.prof = new Map();
+  const hit = dir.prof.get(key);
+  if (hit && hit.epoch === epoch) return hit;
+  const p = { epoch, ...roadTimes(net, sv, dir, rr?.ratio ?? null) };
+  dir.prof.set(key, p);
+  return p;
 }
 
 function stopOf(net, id) {
@@ -246,7 +369,13 @@ export function stopsNear(net, x, y) {
 // every SOURCES_PER_STEP stops. The result holds its own snapshot of the network arrays, so it stays valid
 // (for the stops and routes it knew) after later edits.
 export function* pathJob(net, kind, period) {
-  const { S, nR, R0, rStop, rT, SR0, SR, w0, W, dirRefs } = net;
+  const { S, nR, R0, rStop, SR0, SR, w0, W, dirRefs } = net;
+  // Stop times for vehicles leaving in this period (congested, on streets).
+  const rT = new Float32Array(R0[nR]);
+  for (let r = 0; r < nR; r++) {
+    const prof = profileOf(net, dirRefs[r][0], dirRefs[r][1], kind, period);
+    for (let k = 0; k < R0[r + 1] - R0[r]; k++) rT[R0[r] + k] = prof.arrive[k];
+  }
   const board = new Float32Array(nR);
   for (let r = 0; r < nR; r++) {
     const h = periodHeadway(net, dirRefs[r][0], kind, period);
@@ -410,6 +539,24 @@ export class Trains {
     this.queues = new Map(); // route node -> riders waiting there for that service direction
     this.boardings = new Float64Array(net.lines.length); // people, today
     this.leftBehind = new Float64Array(net.lines.length); // people left on the platform at least once, today
+    this.stopBoardings = new Float64Array(net.stops.length); // people, today
+  }
+
+  // Start a new day's counts.
+  newDay() {
+    this.boardings.fill(0);
+    this.leftBehind.fill(0);
+    this.stopBoardings.fill(0);
+  }
+
+  // People waiting at stop s now.
+  waitingAt(s) {
+    let n = 0;
+    for (const [v, d] of this.net.dirRefs) {
+      const dir = this.net.services[v].dirs[d];
+      for (let k = 0; k < dir.stops.length; k++) if (dir.stops[k] === s) n += this.queues.get(dir.node0 + k)?.length ?? 0;
+    }
+    return n * this.k;
   }
 
   // Vehicles already on the line when the game starts (or a line opens): dispatch from a full trip ago.
@@ -419,12 +566,10 @@ export class Trains {
         this.next.push({ v: vi, d: di, t: minute - d.arrive[d.stops.length - 1] });
       });
     }
-    const n = this.net.lines.length;
-    if (this.boardings.length < n) {
-      const grow = (a) => { const b = new Float64Array(n); b.set(a); return b; };
-      this.boardings = grow(this.boardings);
-      this.leftBehind = grow(this.leftBehind);
-    }
+    const grow = (a, n) => { if (a.length >= n) return a; const b = new Float64Array(n); b.set(a); return b; };
+    this.boardings = grow(this.boardings, this.net.lines.length);
+    this.leftBehind = grow(this.leftBehind, this.net.lines.length);
+    this.stopBoardings = grow(this.stopBoardings, this.net.stops.length);
   }
 
   // A retired service sends no more vehicles; those on the road finish their run. Returns riders still waiting
@@ -459,15 +604,17 @@ export class Trains {
         // Room in agents: capacity / K, rounded up or down in proportion so small vehicles average right.
         const cap = net.lines[net.services[n.v].line].cap / this.k;
         const room = Math.max(1, Math.floor(cap + ((n.t * 7.31) % 1)));
-        this.list.push({ v: n.v, d: n.d, t0: n.t, k: 0, riders: [], room });
+        // The vehicle keeps the timetable for when it leaves (traffic of that period).
+        const prof = profileOf(net, n.v, n.d, kindOf(n.t), servicePeriodOf(Math.floor(n.t / 60) % 24));
+        this.list.push({ v: n.v, d: n.d, t0: n.t, k: 0, riders: [], room, arrive: prof.arrive, depart: prof.depart });
         n.t += h;
       }
     }
     const still = [];
     for (const tr of this.list) {
       const dir = net.services[tr.v].dirs[tr.d];
-      while (tr.k < dir.stops.length && tr.t0 + dir.arrive[tr.k] <= minute) {
-        this.atStop(tr, dir, tr.t0 + dir.arrive[tr.k], onAlight);
+      while (tr.k < dir.stops.length && tr.t0 + tr.arrive[tr.k] <= minute) {
+        this.atStop(tr, dir, tr.t0 + tr.arrive[tr.k], onAlight);
         tr.k++;
       }
       if (tr.k < dir.stops.length) still.push(tr);
@@ -506,6 +653,7 @@ export class Trains {
     }
     this.boardings[line] += boarded * this.k;
     this.leftBehind[line] += left * this.k;
+    this.stopBoardings[dir.stops[k]] += boarded * this.k;
     this.queues.set(dir.node0 + k, waiting);
   }
 
@@ -516,12 +664,12 @@ export class Trains {
     const rel = t - tr.t0;
     const last = dir.stops.length - 1;
     let k = Math.max(1, tr.k);
-    while (k <= last && dir.arrive[k] <= rel) k++;
+    while (k <= last && tr.arrive[k] <= rel) k++;
     if (k > last) return dir.pos[last];
     const p = k - 1;
     let m = dir.pos[p];
-    if (rel > dir.depart[p]) {
-      const f = Math.min(1, (rel - dir.depart[p]) / (dir.arrive[k] - dir.depart[p]));
+    if (rel > tr.depart[p]) {
+      const f = Math.min(1, (rel - tr.depart[p]) / (tr.arrive[k] - tr.depart[p]));
       m += (dir.pos[k] - dir.pos[p]) * f;
     }
     return m;

@@ -1,6 +1,11 @@
 // The simulation worker (SPEC §11): owns the clock, the people and the trains. The main thread only draws.
 //
 // Messages in:  {type: 'speed', value}  ·  {type: 'pause', value}
+//               {type: 'route', req, waypoints, removed, added, keep}  (a bus route through these [lon, lat]
+//                points for the route tool, with the stop keys the player removed and junction ids added; `keep`
+//                instead lists the stop ids of a route saved before both directions were routed)
+//               {type: 'stop', id}  (live numbers for a stop's panel)
+//               {type: 'view', w, s, e, n, zoom}  (what the map shows: walkers and cyclists there follow streets)
 //               {type: 'lines', lines}  (the player's lines, all of them, in rail.json's line format plus
 //                `stops`: definitions of stops not in rail.json; takes effect at once, see setPlayerLines)
 // Messages out: {type: 'ready', anchor, ...}
@@ -11,7 +16,12 @@
 //                along the service paths sent once in `ready` (`paths`: rows of points every `pathStep`
 //                metres), so the GPU moves trains along their track between frames at any speed.
 //               {type: 'presence', minute, counts}  (people in each zone right now, real people, hourly)
-//               {type: 'stats', lines: {boardings, onBoard, leftBehind}, modes}  (people today, 1×/s)
+//               {type: 'stats', lines: {boardings, onBoard, leftBehind, vehicles}, modes}  (people today, 1×/s)
+//               {type: 'stop', id, waiting, boardings, lines}  (people waiting now, boarded today, line ids)
+//               {type: 'route', req, dirs: [{path, lengthM, stops, edges, ends}] (outbound, inbound), wpAt, choices,
+//                count, removed, added, runMin} or {type: 'route', req, error}  (runMin: weekday minutes end to
+//                end, [out, back] per service period)  (wpAt: each waypoint's index into the outbound path;
+//                choices: junctions where a stop may go; count: stops, a pair across a divided road counting once)
 //               {type: 'network', lines, rows, paths, pathRows}  (after an edit: every line, retired ones
 //                flagged, and the path rows of new services to add to the GPU texture)
 //               {type: 'traffic', period, kind, ratios}  (each period: how much slower than free flow each
@@ -19,10 +29,12 @@
 
 import { buildPopulation, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
-import { buildNetwork, kindOf, pathJob, pathJobSteps, pointAt, SERVICE_PERIODS, servicePeriodOf, setPlayerLines, Trains } from './transit.js';
+import { attachRoads, buildNetwork, kindOf, pathJob, pathJobSteps, pointAt, roadRunMinutes, SERVICE_PERIODS, servicePeriodOf, setPlayerLines, Trains } from './transit.js';
 import { chooseTrip, KNOBS, MODES, setUpTravel, transitFrom } from './travel.js';
 import { bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
 import { mulberry32 } from './rng.js';
+import { buildBusGraph, roadAlong, routeStops, routeThrough, streetPath, waypointMetres } from './busroutes.js';
+import { along, buildStreetPaths, streetPath as walkPath } from './streetpaths.js';
 import { dateOf, DAY_MIN, GAME_SECONDS_PER_SECOND, START_MINUTE } from './calendar.js';
 
 const TICK_MS = 50;
@@ -35,6 +47,10 @@ const GIVE_UP_MIN = 45; // riders waiting longer than this for a train find anot
 const BIKE_DEADLINE_MIN = 120; // bike times, built once after loading, are ready this long into the game
 
 const CAR = MODES.indexOf('car');
+const WALK = MODES.indexOf('walk');
+const BIKE = MODES.indexOf('bike');
+const PATH_ZOOM = 13; // walkers and cyclists follow streets from this zoom in…
+const PATH_BUDGET_MS = 4; // …with this much time a frame to find their paths
 const LIFT = MODES.indexOf('lift');
 const data = (f) => fetch(new URL(`../../data/toronto/${f}`, import.meta.url)).then((r) => r.json());
 
@@ -62,12 +78,22 @@ let modesToday = new Float64Array(MODES.length);
 // Roads: learned car times per kind of day and period, last occurrence's car flows, this occurrence's.
 let roads;
 const learned = new Map(); // 'weekday:0' -> arc minutes
+const learnedEpoch = new Map(); // 'weekday:0' -> times learned so far (transit timetables follow it)
+const ratioCache = new Map(); // 'weekday:0' -> {epoch, ratio per street edge}
+function setLearned(key, times) {
+  learned.set(key, times);
+  learnedEpoch.set(key, (learnedEpoch.get(key) ?? 0) + 1);
+}
 const lastFlows = new Map();
 let flows = null;
 let occurrence = null; // {start, end, key, period, kind}
 let roadJob = null; // a job with {occ}
 let bikeJobState = null;
 let bootMinute = START_MINUTE;
+let busGraph = null; // streets buses may use, for the route tool
+let railStops = []; // rail stations and streetcar stops, where bus routes get a shared stop
+let walkGraph = null; // streets for drawing walkers and cyclists
+let view = null; // {w, s, e, n, zoom}, from the map
 
 // A background job: a generator run a few steps a tick, paced to end by its deadline (game minute) with time to
 // spare: each tick earns the steps it needs, and runs them while it is under MAX_SLICE_MS. `now` finishes it;
@@ -98,19 +124,27 @@ async function boot() {
     ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json'].map(data));
   city = buildPopulation(zones, buildings, gateways, SEED);
   net = buildNetwork(rail, city.kx, city.ky);
+  roads = buildRoads(streets, city, gateways.gateways);
+  busGraph = buildBusGraph(streets, city.kx, city.ky);
+  walkGraph = buildStreetPaths(streets, city.kx, city.ky);
+  railStops = [...rail.stations.filter((s) => s.inCity !== false),
+    ...rail.stops.filter((s) => s.id.startsWith('SC')).map((s) => ({ ...s, streetcar: true }))];
+  // Congestion learned offline (pipeline/warm_traffic.mjs), if it was built for this street graph.
+  const warm = await data('traffic.json').catch(() => null);
+  if (warm?.roads === roadsKey(roads)) {
+    for (const [key, b64] of Object.entries(warm.slowdown)) setLearned(key, decodeSlowdown(roads, b64));
+  } else console.warn('traffic.json missing or built for another street graph: roads start at free flow');
+  // Streetcars and buses run at the congested road speed of the streets they use.
+  net.streets = { len: streets.edges.len, kmh: streets.edges.kmh };
+  net.roadRatio = roadRatio;
+  attachRoads(net, streetcarRoads(streets));
   transitOcc = transitAt(minute);
   startTransitJob(transitOcc);
   runJob(transitJob, 0, true);
   paths = transitJob.result;
   transitJob = null;
   travel = setUpTravel(city, net, bikeshare);
-  roads = buildRoads(streets, city, gateways.gateways);
   travel.Z = roads.Z;
-  // Congestion learned offline (pipeline/warm_traffic.mjs), if it was built for this street graph.
-  const warm = await data('traffic.json').catch(() => null);
-  if (warm?.roads === roadsKey(roads)) {
-    for (const [key, b64] of Object.entries(warm.slowdown)) learned.set(key, decodeSlowdown(roads, b64));
-  } else console.warn('traffic.json missing or built for another street graph: roads start at free flow');
   bootMinute = minute;
   bikeJobState = job(bikeJob(streets, city), city.nz + 16);
   // Car times for the period the game opens in, at once; later periods are built in the background.
@@ -167,6 +201,51 @@ function planSlice(day, now) {
 }
 
 // ---------------------------------------------------------------- roads
+// How much slower than free flow each street edge is in a kind of day and road period (the mean of its arcs'
+// learned slowdowns; 1 off the simulated roads): {epoch, ratio}, or null before anything is known.
+function roadRatio(kind, period) {
+  const key = `${kind}:${period}`;
+  const times = learned.get(key);
+  if (!times) return null;
+  const epoch = learnedEpoch.get(key);
+  const hit = ratioCache.get(key);
+  if (hit && hit.epoch === epoch) return hit;
+  const ratio = hit?.ratio ?? new Float32Array(busGraph.streets.edges.a.length);
+  ratio.fill(1);
+  for (const k of roads.simEdges) {
+    const arcs = roads.edgeArcs.get(k);
+    let sum = 0;
+    for (const a of arcs) sum += times[a] / roads.t0[a];
+    ratio[k] = sum / arcs.length;
+  }
+  const r = { epoch, ratio };
+  ratioCache.set(key, r);
+  return r;
+}
+
+// The streets each streetcar service runs along, matched through its stops (a service whose street route strays
+// far from its track keeps its fixed timetable): Map service -> road.
+function streetcarRoads(streets) {
+  const trackGraph = buildBusGraph(streets, city.kx, city.ky, false); // track ignores one-way rules
+  const out = new Map();
+  let strayed = 0;
+  net.services.forEach((sv, v) => {
+    if (net.lines[sv.line].mode !== 'streetcar') return;
+    const dir = sv.dirs[0];
+    const pts = dir.stops.map((s) => [net.stops[s].lon, net.stops[s].lat]);
+    const r = streetPath(trackGraph, pts);
+    if (r.error) { strayed++; return; }
+    const stopAt = waypointMetres(r);
+    for (let k = 1; k < stopAt.length; k++) {
+      const track = Math.abs(dir.pos[k] - dir.pos[k - 1]);
+      if (stopAt[k] - stopAt[k - 1] > 1.5 * track + 150) { strayed++; return; }
+    }
+    out.set(v, { ...roadAlong(trackGraph, r), stopAt });
+  });
+  if (strayed) console.warn(`${strayed} streetcar services keep fixed timetables (no matching street route)`);
+  return out;
+}
+
 // A period occurrence: the night period runs 19:00 to 06:00 and belongs to the day it starts on.
 function occurrenceAt(m) {
   const day = Math.floor(m / DAY_MIN);
@@ -180,7 +259,7 @@ function occurrenceAt(m) {
 }
 
 function startRoadJob(occ) {
-  if (!learned.has(occ.key)) learned.set(occ.key, roads.t0.slice());
+  if (!learned.has(occ.key)) setLearned(occ.key, roads.t0.slice());
   roadJob = job(skimJob(roads, learned.get(occ.key), lastFlows.get(occ.key) ?? null, occ.period), roads.Z + 1, { occ });
 }
 
@@ -188,7 +267,7 @@ function startRoadJob(occ) {
 function finishRoadJob(now) {
   if (!roadJob || roadJob.learnedKept) return;
   if (runJob(roadJob, occurrence.end - 5, now)) {
-    learned.set(roadJob.occ.key, roadJob.result.learned);
+    setLearned(roadJob.occ.key, roadJob.result.learned);
     roadJob.learnedKept = true;
   }
 }
@@ -281,8 +360,7 @@ function tick() {
   if (day !== today) {
     today = day;
     modesToday = new Float64Array(MODES.length);
-    trains.boardings.fill(0);
-    trains.leftBehind.fill(0);
+    trains.newDay();
   }
   roadTick();
   transitTick();
@@ -442,13 +520,24 @@ function frame() {
     pos[4 * k + 2] = mercX(lon1) - AX;
     pos[4 * k + 3] = mercY(lat1) - AY;
   };
+  // Walkers and cyclists in view (zoomed in) follow streets: each leg's path is found once, a few ms a frame.
+  const v = view && view.zoom >= PATH_ZOOM ? view : null;
+  const deadline = performance.now() + PATH_BUDGET_MS;
   for (const tr of moving) {
     const l = tr.legs[tr.leg];
     if (l.mode === CAR || l.mode === LIFT) continue;
     const d = tr.t1 - tr.t0 || 1;
     const f0 = Math.min(1, Math.max(0, (minute - tr.t0) / d));
     const f1 = Math.min(1, Math.max(0, (later - tr.t0) / d));
-    put(l.fx + (l.tx - l.fx) * f0, l.fy + (l.ty - l.fy) * f0, l.fx + (l.tx - l.fx) * f1, l.fy + (l.ty - l.fy) * f1);
+    if (l.street === undefined && v && (l.mode === WALK || l.mode === BIKE) && performance.now() < deadline
+      && Math.max(l.fx, l.tx) > v.w && Math.min(l.fx, l.tx) < v.e && Math.max(l.fy, l.ty) > v.s && Math.min(l.fy, l.ty) < v.n) {
+      l.street = walkPath(walkGraph, l.mode === BIKE, l.fx, l.fy, l.tx, l.ty);
+    }
+    if (l.street) {
+      const [x0, y0] = along(l.street, f0);
+      const [x1, y1] = along(l.street, f1);
+      put(x0, y0, x1, y1);
+    } else put(l.fx + (l.tx - l.fx) * f0, l.fy + (l.ty - l.fy) * f0, l.fx + (l.tx - l.fx) * f1, l.fy + (l.ty - l.fy) * f1);
     modes[k++] = l.mode;
   }
   const transitMode = MODES.indexOf('transit');
@@ -483,11 +572,23 @@ function stats() {
   if (!city) return;
   const onBoard = new Float64Array(net.lines.length);
   for (const tr of trains.list) onBoard[net.services[tr.v].line] += tr.riders.length * K;
+  // By line id: an edited line is a new line under the same id, so today's numbers include its old versions.
+  const lines = {};
+  net.lines.forEach((l, i) => { if (!l.retired) lines[l.id] = { boardings: 0, onBoard: 0, leftBehind: 0, vehicles: 0 }; });
+  for (const tr of trains.list) {
+    const s = lines[net.lines[net.services[tr.v].line].id];
+    if (s) s.vehicles++;
+  }
+  net.lines.forEach((l, i) => {
+    const s = lines[l.id];
+    if (!s) return;
+    s.boardings += trains.boardings[i];
+    s.onBoard += onBoard[i];
+    s.leftBehind += trains.leftBehind[i];
+  });
   postMessage({
     type: 'stats',
-    lines: Object.fromEntries(net.lines.flatMap((l, i) => (l.retired ? [] : [[l.id, {
-      boardings: trains.boardings[i], onBoard: onBoard[i], leftBehind: trains.leftBehind[i],
-    }]]))),
+    lines,
     modes: Object.fromEntries(MODES.map((m, i) => [m, modesToday[i]])),
   });
 }
@@ -503,6 +604,37 @@ onmessage = (e) => {
   if (m.type === 'speed') speed = m.value;
   if (m.type === 'pause') paused = m.value;
   if (m.type === 'lines' && city) setLines(m.lines);
+  if (m.type === 'view') view = m;
+  if (m.type === 'stop' && city) {
+    const s = net.stopIndex.get(m.id);
+    if (s === undefined) postMessage({ type: 'stop', id: m.id, waiting: 0, boardings: 0, lines: [] });
+    else {
+      postMessage({ type: 'stop', id: m.id, waiting: trains.waitingAt(s), boardings: trains.stopBoardings[s],
+        lines: [...new Set(net.stops[s].lines.map((li) => net.lines[li].id))] });
+    }
+  }
+  if (m.type === 'route' && busGraph) {
+    const r = routeThrough(busGraph, m.waypoints);
+    if (r.error) { postMessage({ type: 'route', req: m.req, error: r.error }); return; }
+    let removed = m.removed ?? [];
+    let added = m.added ?? [];
+    if (m.keep) { // an old save: work out the player's changes from the stops it kept
+      const plain = routeStops(busGraph, r, railStops);
+      const keep = new Set(m.keep);
+      const all = [...plain.out, ...plain.back];
+      const offered = new Set(all.map((x) => x.id));
+      const kept = new Set(all.filter((x) => keep.has(x.id)).map((x) => x.key));
+      removed = [...new Set(all.map((x) => x.key))].filter((k) => !kept.has(k));
+      added = m.keep.filter((id) => !offered.has(id));
+    }
+    const st = routeStops(busGraph, r, railStops, removed, added);
+    const dirs = [[r.out, st.out], [r.back, st.back]].map(([d, stops]) => ({ path: d.path, lengthM: d.lengthM, stops, ...roadAlong(busGraph, d) }));
+    // End-to-end minutes each way on a weekday, per service period, in the traffic learned so far.
+    const runMin = SERVICE_PERIODS.map((_, p) => dirs.map((d) => (d.stops.length < 2 ? 0
+      : roadRunMinutes(net, 'bus', { edges: d.edges, ends: d.ends, stopAt: d.stops.map((x) => x.m) }, 'weekday', p))));
+    postMessage({ type: 'route', req: m.req, wpAt: r.out.wpAt, choices: st.choices, count: st.count, removed, added, dirs, runMin });
+  }
+
 };
 
 boot().catch((err) => postMessage({ type: 'error', message: err.message }));

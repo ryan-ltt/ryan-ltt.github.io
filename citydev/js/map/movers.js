@@ -10,7 +10,8 @@
 // render, so the overlay draws in step with panning and zooming.
 //
 // People are coloured by how they travel (riders waiting for a train stand at their stop; riders on board are
-// inside the train). Trains are drawn in their line's colour, outlined from white to red as they fill.
+// inside the train). Trains are drawn in their line's colour, outlined from white to red as they fill; trains are
+// large dots, streetcars small ones, buses small rounded squares.
 
 export const MODE_STYLE = {
   walk: ['Walking', '#9a7650'],
@@ -21,13 +22,14 @@ export const MODE_STYLE = {
 };
 const PEOPLE_ALPHA = 0.85;
 const PEOPLE_STROKE = [255, 255, 255, 180];
-const LOAD_STOPS = [[0, '#ffffff'], [0.6, '#ffffff'], [0.85, '#f2a541'], [1, '#d7263d']];
+export const LOAD_STOPS = [[0, '#ffffff'], [0.6, '#ffffff'], [0.85, '#f2a541'], [1, '#d7263d']];
 // Radius and outline in CSS px by zoom: [zoom, px] stops.
 const SIZE = {
   person: [[9, 0.9], [12, 1.8], [15, 3.2], [17, 4.5]],
   personStroke: [[11, 0], [14, 0.8]],
   train: [[9, 2.6], [13, 5], [16, 8]],
   streetcar: [[9, 1.6], [13, 3.5], [16, 6]],
+  bus: [[9, 1.6], [13, 3.8], [16, 6.5]],
   trainStroke: [[9, 1], [14, 2]],
 };
 
@@ -38,8 +40,8 @@ in vec4 a_stroke;
 in float a_kind;
 uniform mat4 u_matrix;
 uniform float u_f;
-uniform vec3 u_radius;
-uniform vec3 u_strokeW;
+uniform vec4 u_radius; // by kind: person, train, streetcar, bus
+uniform vec4 u_strokeW;
 uniform bool u_onPath;
 uniform highp sampler2D u_paths;
 uniform float u_step;
@@ -47,6 +49,7 @@ out vec4 v_fill;
 out vec4 v_stroke;
 out float v_r;
 out float v_sw;
+out float v_square;
 void main() {
   vec2 p;
   if (u_onPath) {
@@ -62,8 +65,10 @@ void main() {
     p = mix(a_pos.xy, a_pos.zw, u_f);
   }
   gl_Position = u_matrix * vec4(p, 0.0, 1.0);
-  float r = a_kind < 0.5 ? u_radius.x : (a_kind < 1.5 ? u_radius.y : u_radius.z);
-  float sw = a_kind < 0.5 ? u_strokeW.x : (a_kind < 1.5 ? u_strokeW.y : u_strokeW.z);
+  int k = int(a_kind + 0.5);
+  float r = u_radius[k];
+  float sw = u_strokeW[k];
+  v_square = k == 3 ? 1.0 : 0.0;
   v_r = r + sw;
   v_sw = sw;
   gl_PointSize = 2.0 * v_r + 2.0;
@@ -76,9 +81,13 @@ in vec4 v_fill;
 in vec4 v_stroke;
 in float v_r;
 in float v_sw;
+in float v_square;
 out vec4 colour;
 void main() {
-  float d = length((gl_PointCoord - 0.5) * (2.0 * v_r + 2.0));
+  vec2 q = (gl_PointCoord - 0.5) * (2.0 * v_r + 2.0);
+  // A circle, or for buses a square with rounded corners (corner radius 0.4 r).
+  float corner = 0.4 * v_r;
+  float d = v_square > 0.5 ? length(max(abs(q) - (v_r - corner), 0.0)) + (v_r - corner) : length(q);
   float outer = 1.0 - smoothstep(v_r - 0.5, v_r + 0.5, d);
   if (outer <= 0.0) discard;
   float inner = v_sw > 0.01 ? 1.0 - smoothstep(v_r - v_sw - 0.5, v_r - v_sw + 0.5, d) : 1.0;
@@ -188,7 +197,7 @@ export class Movers {
 
   setLines(lines) {
     this.lineRGB = lines.map((l) => hex(l.colour));
-    this.lineKind = Uint8Array.from(lines, (l) => (l.mode === 'streetcar' || l.mode === 'bus' ? 2 : 1));
+    this.lineKind = Uint8Array.from(lines, (l) => (l.mode === 'bus' ? 3 : l.mode === 'streetcar' ? 2 : 1));
   }
 
   // Lines were added or changed: new colours, and the new services' path rows.
@@ -270,8 +279,10 @@ export class Movers {
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.loc.matrix, false, u);
     gl.uniform1f(this.loc.f, f);
-    gl.uniform3f(this.loc.radius, ramp(SIZE.person, z) * dpr, ramp(SIZE.train, z) * dpr, ramp(SIZE.streetcar, z) * dpr);
-    gl.uniform3f(this.loc.strokeW, ramp(SIZE.personStroke, z) * dpr, ramp(SIZE.trainStroke, z) * dpr, ramp(SIZE.trainStroke, z) * dpr);
+    gl.uniform4f(this.loc.radius, ramp(SIZE.person, z) * dpr, ramp(SIZE.train, z) * dpr, ramp(SIZE.streetcar, z) * dpr,
+      ramp(SIZE.bus, z) * dpr);
+    const ts = ramp(SIZE.trainStroke, z) * dpr;
+    gl.uniform4f(this.loc.strokeW, ramp(SIZE.personStroke, z) * dpr, ts, ts, ts);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.pathTex);
     gl.uniform1i(this.loc.paths, 0);

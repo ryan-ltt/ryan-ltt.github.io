@@ -21,6 +21,7 @@
     </div>
     <button id="btn-lines" class="pill-btn" title="Show or hide the line list (L)" aria-expanded="false" aria-controls="dock">Lines</button>
     <button id="btn-density" class="pill-btn" title="Colour the zones by residents, jobs, then people there now (D)" aria-pressed="false">Density</button>
+    <button id="btn-bus" class="pill-btn" title="Draw a new bus route (B)">+ Bus route</button>
     <button id="btn-traffic" class="pill-btn" title="Colour the roads by traffic (T)" aria-pressed="false">Traffic</button>
     <div class="status" id="status">Loading the city…</div>
     <div class="view-toggle" role="group" aria-label="View">
@@ -32,14 +33,19 @@
   <aside id="dock" hidden>
     <div class="dock-title">Lines</div>
     <div id="line-list"></div>
+    <div class="group-title">Your bus routes</div>
+    <div id="bus-list"></div>
   </aside>
 
   <section id="info" hidden></section>
 
-  <div id="traffic-legend" class="legend" hidden>
-    <div class="legend-title">Traffic <span id="traffic-period"></span></div>
-    <div class="legend-scale" id="traffic-scale"></div>
-    <div class="legend-ends"><span>Free flowing</span><span>3½× slower</span></div>
+  <div id="legends">
+    <div id="traffic-legend" class="legend" hidden>
+      <div class="legend-title">Traffic <span id="traffic-period"></span></div>
+      <div class="legend-scale" id="traffic-scale"></div>
+      <div class="legend-ends"><span>Free flowing</span><span>3½× slower</span></div>
+    </div>
+    <div id="map-legend" class="legend" hidden></div>
   </div>
 
   <script type="module" src="js/main.js"></script>

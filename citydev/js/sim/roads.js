@@ -36,8 +36,8 @@ export const NO_ROUTE = 255;
 
 // Bikes: metres a minute, and how much longer each metre feels by lane and by road.
 const BIKE_M_PER_MIN = 250;
-const BIKE_LANE_FEEL = { trail: 0.9, protected: 1.0, painted: 1.2, shared: 1.4 };
-const BIKE_ROAD_FEEL = { primary: 2.4, secondary: 2.0, tertiary: 1.6, unclassified: 1.4, residential: 1.15,
+export const BIKE_LANE_FEEL = { trail: 0.9, protected: 1.0, painted: 1.2, shared: 1.4 };
+export const BIKE_ROAD_FEEL = { primary: 2.4, secondary: 2.0, tertiary: 1.6, unclassified: 1.4, residential: 1.15,
   living_street: 1.1, trail: 0.9 };
 const BIKE_MAX_MIN = 60; // perceived minutes; beyond this a bike is not an option
 
@@ -385,7 +385,7 @@ export function* bikeJob(streets, city) {
   return skim;
 }
 
-class Heap {
+export class Heap {
   constructor(n) {
     this.ids = new Int32Array(n);
     this.keys = new Float64Array(n);

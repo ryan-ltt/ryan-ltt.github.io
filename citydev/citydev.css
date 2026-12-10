@@ -186,6 +186,8 @@ canvas.movers { position: absolute; inset: 0; width: 100%; height: 100%; pointer
 @media (max-width: 720px) {
   #dock { left: 12px; right: 12px; width: auto; max-height: 45%; }
   #info { left: 12px; right: 12px; width: auto; }
+  #dock:not([hidden]) ~ #legends { left: 12px; }
+  #info:not([hidden]) ~ #legends { display: none; } /* the panel takes the bottom of the screen */
   .status { display: none; }
   .clock input[type="range"] { width: 70px; }
   .brand .sub { display: none; }
@@ -199,13 +201,78 @@ canvas.movers { position: absolute; inset: 0; width: 100%; height: 100%; pointer
 #info dl.jobs dd { font-weight: 600; }
 #info dl.jobs i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; }
 
+#legends {
+  position: absolute; left: 12px; bottom: 28px; z-index: 2;
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
+}
+#dock:not([hidden]) ~ #legends { left: 260px; } /* beside the line list, not under it */
 .legend {
-  position: absolute; left: 12px; bottom: 28px; z-index: 5;
   background: var(--card); border-radius: 10px; box-shadow: var(--shadow);
   padding: 8px 10px; font-size: 12px; min-width: 190px;
 }
+.legend[hidden] { display: none; }
+
+/* map key: what the dots and vehicles mean */
+#map-legend { min-width: 0; width: 190px; }
+.legend-toggle {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  border: 0; padding: 0; background: none; font: inherit; font-weight: 700; color: var(--ink); cursor: pointer;
+}
+.legend-toggle .chev { width: 6px; height: 6px; border: solid var(--ink-soft); border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg); margin: 0 3px 3px 0; transition: transform 0.15s; }
+#map-legend.collapsed .chev { transform: rotate(-135deg); margin: 3px 3px 0 0; }
+#map-legend.collapsed .legend-body { display: none; }
+.legend-sub { font-weight: 700; margin: 8px 0 3px; }
+.legend-sub span { font-weight: 500; color: var(--ink-soft); }
+.legend-row { display: flex; align-items: center; gap: 8px; height: 18px; }
+.legend-swatch { display: flex; flex: none; width: 16px; justify-content: center; }
+.sw { box-sizing: border-box; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12); }
+.sw.person { width: 9px; height: 9px; border-radius: 50%; border-width: 1px; }
+.sw.train { width: 15px; height: 15px; border-radius: 50%; border-width: 2px; }
+.sw.car { width: 11px; height: 11px; border-radius: 50%; }
+.sw.bus { width: 12px; height: 12px; border-radius: 3.5px; }
+.legend-note { color: var(--ink-soft); font-size: 11px; line-height: 1.35; margin: 3px 0 0; }
+.legend-load { height: 6px; border-radius: 3px; margin-top: 6px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12); }
 .legend-title { font-weight: 700; margin-bottom: 6px; }
 .legend-title span { font-weight: 500; color: var(--ink-soft); }
 .legend-scale { display: flex; height: 6px; border-radius: 3px; overflow: hidden; }
 .legend-scale i { flex: 1; }
 .legend-ends { display: flex; justify-content: space-between; color: var(--ink-soft); margin-top: 3px; font-size: 11px; }
+
+/* ---------- bus route tool ---------- */
+#info .route-name {
+  flex: 1; min-width: 0; font: inherit; font-weight: 900; font-size: 16px; color: var(--ink);
+  border: 1px solid transparent; border-radius: 7px; padding: 2px 6px; background: #f5efe5;
+}
+#info .route-name:focus { outline: none; border-color: #c9bfae; background: #fff; }
+#info .swatches { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 10px; }
+#info .swatches button { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; }
+#info .swatches button.on { border-color: var(--ink); box-shadow: inset 0 0 0 2px #fff; }
+#info .seg { display: flex; gap: 6px; margin-bottom: 4px; }
+#info .seg button {
+  flex: 1; font: inherit; font-weight: 700; padding: 5px 6px; border-radius: 9px; cursor: pointer;
+  border: 1px solid #e2d8c8; background: transparent; color: inherit;
+}
+#info .seg button span { display: block; font-weight: 500; font-size: 11px; color: var(--ink-soft); }
+#info .seg button.on { background: #efe6d8; border-color: #c9bfae; }
+#info .timetable { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 10px; }
+#info .timetable th { text-align: left; font-weight: 700; color: var(--ink-soft); padding: 2px 2px; }
+#info .timetable th span { display: block; font-weight: 500; font-size: 10px; }
+#info .timetable td { padding: 1px 2px; }
+#info .timetable select { width: 100%; font: inherit; padding: 2px; border-radius: 6px; border: 1px solid #e2d8c8; background: #fff; }
+#info .actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 12px; flex-wrap: wrap; }
+#info .actions button {
+  font: inherit; font-weight: 700; padding: 5px 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid #e2d8c8; background: transparent; color: inherit;
+}
+#info .actions button:disabled { opacity: 0.4; cursor: default; }
+#info .actions .primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+#info .actions .danger { color: #c0392b; margin-right: auto; }
+#info .error { color: #c0392b; font-weight: 700; font-size: 12px; margin-top: 6px; }
+.new-route { color: var(--ink-soft); font-weight: 700; }
+.new-route kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--ink-soft); }
+.waypoint {
+  width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 3px solid #333;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); cursor: grab;
+}
+.waypoint.end { width: 16px; height: 16px; }

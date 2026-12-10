@@ -78,6 +78,7 @@ export function showLine(panel, line, stationCount, onClose) {
       <dt>Riders so far</dt><dd data-live="boardings">…</dd>
       <dt>On board now</dt><dd data-live="onBoard">…</dd>
       <dt>Left on the platform</dt><dd data-live="leftBehind">…</dd>
+      <dt>${line.mode === 'streetcar' ? 'Streetcars' : 'Trains'} running now</dt><dd data-live="vehicles">…</dd>
     </dl>
     ${line.mode === 'streetcar' ? '<div class="note">Streetcar stops are placed at cross streets about every 250 m, near where the real ones are.</div>' : ''}`;
   panel.hidden = false;
@@ -90,6 +91,30 @@ export function updateLineLive(panel, stats) {
   for (const el of panel.querySelectorAll('[data-live]')) el.textContent = fmt(Math.round(stats[el.dataset.live]));
 }
 
+// Live numbers for a stop or station (people): waiting now, boarded today.
+const STOP_LIVE = `<div class="section">Today</div>
+    <dl>
+      <dt>Waiting now</dt><dd data-stop="waiting">…</dd>
+      <dt>Boarded so far</dt><dd data-stop="boardings">…</dd>
+    </dl>`;
+
+export function updateStopLive(panel, m) {
+  for (const el of panel.querySelectorAll('[data-stop]')) el.textContent = fmt(Math.round(m[el.dataset.stop]));
+}
+
+// A bus stop: its name and the routes (and rail lines) serving it. served: [{id, chip, name}].
+export function showStop(panel, name, served, onPick, onClose) {
+  panel.innerHTML = `
+    <button class="close" aria-label="Close">×</button>
+    <h2>${esc(name)}</h2>
+    <div class="kind">Bus stop</div>
+    <div class="lines">${served.map((l) => `<button data-line="${l.id}" title="${esc(l.name)}">${l.chip}</button>`).join('')}</div>
+    ${STOP_LIVE}`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+  panel.querySelectorAll('.lines button').forEach((b) => { b.onclick = () => onPick(b.dataset.line); });
+}
+
 export function showStation(panel, station, linesById, onPickLine, onClose) {
   const served = station.lines.map((id) => linesById[id]);
   panel.innerHTML = `
@@ -97,6 +122,7 @@ export function showStation(panel, station, linesById, onPickLine, onClose) {
     <h2>${esc(station.name)}</h2>
     <div class="kind">${served.length > 1 ? 'Interchange' : 'Station'}${station.inCity ? '' : ' · outside the city'}</div>
     <div class="lines">${served.map((l) => `<button data-line="${l.id}" title="${esc(l.name)}">${chip(l)}</button>`).join('')}</div>
+    ${STOP_LIVE}
     ${station.inCity ? '' : '<div class="note">Outside the City of Toronto: part of the network, but not buildable.</div>'}`;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
