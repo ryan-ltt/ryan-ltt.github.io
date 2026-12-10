@@ -7,13 +7,18 @@ const MODES = {
     stops: [0, '#fbf3e3', 500, '#f6d9a8', 2000, '#eeaa62', 5000, '#d9723a', 10000, '#a8402a'],
     dot: '#8a3320',
   },
+  present: {
+    label: 'Here now',
+    stops: [0, '#f4f0fa', 500, '#ddd3ef', 2000, '#b3a2db', 6000, '#8169bd', 20000, '#4d3a8c'],
+    dot: null,
+  },
   jobs: {
     label: 'Jobs',
     stops: [0, '#eef4f1', 300, '#c6e2d6', 2000, '#7fbfaa', 10000, '#3c8f86', 40000, '#1f5866'],
     dot: '#174450',
   },
 };
-export const DENSITY_MODES = [null, 'residents', 'jobs'];
+export const DENSITY_MODES = [null, 'residents', 'jobs', 'present'];
 export const densityLabel = (mode) => (mode ? MODES[mode].label : 'Density');
 const DOTS_FROM_ZOOM = 13.5;
 
@@ -98,12 +103,13 @@ export async function setDensity(map, mode) {
   map.setLayoutProperty('zones-fill', 'visibility', mode ? 'visible' : 'none');
   map.setLayoutProperty('zones-selected', 'visibility', mode ? 'visible' : 'none');
   if (mode) {
-    map.setPaintProperty('zones-fill', 'fill-color', ['interpolate', ['linear'], ['get', mode], ...MODES[mode].stops]);
+    const value = mode === 'present' ? ['coalesce', ['feature-state', 'present'], 0] : ['get', mode];
+    map.setPaintProperty('zones-fill', 'fill-color', ['interpolate', ['linear'], value, ...MODES[mode].stops]);
     await loadBuildings(map);
   }
   if (!map.getLayer('zones-buildings')) return;
-  map.setLayoutProperty('zones-buildings', 'visibility', mode ? 'visible' : 'none');
-  if (mode) {
+  map.setLayoutProperty('zones-buildings', 'visibility', MODES[mode]?.dot ? 'visible' : 'none');
+  if (MODES[mode]?.dot) {
     // Dot area grows with the count; zooming in scales them up.
     const size = ['sqrt', ['get', mode]];
     map.setFilter('zones-buildings', ['>', ['get', mode], 0]);
@@ -121,4 +127,9 @@ export function selectZone(map, index) {
 export function zoneAt(map, point) {
   const hit = map.queryRenderedFeatures(point, { layers: ['zones-fill'] });
   return hit.length ? hit[0].properties.zone : null;
+}
+
+// People in each zone right now (from the simulation, hourly).
+export function setPresence(map, counts) {
+  for (let i = 0; i < counts.length; i++) map.setFeatureState({ source: 'zones', id: i }, { present: counts[i] });
 }

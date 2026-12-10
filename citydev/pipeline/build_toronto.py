@@ -25,6 +25,11 @@ from corridors import build_corridors
 from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
 from streets import QUERY as STREETS_QUERY, build_streets
 from buildings import Buildings
+from gateways import build_gateways
+from stops import build_line_stops
+from demographics import zone_demographics
+from destinations import (CAMPUS_QUERY, PURPOSES as DEST_PURPOSES, QUERY as DESTINATIONS_QUERY, build_destinations,
+                          campus_outlines)
 from zones import HEX_ACROSS_M, hex_centre, hex_of, load_census, load_da_outlines
 
 HERE = Path(__file__).resolve().parent
@@ -559,6 +564,7 @@ def build_lines(gtfs, graph, refresh):
             "vehicle": {"code": vehicle, "label": VEHICLE_LABELS.get(vehicle, vehicle), "capacity": cap},
             "weekdayTripsPerHour": trips,
             "weekdayCapacityPerHour": weekday["std"],
+            "tripsPerHour": {k: gt["hourly"].get(k, {}).get("n", [0] * 24) for k in ("weekday", "saturday", "sunday")},
             "paths": paths,
             "_stops": [to_xy(*c) for c in stops if in_bbox(c, CLIP_BBOX)],
         })
@@ -678,8 +684,9 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
-    ap.add_argument("--only", default="rail,streets,zones",
-                    help="comma-separated layers to rebuild: rail, streets, zones (default: all)")
+    ap.add_argument("--only", default="rail,streets,zones,gateways",
+                    help="comma-separated layers to rebuild: rail, streets, zones, gateways (default: all; "
+                         "zones and gateways read streets.json, gateways also rail.json)")
     args = ap.parse_args()
     only = set(args.only.split(","))
 
@@ -691,12 +698,21 @@ def main():
         build_rail(args.refresh, rings)
     if "streets" in only:
         print("streets...")
-        raw = overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets.json", args.refresh)
-        streets, summary = build_streets(raw, to_xy)
+        raw = overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets-bike.json", args.refresh)
+        cycling = json.loads(open_data("cycling-network.geojson", args.refresh).read_text(encoding="utf-8"))
+        streets, summary = build_streets(raw, to_xy, cycling)
         write_json("streets.json", streets)
         print(f"  {summary}")
+        print("bike share...")
+        write_json("bikeshare.json", build_bikeshare())
     if "zones" in only:
         build_zone_layer(args.refresh)
+    if "gateways" in only:
+        print("gateways...")
+        gateways, summary = build_gateways(boundary, json.loads((OUT / "streets.json").read_text(encoding="utf-8")),
+                                           json.loads((OUT / "rail.json").read_text(encoding="utf-8")), to_xy)
+        write_json("gateways.json", {"gateways": gateways})
+        print(f"  {summary}")
     report_sizes()
 
 
@@ -706,6 +722,12 @@ OPEN_DATA = {
     "tes-2024.xlsx": ("toronto-employment-survey-summary-tables", lambda r: "2024" in r["name"]),
     "secondary-plans.geojson": ("secondary-plans",
                                 lambda r: r["format"].lower() == "geojson" and "4326" in r["name"]),
+    "cycling-network.geojson": ("cycling-network", lambda r: r["name"] == "cycling-network - 4326.geojson"),
+    "nbhd-2021.xlsx": ("neighbourhood-profiles", lambda r: r["name"] == "neighbourhood-profiles-2021-158-model"),
+    "nbhd-2016.csv": ("neighbourhood-profiles", lambda r: r["name"] == "neighbourhood-profiles-2016-140-model.csv"),
+    "neighbourhoods.geojson": ("neighbourhoods", lambda r: r["name"] == "Neighbourhoods - 4326.geojson"),
+    "neighbourhoods-140.geojson": ("neighbourhoods",
+                                   lambda r: r["name"] == "Neighbourhoods - historical 140 - 4326.geojson"),
 }
 CENSUS_ZIP = "2021_92-151_X.zip"
 DA_OUTLINES_ZIP = "lda_000b21a_e.zip"  # optional: without it, buildings go to the nearest DA point
@@ -739,6 +761,21 @@ def largest_remainder(values, total):
     for i in order[:max(0, round(total) - sum(whole))]:
         whole[i] += 1
     return whole
+
+
+BIKESHARE_GBFS = "https://tor.publicbikesystem.net/ube/gbfs/v1/en/station_information"  # free, no key
+
+
+def build_bikeshare():
+    """Bike Share Toronto docks, live from the open GBFS feed (always fetched fresh)."""
+    req = urllib.request.Request(BIKESHARE_GBFS, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        stations = json.load(r)["data"]["stations"]
+    out = {"fields": ["name", "lon", "lat", "docks"],
+           "stations": [[s["name"].strip(), round(s["lon"], 5), round(s["lat"], 5), s.get("capacity", 0)]
+                        for s in stations]}
+    print(f"  {len(stations)} stations, {sum(s.get('capacity', 0) for s in stations):,} docks")
+    return out
 
 
 def build_zone_layer(refresh):
@@ -815,6 +852,29 @@ def build_zone_layer(refresh):
         "buildings": counts,
     }
     out["jobsTotal"] = [sum(out["jobs"][cat][i] for cat in CATEGORIES) for i in range(len(keys))]
+
+    print("demographics...")
+    paths = {"nbhd2021": open_data("nbhd-2021.xlsx", refresh), "nbhd2016": open_data("nbhd-2016.csv", refresh),
+             "nbhd2021_geo": open_data("neighbourhoods.geojson", refresh),
+             "nbhd2016_geo": open_data("neighbourhoods-140.geojson", refresh)}
+    homes = [(c, b[0], b[1], b[2]) for c, bs in by_zone.items() for b in bs if b[2] > 0]
+    fields, nbhd, names, summary = zone_demographics(
+        paths, keys, [(x / KX, y / KY) for x, y in centres], homes)
+    out["people"] = {"note": "per mille; ages and low income 2021, employment and commute mode 2016", **fields}
+    out["neighbourhood"] = nbhd
+    out["neighbourhoods"] = names
+    print(f"  {summary}")
+
+    print("destinations...")
+    places = overpass(DESTINATIONS_QUERY.format(rel=TORONTO_RELATION), "destinations.json", refresh)
+    school_age = sum(r * (fields["school"][i] + 0.6 * fields["age15_19"][i]) / 1000
+                     for i, r in enumerate(out["residents"]))
+    campuses = campus_outlines(overpass(CAMPUS_QUERY.format(rel=TORONTO_RELATION), "campuses.json", refresh))
+    attract, named, summary = build_destinations([raw, places], blds, to_xy, hex_of, school_age, campuses)
+    out["attract"] = {"note": "relative weight per purpose; school and campus are seats",
+                      **{p: [round(attract[p].get(c, 0.0)) for c in keys] for p in DEST_PURPOSES}}
+    write_json("destinations.json", {"fields": ["name", "kind", "purpose", "weight", "lon", "lat"], "places": named})
+    print(f"  {summary}")
     write_json("zones.json", out)
 
     # Buildings, in zone order (zones.json "buildings" says how many each zone has). Positions are deltas from the
@@ -877,11 +937,19 @@ def build_rail(refresh, rings):
                     terminals=[{"point": UNION_TERMINAL, "station": "Union", "lines": UNION_LINES, "radius": 2500, "match": 150}])
     for line in lines:
         del line["_stops"]
+    print("stops...")
+    streets = json.loads((OUT / "streets.json").read_text(encoding="utf-8"))
+    city = [[to_xy(*c) for c in r] for r in rings]
+    inside = lambda lon, lat: any(point_in_ring(to_xy(lon, lat), r) for r in city)
+    extra_stops = build_line_stops(lines, stations, streets, to_xy, inside)
+    print(f"  {sum(len(v['stops']) for l in lines for v in l['services'])} stops on lines; {len(extra_stops)} generated "
+          f"({sum(1 for s in extra_stops if s['outside'])} beyond the city)")
     rail = {
         "generated": time.strftime("%Y-%m-%d"),
         "sources": "OpenStreetMap contributors (ODbL); TTC, Metrolinx and UP Express GTFS",
         "lines": lines,
         "stations": stations,
+        "stops": extra_stops,
     }
     write_json("rail.json", rail)
     print(f"  {len(lines)} lines, {len(stations)} stations "

@@ -11,13 +11,23 @@ Output (`streets.json`), columnar to stay small:
           kmh (free-flow), cap (vehicles/hour, per direction), oneway (1 = only a->b), name (index into names)
   geom:   per edge, the interior points as deltas from the previous point in 1e-5 degrees (empty if straight)
 A two-way road is one edge with oneway 0; the sim makes both directions from it.
+
+Cycling (SPEC §5.3, §6.7): off-road trails (highway=cycleway, and paths and footways open to bikes) are edges of
+class "trail" that cars can't use. Every edge has a bike class (BIKE): the better of its OSM cycleway tags and
+the City of Toronto cycling network, matched onto the edges it runs along.
 """
 
 import math
 import re
 from collections import defaultdict
 
-CLASSES = ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street"]
+CLASSES = ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
+           "trail"]
+BIKE = ["none", "shared", "painted", "protected", "trail"]
+CITY_BIKE = [  # City cycling network INFRA_HIGHORDER prefix -> bike class
+    ("Multi-Use Trail - Boulevard", 3), ("Multi-Use Trail", 4), ("Park Road", 4), ("Bi-Directional Cycle Track", 3),
+    ("Cycle Track", 3), ("Bike Lane", 2), ("Sharrows", 1), ("Signed Route", 1),
+]
 
 # Per class: default lanes per direction, default free-flow km/h, capacity per lane per hour (signals included)
 DEFAULTS = {
@@ -29,14 +39,19 @@ DEFAULTS = {
     "unclassified": (1, 40, 500),
     "residential": (1, 40, 450),
     "living_street": (1, 20, 300),
+    "trail": (0, 0, 0),
 }
 LINK_FACTOR = (0.5, 0.7)  # ramps: lanes default 1, speed and capacity reduced
 
 QUERY = """
 [out:json][timeout:600];
 area(3600{rel})->.city;
-way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"]
-   ["area"!="yes"]["access"!~"^(private|no)$"](area.city);
+(
+  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"]
+     ["area"!="yes"]["access"!~"^(private|no)$"](area.city);
+  way["highway"="cycleway"]["access"!~"^(private|no)$"](area.city);
+  way["highway"~"^(path|footway)$"]["bicycle"~"^(designated|yes)$"]["access"!~"^(private|no)$"](area.city);
+);
 out body geom;
 """
 
@@ -58,8 +73,21 @@ def parse_lanes(v):
         return None
 
 
+def osm_bike(tags):
+    vals = {str(tags.get(k, "")) for k in ("cycleway", "cycleway:both", "cycleway:left", "cycleway:right")}
+    if vals & {"track", "opposite_track", "separate"}:
+        return 3
+    if vals & {"lane", "opposite_lane", "buffered_lane"}:
+        return 2
+    if vals & {"shared_lane", "share_busway", "opposite_share_busway"}:
+        return 1
+    return 0
+
+
 def way_attrs(tags):
     hw = tags["highway"]
+    if hw in ("cycleway", "path", "footway"):
+        return CLASSES.index("trail"), 0, 0, 0, 0
     link = hw.endswith("_link")
     cls = hw[:-5] if link else hw
     lanes_d, kmh_d, cap_lane = DEFAULTS[cls]
@@ -85,8 +113,57 @@ def way_attrs(tags):
     return CLASSES.index(cls), oneway, min(lanes, 6), kmh, cap
 
 
-def build_streets(raw, to_xy, rings=None, point_in_ring=None):
-    """raw: Overpass JSON (out body geom). Returns the columnar street graph and a summary string."""
+def city_bike_index(cycling_geojson, to_xy, step=15):
+    """Sample points along the City cycling network: grid (30 m) -> [(x, y, ux, uy, class)]."""
+    grid = defaultdict(list)
+    for f in cycling_geojson["features"]:
+        infra = f["properties"].get("INFRA_HIGHORDER") or ""
+        cls = next((c for prefix, c in CITY_BIKE if infra.startswith(prefix)), 0)
+        if not cls or not f.get("geometry"):
+            continue
+        g = f["geometry"]
+        for line in (g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]):
+            pts = [to_xy(*c[:2]) for c in line]
+            for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+                d = math.hypot(x1 - x0, y1 - y0)
+                if d < 0.5:
+                    continue
+                ux, uy = (x1 - x0) / d, (y1 - y0) / d
+                for k in range(int(d // step) + 1):
+                    x, y = x0 + ux * k * step, y0 + uy * k * step
+                    grid[(int(x // 30), int(y // 30))].append((x, y, ux, uy, cls))
+    return grid
+
+
+def match_city_bike(pts_xy, grid, near=12, step=15):
+    """Best City class that runs along at least half of an edge, else 0. Trails beside a road count as
+    protected, not as trail."""
+    samples = []
+    for (x0, y0), (x1, y1) in zip(pts_xy, pts_xy[1:]):
+        d = math.hypot(x1 - x0, y1 - y0)
+        if d < 0.5:
+            continue
+        ux, uy = (x1 - x0) / d, (y1 - y0) / d
+        samples += [(x0 + ux * k * step, y0 + uy * k * step, ux, uy) for k in range(int(d // step) + 1)]
+    if not samples:
+        return 0
+    found = []
+    for x, y, ux, uy in samples:
+        best = 0
+        for gx in (int(x // 30) - 1, int(x // 30), int(x // 30) + 1):
+            for gy in (int(y // 30) - 1, int(y // 30), int(y // 30) + 1):
+                for cx, cy, cux, cuy, cls in grid.get((gx, gy), ()):
+                    if cls > best and abs(ux * cux + uy * cuy) > 0.9 and math.hypot(cx - x, cy - y) < near:
+                        best = cls
+        found.append(best)
+    found.sort(reverse=True)
+    return min(3, found[len(found) // 2])
+
+
+def build_streets(raw, to_xy, cycling=None):
+    """raw: Overpass JSON (out body geom); cycling: the City cycling network GeoJSON, optional. Returns the
+    columnar street graph and a summary string."""
+    city_grid = city_bike_index(cycling, to_xy) if cycling else {}
     ways = [e for e in raw["elements"] if e["type"] == "way" and e.get("geometry")]
     uses = defaultdict(int)
     for w in ways:
@@ -111,6 +188,7 @@ def build_streets(raw, to_xy, rings=None, point_in_ring=None):
     for w in ways:
         tags = w.get("tags", {})
         cls, oneway, lanes, kmh, cap = way_attrs(tags)
+        bike = 4 if CLASSES[cls] == "trail" else osm_bike(tags)
         name = tags.get("name") or tags.get("ref") or ""
         if name not in name_idx:
             name_idx[name] = len(names)
@@ -125,8 +203,11 @@ def build_streets(raw, to_xy, rings=None, point_in_ring=None):
                 pts = [coord[n] for n in seg]
                 length = sum(math.dist(to_xy(*p), to_xy(*q)) for p, q in zip(pts, pts[1:]))
                 if length > 0.5:
+                    b = bike
+                    if city_grid and b < 3 and CLASSES[cls] not in ("motorway", "trail"):
+                        b = max(b, match_city_bike([to_xy(*p) for p in pts], city_grid))
                     edges.append([node(seg[0]), node(seg[-1]), length, cls, lanes, kmh, cap, 1 if oneway else 0,
-                                  name_idx[name], pts[1:-1]])
+                                  name_idx[name], pts[1:-1], b])
                 start = i
 
     # Keep the largest connected piece (ignoring direction), so every edge is reachable.
@@ -164,6 +245,7 @@ def build_streets(raw, to_xy, rings=None, point_in_ring=None):
         geom.append(d)
     out = {
         "classes": CLASSES,
+        "bikeClasses": BIKE,
         "names": names,
         "nodes": flat,
         "edges": {
@@ -176,12 +258,17 @@ def build_streets(raw, to_xy, rings=None, point_in_ring=None):
             "cap": [e[6] for e in edges],
             "oneway": [e[7] for e in edges],
             "name": [e[8] for e in edges],
+            "bike": [e[10] for e in edges],
         },
         "geom": geom,
     }
     km = defaultdict(float)
     for e in edges:
         km[CLASSES[e[3]]] += e[2] / 1000
+    bike_km = defaultdict(float)
+    for e in edges:
+        bike_km[BIKE[e[10]]] += e[2] / 1000
     summary = (f"{len(used)} nodes, {len(edges)} edges; "
-               + ", ".join(f"{c} {km[c]:.0f} km" for c in CLASSES if km[c]))
+               + ", ".join(f"{c} {km[c]:.0f} km" for c in CLASSES if km[c])
+               + "; cycling: " + ", ".join(f"{b} {bike_km[b]:.0f} km" for b in BIKE[1:]))
     return out, summary

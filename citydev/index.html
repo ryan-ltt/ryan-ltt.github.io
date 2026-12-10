@@ -13,8 +13,15 @@
 
   <header id="topbar">
     <div class="brand">CityDev <span class="sub">Toronto</span></div>
+    <div class="clock" role="group" aria-label="Game time">
+      <button id="btn-pause" class="icon-btn" title="Pause or resume (Space)" aria-label="Pause" aria-pressed="false"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2" width="2.6" height="8" rx="0.8"/><rect x="6.9" y="2" width="2.6" height="8" rx="0.8"/></svg></button>
+      <input id="speed" type="range" min="0" max="100" value="0" aria-label="Game speed">
+      <span id="speed-label" class="speed-label">1×</span>
+      <span id="clock" class="clock-text">…</span>
+    </div>
     <button id="btn-lines" class="pill-btn" title="Show or hide the line list (L)" aria-expanded="false" aria-controls="dock">Lines</button>
-    <button id="btn-density" class="pill-btn" title="Colour the zones by residents, then jobs (D)" aria-pressed="false">Density</button>
+    <button id="btn-density" class="pill-btn" title="Colour the zones by residents, jobs, then people there now (D)" aria-pressed="false">Density</button>
+    <button id="btn-traffic" class="pill-btn" title="Colour the roads by traffic (T)" aria-pressed="false">Traffic</button>
     <div class="status" id="status">Loading the city…</div>
     <div class="view-toggle" role="group" aria-label="View">
       <button id="btn-2d" class="active" title="Flat view (V)">2D</button>
@@ -28,6 +35,12 @@
   </aside>
 
   <section id="info" hidden></section>
+
+  <div id="traffic-legend" class="legend" hidden>
+    <div class="legend-title">Traffic <span id="traffic-period"></span></div>
+    <div class="legend-scale" id="traffic-scale"></div>
+    <div class="legend-ends"><span>Free flowing</span><span>3½× slower</span></div>
+  </div>
 
   <script type="module" src="js/main.js"></script>
 </body>

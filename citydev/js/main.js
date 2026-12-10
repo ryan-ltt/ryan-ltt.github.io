@@ -1,10 +1,15 @@
-// CityDev: the restyled Toronto map with the inherited rail network, a 2D/3D toggle and a zone density check.
+// CityDev: the Toronto map with the inherited rail network, the zones, and the people simulation (in a worker).
 
 import { loadBasemapStyle } from './map/basemap.js';
 import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, STATION_LAYERS } from './map/layers.js';
-import { addZones, DENSITY_MODES, densityLabel, selectZone, setDensity, zoneAt } from './map/zones.js';
-import { renderLineList, markSelected, showLine, showStation, showZone, hidePanel } from './ui/panels.js';
+import { addZones, DENSITY_MODES, densityLabel, selectZone, setDensity, setPresence, zoneAt } from './map/zones.js';
+import { Movers } from './map/movers.js';
+import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
+import { formatClock, MAX_SPEED } from './sim/calendar.js';
+import { renderLineList, markSelected, showLine, showStation, showZone, hidePanel, updateLineLive } from './ui/panels.js';
 
+const PAUSE_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2" width="2.6" height="8" rx="0.8"/><rect x="6.9" y="2" width="2.6" height="8" rx="0.8"/></svg>';
+const PLAY_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 2.2v7.6a.6.6 0 0 0 .9.5l6-3.8a.6.6 0 0 0 0-1L4.4 1.7a.6.6 0 0 0-.9.5z"/></svg>';
 const TORONTO = { center: [-79.385, 43.708], zoom: 10.4 };
 const GRID_BEARING = -17; // Toronto's street grid runs about 17° off north
 const status = document.getElementById('status');
@@ -55,6 +60,7 @@ async function boot() {
 
   // ---------------- selection
   let selected = null;
+  let lastStats = null;
   const clear = () => {
     selected = null;
     highlightLine(map, null);
@@ -68,6 +74,7 @@ async function boot() {
     highlightLine(map, id);
     markSelected(lineList, id);
     showLine(panel, line, stationCount[id], clear);
+    if (lastStats) updateLineLive(panel, lastStats.lines[id]);
     if (fly) {
       const b = new maplibregl.LngLatBounds();
       line.paths.forEach((p) => p.forEach((c) => b.extend(c)));
@@ -92,12 +99,14 @@ async function boot() {
       const d = Math.hypot((s.lon - zones.lon[i]) * kx, s.lat - zones.lat[i]);
       if (d < bestD) { best = s; bestD = d; }
     }
-    return best ? `Near ${best.name}` : `Zone ${i}`;
+    return best ? `Zone ${i} · near ${best.name}` : `Zone ${i}`;
   };
+  const cityTotals = Object.fromEntries(Object.entries(zones.attract).filter(([k]) => k !== 'note')
+    .map(([k, v]) => [k, v.reduce((a, b) => a + b, 0) || 1]));
   const selectZoneAt = (i) => {
     clear();
     selectZone(map, i);
-    showZone(panel, zones, i, zoneName(i), clear);
+    showZone(panel, zones, i, zoneName(i), cityTotals, clear);
   };
 
   renderLineList(lineList, rail, (id) => (selected === id ? clear() : selectLine(id, true)));
@@ -123,6 +132,21 @@ async function boot() {
     btnDensity.setAttribute('aria-pressed', String(Boolean(mode)));
   };
   btnDensity.onclick = cycleDensity;
+
+  // ---------------- Traffic overlay: roads coloured by the slowdown the simulation expects this period
+  const btnTraffic = document.getElementById('btn-traffic');
+  const legend = document.getElementById('traffic-legend');
+  document.getElementById('traffic-scale').innerHTML = TRAFFIC_BANDS.map(([, c]) => `<i style="background:${c}"></i>`).join('');
+  let traffic = null;
+  let trafficOn = false;
+  const toggleTraffic = () => {
+    if (!traffic) return;
+    trafficOn = !trafficOn;
+    btnTraffic.setAttribute('aria-pressed', String(trafficOn));
+    legend.hidden = !trafficOn;
+    traffic.show(trafficOn);
+  };
+  btnTraffic.onclick = toggleTraffic;
 
   // Lines are thin: hit-test a small box around the pointer.
   const hit = (point) => {
@@ -151,6 +175,7 @@ async function boot() {
     if (e.key === 'v' || e.key === 'V') setView(!is3D);
     if (e.key === 'l' || e.key === 'L') setDock(dock.hidden);
     if (e.key === 'd' || e.key === 'D') cycleDensity();
+    if (e.key === 't' || e.key === 'T') toggleTraffic();
   });
 
   // ---------------- 2D / 3D
@@ -176,8 +201,63 @@ async function boot() {
   btn2d.onclick = () => setView(false);
   btn3d.onclick = () => setView(true);
 
-  const inCity = rail.stations.filter((s) => s.inCity).length;
-  status.textContent = `${rail.lines.length} inherited lines · ${inCity} stations in the city · Day one, no buses yet`;
+  // ---------------- simulation: the worker runs the clock and the people; this draws them
+  const clock = document.getElementById('clock');
+  const speedInput = document.getElementById('speed');
+  const speedLabel = document.getElementById('speed-label');
+  const btnPause = document.getElementById('btn-pause');
+  status.textContent = 'Settling 2.8 million people into their homes…';
+  const sim = new Worker(new URL('./sim/worker.js', import.meta.url), { type: 'module' });
+  window.citydev.sim = sim; // console: citydev.sim.postMessage({ type: 'speed', value: 2000 }) to test ahead
+  let simInfo = null;
+  let movers = null;
+  let paused = false;
+  const setSpeed = () => {
+    const speed = Math.round(MAX_SPEED ** (speedInput.value / 100));
+    speedLabel.textContent = `${speed}×`;
+    sim.postMessage({ type: 'speed', value: speed });
+    movers?.setSpeed(speed);
+  };
+  const setPaused = (p) => {
+    paused = p;
+    btnPause.setAttribute('aria-pressed', String(p));
+    btnPause.innerHTML = p ? PLAY_ICON : PAUSE_ICON;
+    btnPause.setAttribute('aria-label', p ? 'Resume' : 'Pause');
+    sim.postMessage({ type: 'pause', value: p });
+  };
+  speedInput.oninput = setSpeed;
+  btnPause.onclick = () => setPaused(!paused);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === ' ' && e.target === document.body) { e.preventDefault(); setPaused(!paused); }
+  });
+  sim.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'ready') {
+      simInfo = m;
+      movers = new Movers(map, m, 'station-connectors-outline');
+      window.citydev.movers = movers;
+      traffic = new Traffic(map, m.trafficEdges, 'rail-regional');
+      window.citydev.traffic = traffic;
+      setSpeed();
+    } else if (m.type === 'frame' && simInfo) {
+      clock.textContent = formatClock(m.minute);
+      movers.update(m);
+      const n = (x) => Math.round(x).toLocaleString('en-CA');
+      status.textContent = `${n(m.travelling)} people on the move · ${n(m.onTransit)} on transit · ${m.trains.n} trains running`;
+    } else if (m.type === 'stats') {
+      lastStats = m;
+      if (selected) updateLineLive(panel, m.lines[selected]);
+    } else if (m.type === 'traffic') {
+      traffic?.update(m.ratios);
+      const kind = { weekday: 'weekday', saturday: 'Saturday', sunday: 'Sunday' }[m.kind] ?? m.kind;
+      document.getElementById('traffic-period').textContent = `· ${m.period}, ${kind}`;
+    } else if (m.type === 'presence') {
+      zones.presentNow = m.counts;
+      setPresence(map, m.counts);
+    } else if (m.type === 'error') {
+      status.textContent = `The simulation failed to start: ${m.message}`;
+    }
+  };
 }
 
 boot().catch((err) => {

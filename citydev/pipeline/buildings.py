@@ -42,6 +42,7 @@ def storeys(tags, default):
 
 class Buildings:
     def __init__(self, elements, to_xy):
+        self.to_xy = to_xy
         self.key, self.lon, self.lat, self.x, self.y = [], [], [], [], []
         self.box, self.floor, self.kind = [], [], []
         seen = set()

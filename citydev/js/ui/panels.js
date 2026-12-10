@@ -73,9 +73,21 @@ export function showLine(panel, line, stationCount, onClose) {
     </dl>
     <div class="chart-label">Weekday trips per hour, one direction</div>
     ${hourChart(trips, line.colour)}
-    ${line.mode === 'streetcar' ? '<div class="note">Streetcar stops are added in a later milestone.</div>' : ''}`;
+    <div class="section">Today</div>
+    <dl class="line-live">
+      <dt>Riders so far</dt><dd data-live="boardings">…</dd>
+      <dt>On board now</dt><dd data-live="onBoard">…</dd>
+      <dt>Left on the platform</dt><dd data-live="leftBehind">…</dd>
+    </dl>
+    ${line.mode === 'streetcar' ? '<div class="note">Streetcar stops are placed at cross streets about every 250 m, near where the real ones are.</div>' : ''}`;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
+}
+
+// Live ridership for the open line panel (people, from the simulation).
+export function updateLineLive(panel, stats) {
+  if (!stats) return;
+  for (const el of panel.querySelectorAll('[data-live]')) el.textContent = fmt(Math.round(stats[el.dataset.live]));
 }
 
 export function showStation(panel, station, linesById, onPickLine, onClose) {
@@ -104,29 +116,62 @@ const JOB_LABELS = {
   manufacturing: ['Manufacturing & warehousing', '#8a7a66'],
   community: ['Community & entertainment', '#c0587a'],
 };
-const HEX_KM2 = (3 * Math.sqrt(3)) / 8 * 0.25; // a hexagon 0.5 km across
+const HEX_KM2 = (Math.sqrt(3) / 2) * 0.25; // a hexagon 0.5 km across the flats: 0.217 km²
 
-export function showZone(panel, zones, i, placeName, onClose) {
-  const jobs = Object.keys(JOB_LABELS).map((cat) => [cat, zones.jobs[cat][i]]).filter(([, n]) => n > 0);
+const MODE_SHARE = {
+  drive: ['Drive', '#8a7a66'], passenger: ['Car passenger', '#b8aa94'], transit: ['Transit', '#da291c'],
+  walk: ['Walk', '#3c8f86'], bike: ['Bike', '#e0a03c'], other: ['Other', '#c9bfae'],
+};
+const PURPOSE_LABEL = {
+  shopping: 'Shopping', errands: 'Errands', healthcare: 'Healthcare', leisure: 'Leisure', worship: 'Worship',
+};
+
+function stack(entries, labels) {
+  const parts = entries.filter(([, n]) => n > 0);
+  return `<div class="stack">${parts.map(([k, n]) => `<span style="flex:${n};background:${labels[k][1]}" title="${labels[k][0]}"></span>`).join('')}</div>`;
+}
+function legend(entries, labels, fmtValue) {
+  return `<dl class="jobs">${entries.filter(([, n]) => n > 0).map(([k, n]) =>
+    `<dt><i style="background:${labels[k][1]}"></i>${labels[k][0]}</dt><dd>${fmtValue(n)}</dd>`).join('')}</dl>`;
+}
+const pct = (perMille) => `${Math.round(perMille / 10)}%`;
+
+export function showZone(panel, zones, i, subtitle, cityTotals, onClose) {
+  const P = zones.people;
+  const jobs = Object.keys(JOB_LABELS).map((cat) => [cat, zones.jobs[cat][i]]).sort((a, b) => b[1] - a[1]);
   const total = zones.jobsTotal[i];
   const density = (n) => fmt(Math.round(n / HEX_KM2 / 100) * 100);
-  const bar = total
-    ? `<div class="stack">${jobs.map(([cat, n]) => `<span style="flex:${n};background:${JOB_LABELS[cat][1]}" title="${JOB_LABELS[cat][0]}: ${fmt(n)}"></span>`).join('')}</div>
-       <dl class="jobs">${jobs.sort((a, b) => b[1] - a[1]).map(([cat, n]) =>
-         `<dt><i style="background:${JOB_LABELS[cat][1]}"></i>${JOB_LABELS[cat][0]}</dt><dd>${fmt(n)}</dd>`).join('')}</dl>`
-    : '';
+  const modes = Object.keys(MODE_SHARE).map((m) => [m, P[m][i]]);
+  const draws = Object.keys(PURPOSE_LABEL).map((p) => [p, zones.attract[p][i] / cityTotals[p]])
+    .filter(([, s]) => s >= 0.0005).sort((a, b) => b[1] - a[1]);
+  const seats = [['School seats', zones.attract.school[i]], ['Campus seats', zones.attract.campus[i]]].filter(([, n]) => n >= 10);
+  const res = zones.residents[i];
   panel.innerHTML = `
     <button class="close" aria-label="Close">×</button>
-    <h2>${esc(placeName)}</h2>
-    <div class="kind">Zone ${i} · 500 m across · ${fmt(zones.buildings[i])} occupied buildings</div>
+    <h2>${esc(zones.neighbourhoods[zones.neighbourhood[i]])}</h2>
+    <div class="kind">${esc(subtitle)} · ${fmt(zones.buildings[i])} occupied buildings</div>
     <dl>
-      <dt>Residents</dt><dd>${fmt(zones.residents[i])}</dd>
+      <dt>Residents</dt><dd>${fmt(res)}</dd>
       <dt>Homes</dt><dd>${fmt(zones.dwellings[i])}</dd>
       <dt>Jobs</dt><dd>${fmt(total)}</dd>
-      <dt>People per km²</dt><dd>${density(zones.residents[i])}</dd>
+      ${zones.presentNow ? `<dt>Here right now</dt><dd>${fmt(zones.presentNow[i])}</dd>` : ''}
+      <dt>People per km²</dt><dd>${density(res)}</dd>
       <dt>Jobs per km²</dt><dd>${density(total)}</dd>
     </dl>
-    ${bar}`;
+    ${res ? `<div class="section">Who lives here</div>
+    <dl>
+      <dt>Under 15</dt><dd>${pct(P.under5[i] + P.school[i])}</dd>
+      <dt>15 to 24</dt><dd>${pct(P.age15_19[i] + P.age20_24[i])}</dd>
+      <dt>65 and over</dt><dd>${pct(P.seniors[i])}</dd>
+      <dt>Low income</dt><dd>${pct(P.lowIncome[i])}</dd>
+      <dt>Employed (15+)</dt><dd>${pct(P.employed[i])}</dd>
+    </dl>
+    <div class="section">How residents get to work <span class="soft">(2016 census)</span></div>
+    ${stack(modes, MODE_SHARE)}${legend(modes, MODE_SHARE, pct)}` : ''}
+    ${total ? `<div class="section">Jobs by type</div>${stack(jobs, JOB_LABELS)}${legend(jobs, JOB_LABELS, fmt)}` : ''}
+    ${draws.length || seats.length ? `<div class="section">Draws visitors for <span class="soft">(share of the city)</span></div>
+    <dl class="jobs">${draws.map(([p, s]) => `<dt>${PURPOSE_LABEL[p]}</dt><dd>${s >= 0.01 ? (s * 100).toFixed(1) : (s * 100).toFixed(2)}%</dd>`).join('')}
+    ${seats.map(([label, n]) => `<dt>${label}</dt><dd>${fmt(n)}</dd>`).join('')}</dl>` : ''}`;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
 }

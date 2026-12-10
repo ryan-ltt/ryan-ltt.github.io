@@ -1,0 +1,429 @@
+// Roads (SPEC §5.7): zone-to-zone car times on the congested network, and bike times by comfort.
+//
+// Cars use the simulated roads only (motorway to unclassified); local streets are connectors, priced as a short
+// drive at LOCAL_KMH from each zone's centre to its nearest junctions. Nodes with exactly two neighbours are
+// merged away, leaving ≈6.5k junctions, so one search from a zone takes a fraction of a millisecond.
+//
+// Congestion is learned per kind of day (weekday, Saturday, Sunday) and period. A skim job for one period: from
+// every zone, one shortest-path search on the period's learned times gives that zone's row of car times, and
+// loads the car trips made in the same period last time onto the path tree. The loads (per hour, with a peak
+// factor and a background of trucks and through traffic) set new times with a volume–delay curve, blended into
+// the learned ones: drivers adjust over a few days instead of all at once. Jobs are generators, so the worker
+// runs them a few milliseconds a tick.
+//
+// Bikes: one search per zone over every street but motorways, each metre weighted by how comfortable it is
+// (protected lanes and trails best, busy arterials with no lane worst), capped at BIKE_MAX_MIN.
+
+export const PERIODS = [
+  { id: 'am', label: 'Morning rush', from: 6, to: 10, peak: 1.3, background: 0.15 },
+  { id: 'midday', label: 'Midday', from: 10, to: 15, peak: 1.1, background: 0.15 },
+  { id: 'pm', label: 'Evening rush', from: 15, to: 19, peak: 1.3, background: 0.15 },
+  { id: 'off', label: 'Evening and night', from: 19, to: 30, peak: 1.8, background: 0.06 },
+];
+export const periodOf = (hour) => (hour >= 6 && hour < 10 ? 0 : hour >= 10 && hour < 15 ? 1 : hour >= 15 && hour < 19 ? 2 : 3);
+export const periodHours = (p) => PERIODS[p].to - PERIODS[p].from;
+
+const SIMULATED = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified'];
+const LOCAL_KMH = 25; // driving on local streets to and from the simulated roads
+const LOCAL_DETOUR = 1.3;
+const ACCESS_NODES = 3;
+const BPR_ALPHA = 0.15; // volume–delay curve: t = t0 (1 + α (v/c)^β)
+const BPR_BETA = 4;
+const MAX_SLOWDOWN = 6;
+const LEARN = 0.5; // share of the new times taken each time a period is learned
+const INTRAZONAL_MIN = 3;
+export const NO_ROUTE = 255;
+
+// Bikes: metres a minute, and how much longer each metre feels by lane and by road.
+const BIKE_M_PER_MIN = 250;
+const BIKE_LANE_FEEL = { trail: 0.9, protected: 1.0, painted: 1.2, shared: 1.4 };
+const BIKE_ROAD_FEEL = { primary: 2.4, secondary: 2.0, tertiary: 1.6, unclassified: 1.4, residential: 1.15,
+  living_street: 1.1, trail: 0.9 };
+const BIKE_MAX_MIN = 60; // perceived minutes; beyond this a bike is not an option
+
+export function buildRoads(streets, city, gateways) {
+  const { kx, ky } = city;
+  const E = streets.edges;
+  const N = streets.nodes.length / 2;
+  const nx = new Float64Array(N);
+  const ny = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    nx[i] = (streets.nodes[2 * i] / 1e5) * kx;
+    ny[i] = (streets.nodes[2 * i + 1] / 1e5) * ky;
+  }
+  const cls = (k) => streets.classes[E.cls[k]];
+  const sim = new Uint8Array(E.a.length);
+  for (let k = 0; k < E.a.length; k++) sim[k] = SIMULATED.includes(cls(k)) ? 1 : 0;
+
+  // Directed arcs of the simulated roads.
+  const outs = Array.from({ length: N }, () => []);
+  const ins = Array.from({ length: N }, () => []);
+  for (let k = 0; k < E.a.length; k++) {
+    if (!sim[k]) continue;
+    outs[E.a[k]].push([E.b[k], k]);
+    ins[E.b[k]].push([E.a[k], k]);
+    if (!E.oneway[k]) {
+      outs[E.b[k]].push([E.a[k], k]);
+      ins[E.a[k]].push([E.b[k], k]);
+    }
+  }
+  // A node can be merged away if the road just passes through it.
+  const through = new Uint8Array(N);
+  for (let v = 0; v < N; v++) {
+    const nb = new Set([...outs[v].map((o) => o[0]), ...ins[v].map((o) => o[0])]);
+    if (nb.size !== 2) continue;
+    const o = outs[v];
+    const i = ins[v];
+    if ((o.length === 1 && i.length === 1 && o[0][0] !== i[0][0]) || (o.length === 2 && i.length === 2)) through[v] = 1;
+  }
+  // Junctions, renumbered.
+  const junction = new Int32Array(N).fill(-1);
+  const jx = [];
+  const jy = [];
+  for (let v = 0; v < N; v++) {
+    if ((outs[v].length || ins[v].length) && !through[v]) {
+      junction[v] = jx.length;
+      jx.push(nx[v]);
+      jy.push(ny[v]);
+    }
+  }
+  // Merged arcs between junctions: their original edges, free-flow minutes, bottleneck capacity.
+  const arcFrom = [];
+  const arcTo = [];
+  const arcEdges = [];
+  const arcT0 = [];
+  const arcCap = [];
+  for (let u = 0; u < N; u++) {
+    if (junction[u] < 0) continue;
+    for (const [first, k0] of outs[u]) {
+      const edges = [k0];
+      let prev = u;
+      let cur = first;
+      let guard = 0;
+      while (junction[cur] < 0 && guard++ < 5000) {
+        const next = outs[cur].find((o) => o[0] !== prev) || outs[cur][0];
+        if (!next) break;
+        edges.push(next[1]);
+        prev = cur;
+        cur = next[0];
+      }
+      if (junction[cur] < 0) continue;
+      let t0 = 0;
+      let cap = Infinity;
+      for (const k of edges) {
+        t0 += (E.len[k] / 1000 / Math.max(5, E.kmh[k])) * 60;
+        cap = Math.min(cap, E.cap[k] || 600);
+      }
+      arcFrom.push(junction[u]);
+      arcTo.push(junction[cur]);
+      arcEdges.push(edges);
+      arcT0.push(t0);
+      arcCap.push(cap);
+    }
+  }
+  const J = jx.length;
+  const A = arcFrom.length;
+  const start = new Int32Array(J + 1);
+  for (const a of arcFrom) start[a + 1]++;
+  for (let i = 0; i < J; i++) start[i + 1] += start[i];
+  const fill = start.slice(0, J);
+  const order = new Int32Array(A); // CSR slot -> arc
+  for (let a = 0; a < A; a++) order[fill[arcFrom[a]]++] = a;
+  const to = Int32Array.from(order, (a) => arcTo[a]);
+
+  // Each zone (then each gateway) reaches the simulated roads at its nearest junctions.
+  const grid = new Map();
+  const G = 1000;
+  for (let j = 0; j < J; j++) {
+    const key = `${Math.floor(jx[j] / G)},${Math.floor(jy[j] / G)}`;
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(j);
+  }
+  const points = [];
+  for (let z = 0; z < city.nz; z++) points.push([city.zx[z], city.zy[z]]);
+  for (const g of gateways) points.push([g.lon * kx, g.lat * ky]);
+  const Z = points.length;
+  const accNode = new Int32Array(Z * ACCESS_NODES).fill(-1);
+  const accMin = new Float32Array(Z * ACCESS_NODES).fill(Infinity);
+  points.forEach(([x, y], z) => {
+    const near = [];
+    for (let r = 1; near.length < ACCESS_NODES && r < 8; r++) {
+      near.length = 0;
+      const gx = Math.floor(x / G);
+      const gy = Math.floor(y / G);
+      for (let i = gx - r; i <= gx + r; i++) {
+        for (let j = gy - r; j <= gy + r; j++) {
+          for (const n of grid.get(`${i},${j}`) || []) near.push([Math.hypot(jx[n] - x, jy[n] - y), n]);
+        }
+      }
+    }
+    near.sort((a, b) => a[0] - b[0]);
+    near.slice(0, ACCESS_NODES).forEach(([m, n], i) => {
+      accNode[z * ACCESS_NODES + i] = n;
+      accMin[z * ACCESS_NODES + i] = (LOCAL_DETOUR * m) / ((LOCAL_KMH * 1000) / 60);
+    });
+  });
+
+  // Which simulated arcs cover each original edge (for the traffic overlay).
+  const edgeArcs = new Map();
+  arcEdges.forEach((edges, a) => edges.forEach((k) => {
+    if (!edgeArcs.has(k)) edgeArcs.set(k, []);
+    edgeArcs.get(k).push(a);
+  }));
+
+  return {
+    J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges,
+    t0: Float32Array.from(arcT0), cap: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
+    simEdges: Int32Array.from([...edgeArcs.keys()]).sort(),
+    dist: new Float64Array(J), pred: new Int32Array(J), settled: new Int32Array(J), nodeFlow: new Float64Array(J),
+    best: new Int32Array(Z), heap: new Heap(4 * A),
+  };
+}
+
+// Car trips made in a period, zone (or gateway) pair -> vehicles.
+export class Flows {
+  constructor(Z) {
+    this.Z = Z;
+    this.byOrigin = new Map();
+  }
+
+  add(o, d, vehicles) {
+    if (o < 0 || d < 0) return;
+    let m = this.byOrigin.get(o);
+    if (!m) this.byOrigin.set(o, (m = new Map()));
+    m.set(d, (m.get(d) || 0) + vehicles);
+  }
+}
+
+// Learned times as a warm start (data/toronto/traffic.json, made by pipeline/warm_traffic.mjs): per period key,
+// slowdown over free flow per arc, Uint8 0..255 = 1×..6×, base64.
+export const encodeSlowdown = (R, times) => Buffer.from(Uint8Array.from(times, (t, a) => Math.round(((t / R.t0[a] - 1) / (MAX_SLOWDOWN - 1)) * 255))).toString('base64');
+export function decodeSlowdown(R, b64) {
+  const bin = atob(b64);
+  const out = new Float32Array(R.A);
+  for (let a = 0; a < R.A; a++) out[a] = R.t0[a] * (1 + ((MAX_SLOWDOWN - 1) * bin.charCodeAt(a)) / 255);
+  return out;
+}
+// A fingerprint of the car network, so a warm start built for another street graph is ignored.
+export const roadsKey = (R) => `${R.J}:${R.A}:${Math.round(R.t0.reduce((x, y) => x + y, 0))}`;
+
+// One period's skim job: car minutes from every zone to every zone on `times` (Uint8, NO_ROUTE if none), the
+// last occurrence's `flows` loaded, and the newly learned times. Yields after each origin.
+export function* skimJob(R, times, flows, period) {
+  const { J, Z, start, to, order, accNode, accMin, dist, pred, settled, nodeFlow, best, heap } = R;
+  const skim = new Uint8Array(Z * Z);
+  const volume = new Float64Array(R.A);
+  const w = new Float32Array(order.length);
+  for (let e = 0; e < order.length; e++) w[e] = times[order[e]];
+  for (let o = 0; o < Z; o++) {
+    dist.fill(Infinity);
+    pred.fill(-1);
+    heap.size = 0;
+    for (let i = 0; i < ACCESS_NODES; i++) {
+      const n = accNode[o * ACCESS_NODES + i];
+      if (n >= 0 && accMin[o * ACCESS_NODES + i] < dist[n]) {
+        dist[n] = accMin[o * ACCESS_NODES + i];
+        heap.push(n, dist[n]);
+      }
+    }
+    let ns = 0;
+    while (heap.size) {
+      const u = heap.pop();
+      const du = heap.lastKey;
+      if (du > dist[u]) continue;
+      settled[ns++] = u;
+      for (let e = start[u]; e < start[u + 1]; e++) {
+        const v = to[e];
+        const c = du + w[e];
+        if (c < dist[v]) {
+          dist[v] = c;
+          pred[v] = e;
+          heap.push(v, c);
+        }
+      }
+    }
+    for (let d = 0; d < Z; d++) {
+      let b = Infinity;
+      let bn = -1;
+      for (let i = 0; i < ACCESS_NODES; i++) {
+        const n = accNode[d * ACCESS_NODES + i];
+        if (n < 0) continue;
+        const c = dist[n] + accMin[d * ACCESS_NODES + i];
+        if (c < b) { b = c; bn = n; }
+      }
+      best[d] = bn;
+      skim[o * Z + d] = o === d ? INTRAZONAL_MIN : b === Infinity ? NO_ROUTE : Math.min(NO_ROUTE - 1, Math.round(b));
+    }
+    // Load last time's trips from this origin on the path tree, from the far end back.
+    const m = flows?.byOrigin.get(o);
+    if (m) {
+      for (const [d, veh] of m) if (best[d] >= 0 && d !== o) nodeFlow[best[d]] += veh;
+      for (let s = ns - 1; s >= 0; s--) {
+        const v = settled[s];
+        const f = nodeFlow[v];
+        if (!f) continue;
+        nodeFlow[v] = 0;
+        const e = pred[v];
+        if (e < 0) continue;
+        const a = order[e];
+        volume[a] += f;
+        nodeFlow[R.arcFrom[a]] += f;
+      }
+    }
+    yield;
+  }
+  // Learn: hourly volume with a peak factor and background traffic, then the volume–delay curve.
+  const P = PERIODS[period];
+  const hours = periodHours(period);
+  const learned = new Float32Array(R.A);
+  const ratio = new Float32Array(R.A);
+  for (let a = 0; a < R.A; a++) {
+    const vph = (volume[a] / hours) * P.peak + P.background * R.cap[a];
+    const vc = vph / R.cap[a];
+    const t = R.t0[a] * Math.min(MAX_SLOWDOWN, 1 + BPR_ALPHA * vc ** BPR_BETA);
+    learned[a] = flows ? (1 - LEARN) * times[a] + LEARN * t : times[a]; // nothing driven yet: keep what is known
+    ratio[a] = times[a] / R.t0[a];
+  }
+  return { skim, learned, ratio, volume };
+}
+
+// Per original street edge, how much slower than free flow (the worst direction), 0..255 = 1×..6×.
+export function edgeRatios(R, ratio) {
+  const out = new Uint8Array(R.simEdges.length);
+  R.simEdges.forEach((k, i) => {
+    let r = 1;
+    for (const a of R.edgeArcs.get(k)) r = Math.max(r, ratio[a]);
+    out[i] = Math.min(255, Math.round(((r - 1) / (MAX_SLOWDOWN - 1)) * 255));
+  });
+  return out;
+}
+
+// Bike skim: perceived minutes between zones (Uint8, NO_ROUTE beyond reach). Yields after each zone.
+export function* bikeJob(streets, city) {
+  const { kx, ky, nz } = city;
+  const E = streets.edges;
+  const N = streets.nodes.length / 2;
+  const deg = new Int32Array(N + 1);
+  const arcs = [];
+  for (let k = 0; k < E.a.length; k++) {
+    const c = streets.classes[E.cls[k]];
+    if (c === 'motorway' || c === 'trunk') continue;
+    const lane = streets.bikeClasses[E.bike[k]];
+    const feel = BIKE_LANE_FEEL[lane] ?? BIKE_ROAD_FEEL[c] ?? 1.3;
+    const m = (E.len[k] / BIKE_M_PER_MIN) * feel;
+    arcs.push([E.a[k], E.b[k], m]);
+    arcs.push([E.b[k], E.a[k], E.oneway[k] && lane !== 'trail' ? m * 1.5 : m]); // against one-way traffic
+    if (k % 8192 === 0) yield;
+  }
+  for (const [a] of arcs) deg[a + 1]++;
+  for (let i = 0; i < N; i++) deg[i + 1] += deg[i];
+  const fill = deg.slice(0, N);
+  const to = new Int32Array(arcs.length);
+  const w = new Float32Array(arcs.length);
+  for (const [a, b, c] of arcs) { const e = fill[a]++; to[e] = b; w[e] = c; }
+  arcs.length = 0;
+  yield;
+  // Each zone's nearest street node.
+  const grid = new Map();
+  for (let i = 0; i < N; i++) {
+    if (deg[i + 1] === deg[i]) continue;
+    const x = (streets.nodes[2 * i] / 1e5) * kx;
+    const y = (streets.nodes[2 * i + 1] / 1e5) * ky;
+    const key = `${Math.floor(x / 500)},${Math.floor(y / 500)}`;
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push([i, x, y]);
+  }
+  const node = new Int32Array(nz).fill(-1);
+  const acc = new Float32Array(nz);
+  for (let z = 0; z < nz; z++) {
+    let b = Infinity;
+    const gx = Math.floor(city.zx[z] / 500);
+    const gy = Math.floor(city.zy[z] / 500);
+    for (let i = gx - 2; i <= gx + 2; i++) {
+      for (let j = gy - 2; j <= gy + 2; j++) {
+        for (const [n, x, y] of grid.get(`${i},${j}`) || []) {
+          const m = Math.hypot(x - city.zx[z], y - city.zy[z]);
+          if (m < b) { b = m; node[z] = n; }
+        }
+      }
+    }
+    acc[z] = (1.3 * b) / BIKE_M_PER_MIN;
+  }
+  yield;
+  const nodeZones = new Map();
+  for (let z = 0; z < nz; z++) {
+    if (node[z] < 0) continue;
+    if (!nodeZones.has(node[z])) nodeZones.set(node[z], []);
+    nodeZones.get(node[z]).push(z);
+  }
+  const skim = new Uint8Array(nz * nz).fill(NO_ROUTE);
+  const dist = new Float64Array(N);
+  const heap = new Heap(to.length);
+  for (let o = 0; o < nz; o++) {
+    if (node[o] < 0) { yield; continue; }
+    dist.fill(Infinity);
+    heap.size = 0;
+    dist[node[o]] = acc[o];
+    heap.push(node[o], acc[o]);
+    while (heap.size) {
+      const u = heap.pop();
+      const du = heap.lastKey;
+      if (du > dist[u]) continue;
+      if (du > BIKE_MAX_MIN) break;
+      const zs = nodeZones.get(u);
+      if (zs) for (const d of zs) skim[o * nz + d] = Math.min(NO_ROUTE - 1, Math.round(du + acc[d]));
+      for (let e = deg[u]; e < deg[u + 1]; e++) {
+        const c = du + w[e];
+        if (c < dist[to[e]]) {
+          dist[to[e]] = c;
+          heap.push(to[e], c);
+        }
+      }
+    }
+    yield;
+  }
+  return skim;
+}
+
+class Heap {
+  constructor(n) {
+    this.ids = new Int32Array(n);
+    this.keys = new Float64Array(n);
+    this.size = 0;
+  }
+
+  push(id, key) {
+    if (this.size >= this.ids.length) {
+      const ids = new Int32Array(this.ids.length * 2); ids.set(this.ids); this.ids = ids;
+      const keys = new Float64Array(this.keys.length * 2); keys.set(this.keys); this.keys = keys;
+    }
+    let i = this.size++;
+    const { ids, keys } = this;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (keys[p] <= key) break;
+      ids[i] = ids[p]; keys[i] = keys[p]; i = p;
+    }
+    ids[i] = id; keys[i] = key;
+  }
+
+  pop() {
+    const { ids, keys } = this;
+    const top = ids[0];
+    const topKey = keys[0];
+    const n = --this.size;
+    const id = ids[n];
+    const key = keys[n];
+    let i = 0;
+    for (;;) {
+      let c = 2 * i + 1;
+      if (c >= n) break;
+      if (c + 1 < n && keys[c + 1] < keys[c]) c++;
+      if (keys[c] >= key) break;
+      ids[i] = ids[c]; keys[i] = keys[c]; i = c;
+    }
+    ids[i] = id; keys[i] = key;
+    this.lastKey = topKey;
+    return top;
+  }
+}
