@@ -71,7 +71,7 @@ html, body {
   cursor: pointer;
 }
 .pill-btn:hover { color: var(--ink); }
-.pill-btn[aria-expanded="true"] { background: var(--ink); color: var(--card); }
+.pill-btn[aria-expanded="true"], .pill-btn[aria-pressed="true"] { background: var(--ink); color: var(--card); }
 
 /* ---------- dock ---------- */
 #dock[hidden] { display: none; }
@@ -168,3 +168,9 @@ html, body {
   #info { left: 12px; right: 12px; width: auto; }
   .status { display: none; }
 }
+
+/* zone panel: jobs by category */
+#info .stack { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin: 2px 0 8px; gap: 1px; }
+#info dl.jobs { font-size: 13px; margin: 0; }
+#info dl.jobs dd { font-weight: 600; }
+#info dl.jobs i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; }

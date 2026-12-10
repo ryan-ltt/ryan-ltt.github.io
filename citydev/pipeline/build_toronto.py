@@ -11,6 +11,7 @@ Add --refresh to re-download instead of using the cache in citydev/pipeline/.cac
 """
 
 import argparse
+from collections import defaultdict
 import json
 import math
 import re
@@ -21,6 +22,10 @@ import urllib.request
 from pathlib import Path
 
 from corridors import build_corridors
+from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
+from streets import QUERY as STREETS_QUERY, build_streets
+from buildings import Buildings
+from zones import HEX_ACROSS_M, hex_centre, hex_of, load_census, load_da_outlines
 
 HERE = Path(__file__).resolve().parent
 TRANSIT = HERE.parent
@@ -113,7 +118,7 @@ def overpass(query, cache_name, refresh):
     for attempt in range(3):
         try:
             req = urllib.request.Request(OVERPASS_URL, data=body, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=180) as resp:
+            with urllib.request.urlopen(req, timeout=900) as resp:
                 text = resp.read().decode("utf-8")
             data = json.loads(text)
             path.write_text(text, encoding="utf-8")
@@ -673,18 +678,183 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
+    ap.add_argument("--only", default="rail,streets,zones",
+                    help="comma-separated layers to rebuild: rail, streets, zones (default: all)")
     args = ap.parse_args()
+    only = set(args.only.split(","))
 
     OUT.mkdir(parents=True, exist_ok=True)
     print("boundary...")
     boundary, rings = build_boundary(args.refresh)
     (OUT / "boundary.geojson").write_text(json.dumps(boundary, separators=(",", ":")), encoding="utf-8")
+    if "rail" in only:
+        build_rail(args.refresh, rings)
+    if "streets" in only:
+        print("streets...")
+        raw = overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets.json", args.refresh)
+        streets, summary = build_streets(raw, to_xy)
+        write_json("streets.json", streets)
+        print(f"  {summary}")
+    if "zones" in only:
+        build_zone_layer(args.refresh)
+    report_sizes()
+
+
+# Open data the pipeline fetches itself (Toronto Open Data, CKAN; free, no key).
+CKAN = "https://ckan0.cf.opendata.inter.prod-toronto.ca/api/3/action/package_show?id="
+OPEN_DATA = {
+    "tes-2024.xlsx": ("toronto-employment-survey-summary-tables", lambda r: "2024" in r["name"]),
+    "secondary-plans.geojson": ("secondary-plans",
+                                lambda r: r["format"].lower() == "geojson" and "4326" in r["name"]),
+}
+CENSUS_ZIP = "2021_92-151_X.zip"
+DA_OUTLINES_ZIP = "lda_000b21a_e.zip"  # optional: without it, buildings go to the nearest DA point
+
+
+def open_data(name, refresh):
+    path = CACHE / name
+    if path.exists() and not refresh:
+        return path
+    package, pick = OPEN_DATA[name]
+    with urllib.request.urlopen(urllib.request.Request(CKAN + package, headers={"User-Agent": USER_AGENT})) as r:
+        url = next(x["url"] for x in json.load(r)["result"]["resources"] if pick(x))
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT})) as r:
+        path.write_bytes(r.read())
+    return path
+
+
+# Buildings come in longitude strips: the whole city in one Overpass request is refused as too busy.
+BUILDING_STRIPS = [-79.64, -79.54, -79.46, -79.40, -79.34, -79.26, -79.18, -79.11]
+BUILDINGS_QUERY = """[out:json][timeout:600];
+area(3600{rel})->.city;
+(way["building"](area.city)(43.57,{w},43.86,{e}); relation["building"](area.city)(43.57,{w},43.86,{e}););
+out tags bb;
+"""
+
+
+def largest_remainder(values, total):
+    """Round values to whole numbers that add up to round(total)."""
+    whole = [int(v) for v in values]
+    order = sorted(range(len(values)), key=lambda i: whole[i] - values[i])
+    for i in order[:max(0, round(total) - sum(whole))]:
+        whole[i] += 1
+    return whole
+
+
+def build_zone_layer(refresh):
+    census = CACHE / CENSUS_ZIP
+    if not census.exists():
+        sys.exit(f"Missing {census}. Download the 2021 Geographic Attribute File ({CENSUS_ZIP}) from Statistics "
+                 "Canada (census-recensement/2021/geo/aip-pia/attribute-fichiers) in a browser and put it there.")
+    print("buildings...")
+    elements = []
+    for i, (w, e) in enumerate(zip(BUILDING_STRIPS, BUILDING_STRIPS[1:])):
+        q = BUILDINGS_QUERY.format(rel=TORONTO_RELATION, w=w, e=e)
+        elements += overpass(q, f"buildings-{i}.json", refresh)["elements"]
+    blds = Buildings(elements, to_xy)
+    print(f"  {len(blds.key):,} buildings that can hold people or jobs")
+    print("residents...")
+    das = load_census(census)
+    outlines = None
+    if (CACHE / DA_OUTLINES_ZIP).exists():
+        outlines = load_da_outlines(CACHE / DA_OUTLINES_ZIP, das)
+    else:
+        print(f"  no {DA_OUTLINES_ZIP} in the cache: matching buildings to census areas by distance instead. For "
+              "exact outlines, download the 2021 dissemination area cartographic boundary file (shapefile) from "
+              "Statistics Canada into the cache.")
+    stats = blds.place_residents(das, to_xy, outlines)
+    print(f"  {len(das)} census areas ({'by outline' if outlines else 'by distance'}), "
+          f"{sum(d['pop'] for d in das.values()):,} residents; areas housed in {stats}")
+    print("jobs...")
+    raw = overpass(JOBS_QUERY.format(rel=TORONTO_RELATION), "jobs.json", refresh)
+    workplaces, summary = build_jobs(raw, to_xy, open_data("tes-2024.xlsx", refresh),
+                                     open_data("secondary-plans.geojson", refresh))
+    print(f"  {summary}")
+    print(f"  placed: {blds.place_jobs(workplaces, to_xy)}")
+
+    # Zones: every hex with a street node or an occupied building.
+    occupied = blds.occupied()
+    by_zone = defaultdict(list)
+    for b in occupied:
+        by_zone[hex_of(*to_xy(b[0], b[1]))].append(b)
+    streets = json.loads((OUT / "streets.json").read_text(encoding="utf-8"))
+    flat = streets["nodes"]
+    cells = set(by_zone) | {hex_of(*to_xy(flat[i] / 1e5, flat[i + 1] / 1e5)) for i in range(0, len(flat), 2)}
+    keys = sorted(cells, key=lambda c: (c[1], c[0]))
+    centres = [hex_centre(q, r) for q, r in keys]
+    zone_jobs = {cat: [] for cat in CATEGORIES}
+    b_lon, b_lat, b_res, b_jobs, b_cat, counts = [], [], [], [], [], []
+    for c in keys:
+        bs = sorted(by_zone.get(c, []), key=lambda b: (round(b[1] * 1e5), round(b[0] * 1e5)))
+        counts.append(len(bs))
+        for cat in CATEGORIES:
+            zone_jobs[cat].append(sum(b[4].get(cat, 0.0) for b in bs))
+        totals = [sum(b[4].values()) for b in bs]
+        b_jobs += largest_remainder(totals, sum(totals))
+        b_res += largest_remainder([b[2] for b in bs], sum(b[2] for b in bs))
+        b_cat += [CATEGORIES.index(max(b[4], key=b[4].get)) if b[4] else 0 for b in bs]
+        b_lon += [round(b[0] * 1e5) for b in bs]
+        b_lat += [round(b[1] * 1e5) for b in bs]
+    res_by_zone = defaultdict(float)
+    dwell_by_zone = defaultdict(float)
+    for c, bs in by_zone.items():
+        res_by_zone[c] = sum(b[2] for b in bs)
+        dwell_by_zone[c] = sum(b[3] for b in bs)
+
+    out = {
+        "hex": {"acrossM": HEX_ACROSS_M, "kx": KX, "ky": KY,
+                "note": "pointy-top axial (q, r) on x = lon*kx, y = lat*ky"},
+        "categories": CATEGORIES,
+        "q": [q for q, _ in keys],
+        "r": [r for _, r in keys],
+        "lon": [round(x / KX, 5) for x, _ in centres],
+        "lat": [round(y / KY, 5) for _, y in centres],
+        "residents": [round(res_by_zone[c]) for c in keys],
+        "dwellings": [round(dwell_by_zone[c]) for c in keys],
+        "jobs": {cat: [round(v) for v in vals] for cat, vals in zone_jobs.items()},
+        "buildings": counts,
+    }
+    out["jobsTotal"] = [sum(out["jobs"][cat][i] for cat in CATEGORIES) for i in range(len(keys))]
+    write_json("zones.json", out)
+
+    # Buildings, in zone order (zones.json "buildings" says how many each zone has). Positions are deltas from the
+    # previous building in 1e-5 degrees; jobs are listed only for buildings that have any.
+    def deltas(v):
+        return [v[0]] + [b - a for a, b in zip(v, v[1:])]
+    work = [i for i, j in enumerate(b_jobs) if j > 0]
+    write_json("buildings.json", {
+        "note": "zone order; lon/lat are running deltas in 1e-5 degrees; work lists building indices as deltas",
+        "categories": CATEGORIES,
+        "lon": deltas(b_lon),
+        "lat": deltas(b_lat),
+        "residents": b_res,
+        "work": deltas(work) if work else [],
+        "jobs": [b_jobs[i] for i in work],
+        "cat": [b_cat[i] for i in work],
+    })
+    print(f"  {len(keys)} zones, {len(b_res):,} occupied buildings ({len(work):,} with jobs): "
+          f"{sum(b_res):,} residents, {sum(b_jobs):,} jobs")
+
+
+def write_json(name, data):
+    (OUT / name).write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+
+
+def report_sizes():
+    total = 0
+    for f in sorted(OUT.iterdir()):
+        total += f.stat().st_size
+        print(f"  {f.name}: {f.stat().st_size / 1024:.0f} KB")
+    print(f"  city pack: {total / 1048576:.1f} MB")
+
+
+def build_rail(refresh, rings):
 
     print("rail lines...")
     gtfs = load_gtfs_digest()
     print("track network...")
-    graph = load_track_graph(args.refresh)
-    lines = build_lines(gtfs, graph, args.refresh)
+    graph = load_track_graph(refresh)
+    lines = build_lines(gtfs, graph, refresh)
     shortened = {}
     for line in lines:
         if line["id"] in UNION_LINES:
@@ -713,10 +883,7 @@ def main():
         "lines": lines,
         "stations": stations,
     }
-    (OUT / "rail.json").write_text(json.dumps(rail, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
-
-    for f in ("boundary.geojson", "rail.json"):
-        print(f"  {f}: {(OUT / f).stat().st_size / 1024:.0f} KB")
+    write_json("rail.json", rail)
     print(f"  {len(lines)} lines, {len(stations)} stations "
           f"({sum(1 for s in stations if len(s['lines']) > 1)} interchanges)")
 

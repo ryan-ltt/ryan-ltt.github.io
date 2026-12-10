@@ -1,0 +1,124 @@
+// Zone density overlay (SPEC §5.2): the 500 m hexagons coloured by residents or jobs, with the buildings
+// people live and work in drawn as dots when zoomed in. A click on a hex selects it.
+
+const MODES = {
+  residents: {
+    label: 'People',
+    stops: [0, '#fbf3e3', 500, '#f6d9a8', 2000, '#eeaa62', 5000, '#d9723a', 10000, '#a8402a'],
+    dot: '#8a3320',
+  },
+  jobs: {
+    label: 'Jobs',
+    stops: [0, '#eef4f1', 300, '#c6e2d6', 2000, '#7fbfaa', 10000, '#3c8f86', 40000, '#1f5866'],
+    dot: '#174450',
+  },
+};
+export const DENSITY_MODES = [null, 'residents', 'jobs'];
+export const densityLabel = (mode) => (mode ? MODES[mode].label : 'Density');
+const DOTS_FROM_ZOOM = 13.5;
+
+function hexGeoJSON(zones) {
+  const { acrossM, kx, ky } = zones.hex;
+  const R = acrossM / Math.sqrt(3); // centre to corner
+  const corners = [0, 1, 2, 3, 4, 5, 0].map((i) => {
+    const a = ((60 * i + 30) * Math.PI) / 180; // pointy-top
+    return [(R * Math.cos(a)) / kx, (R * Math.sin(a)) / ky];
+  });
+  return {
+    type: 'FeatureCollection',
+    features: zones.lon.map((lon, i) => ({
+      type: 'Feature',
+      id: i,
+      properties: { zone: i, residents: zones.residents[i], jobs: zones.jobsTotal[i] },
+      geometry: { type: 'Polygon', coordinates: [corners.map(([dx, dy]) => [lon + dx, zones.lat[i] + dy])] },
+    })),
+  };
+}
+
+// buildings.json is columnar with running deltas (see the pipeline); unpack it into point features.
+function buildingGeoJSON(b) {
+  const jobs = new Map();
+  let w = 0;
+  b.work.forEach((d, k) => { w += d; jobs.set(w, b.jobs[k]); });
+  const features = new Array(b.lon.length);
+  let lon = 0;
+  let lat = 0;
+  for (let i = 0; i < b.lon.length; i++) {
+    lon += b.lon[i];
+    lat += b.lat[i];
+    features[i] = {
+      type: 'Feature',
+      properties: { residents: b.residents[i], jobs: jobs.get(i) || 0 },
+      geometry: { type: 'Point', coordinates: [lon / 1e5, lat / 1e5] },
+    };
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+export function addZones(map, zones) {
+  map.addSource('zones', { type: 'geojson', data: hexGeoJSON(zones) });
+  map.addLayer({
+    id: 'zones-fill',
+    type: 'fill',
+    source: 'zones',
+    layout: { visibility: 'none' },
+    paint: {
+      'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.75, 13, 0.55, 15.5, 0.25],
+      'fill-outline-color': 'rgba(255,255,255,0.35)',
+    },
+  }, 'outside-mask');
+  map.addLayer({
+    id: 'zones-selected',
+    type: 'line',
+    source: 'zones',
+    filter: ['==', ['id'], -1],
+    paint: { 'line-color': '#3b2f22', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.5, 15, 3] },
+  }, 'outside-mask');
+}
+
+let buildingsLoading = null;
+function loadBuildings(map) {
+  buildingsLoading ??= fetch('data/toronto/buildings.json')
+    .then((r) => r.json())
+    .then((b) => {
+      map.addSource('buildings-occupied', { type: 'geojson', data: buildingGeoJSON(b) });
+      map.addLayer({
+        id: 'zones-buildings',
+        type: 'circle',
+        source: 'buildings-occupied',
+        minzoom: DOTS_FROM_ZOOM,
+        layout: { visibility: 'none' },
+        paint: { 'circle-opacity': ['interpolate', ['linear'], ['zoom'], DOTS_FROM_ZOOM, 0, DOTS_FROM_ZOOM + 0.5, 0.75] },
+      }, 'outside-mask');
+    });
+  return buildingsLoading;
+}
+
+export async function setDensity(map, mode) {
+  map.setLayoutProperty('zones-fill', 'visibility', mode ? 'visible' : 'none');
+  map.setLayoutProperty('zones-selected', 'visibility', mode ? 'visible' : 'none');
+  if (mode) {
+    map.setPaintProperty('zones-fill', 'fill-color', ['interpolate', ['linear'], ['get', mode], ...MODES[mode].stops]);
+    await loadBuildings(map);
+  }
+  if (!map.getLayer('zones-buildings')) return;
+  map.setLayoutProperty('zones-buildings', 'visibility', mode ? 'visible' : 'none');
+  if (mode) {
+    // Dot area grows with the count; zooming in scales them up.
+    const size = ['sqrt', ['get', mode]];
+    map.setFilter('zones-buildings', ['>', ['get', mode], 0]);
+    map.setPaintProperty('zones-buildings', 'circle-color', MODES[mode].dot);
+    map.setPaintProperty('zones-buildings', 'circle-radius', ['interpolate', ['linear'], ['zoom'],
+      DOTS_FROM_ZOOM, ['min', 9, ['+', 0.8, ['*', 0.12, size]]],
+      17, ['min', 30, ['+', 2.5, ['*', 0.45, size]]]]);
+  }
+}
+
+export function selectZone(map, index) {
+  map.setFilter('zones-selected', ['==', ['id'], index ?? -1]);
+}
+
+export function zoneAt(map, point) {
+  const hit = map.queryRenderedFeatures(point, { layers: ['zones-fill'] });
+  return hit.length ? hit[0].properties.zone : null;
+}

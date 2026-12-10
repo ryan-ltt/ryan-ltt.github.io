@@ -95,3 +95,38 @@ export function hidePanel(panel) {
   panel.hidden = true;
   panel.innerHTML = '';
 }
+
+const JOB_LABELS = {
+  office: ['Office', '#3c8f86'],
+  institutional: ['Institutional', '#7f6bb3'],
+  service: ['Service', '#e0a03c'],
+  retail: ['Retail', '#d9723a'],
+  manufacturing: ['Manufacturing & warehousing', '#8a7a66'],
+  community: ['Community & entertainment', '#c0587a'],
+};
+const HEX_KM2 = (3 * Math.sqrt(3)) / 8 * 0.25; // a hexagon 0.5 km across
+
+export function showZone(panel, zones, i, placeName, onClose) {
+  const jobs = Object.keys(JOB_LABELS).map((cat) => [cat, zones.jobs[cat][i]]).filter(([, n]) => n > 0);
+  const total = zones.jobsTotal[i];
+  const density = (n) => fmt(Math.round(n / HEX_KM2 / 100) * 100);
+  const bar = total
+    ? `<div class="stack">${jobs.map(([cat, n]) => `<span style="flex:${n};background:${JOB_LABELS[cat][1]}" title="${JOB_LABELS[cat][0]}: ${fmt(n)}"></span>`).join('')}</div>
+       <dl class="jobs">${jobs.sort((a, b) => b[1] - a[1]).map(([cat, n]) =>
+         `<dt><i style="background:${JOB_LABELS[cat][1]}"></i>${JOB_LABELS[cat][0]}</dt><dd>${fmt(n)}</dd>`).join('')}</dl>`
+    : '';
+  panel.innerHTML = `
+    <button class="close" aria-label="Close">×</button>
+    <h2>${esc(placeName)}</h2>
+    <div class="kind">Zone ${i} · 500 m across · ${fmt(zones.buildings[i])} occupied buildings</div>
+    <dl>
+      <dt>Residents</dt><dd>${fmt(zones.residents[i])}</dd>
+      <dt>Homes</dt><dd>${fmt(zones.dwellings[i])}</dd>
+      <dt>Jobs</dt><dd>${fmt(total)}</dd>
+      <dt>People per km²</dt><dd>${density(zones.residents[i])}</dd>
+      <dt>Jobs per km²</dt><dd>${density(total)}</dd>
+    </dl>
+    ${bar}`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+}
