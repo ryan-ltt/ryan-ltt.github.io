@@ -70,10 +70,10 @@ async function boot() {
     zoom: TORONTO.zoom,
     minZoom: 8.5,
     maxZoom: 18,
-    maxPitch: 65,
+    maxPitch: 85, // in 3D the camera can tilt almost level with the ground, to see buildings head on
     maxBounds: [[-80.4, 43.2], [-78.4, 44.25]],
-    dragRotate: false,
-    pitchWithRotate: false,
+    dragRotate: false, // on in 3D: right-drag (or Ctrl-drag) up and down tilts the camera, left and right turns it
+    pitchWithRotate: true,
     attributionControl: { compact: true, customAttribution: 'Transit: OpenStreetMap, TTC / Metrolinx GTFS' },
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'bottom-right');
@@ -1249,10 +1249,13 @@ async function boot() {
   function setView(three) {
     is3D = three;
     viewBtn.textContent = three ? '2D' : '3D';
-    viewBtn.title = three ? 'Flat view (V)' : '3D view with buildings (V)';
+    viewBtn.title = three ? 'Flat view (V). Right-drag to tilt and turn' : '3D view with buildings (V)';
     map.setLayoutProperty('buildings-3d', 'visibility', three ? 'visible' : 'none');
     map.setLayoutProperty('building', 'visibility', three ? 'none' : 'visible');
     if (three) {
+      // A sky past the horizon once the camera tilts low, hazing the far ground into it.
+      map.setSky({ 'sky-color': '#cfe0ea', 'horizon-color': '#f4efe6', 'fog-color': '#f4efe6', 'sky-horizon-blend': 0.6,
+        'horizon-fog-blend': 0.4, 'fog-ground-blend': 0.6, 'atmosphere-blend': 0 });
       map.dragRotate.enable();
       map.touchZoomRotate.enableRotation();
       map.easeTo({ pitch: 55, bearing: GRID_BEARING, zoom: Math.max(map.getZoom(), 14.2), duration: 1100 });
