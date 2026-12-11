@@ -244,6 +244,43 @@ export function routeThrough(G, waypoints) {
 
 const nameOf = (G, k) => (k >= 0 ? G.streets.names[G.streets.edges.name[k]] || '' : '');
 
+// A station's name, the TTC way: the street crossing the line at the nearest junction of named streets, without
+// its type ("Victoria Park Avenue" → "Victoria Park", "Lawrence Avenue East" → "Lawrence East"). `bearing`:
+// the track's heading there, radians from east. '' if no named street is within 300 m.
+const STREET_TYPE = / (Avenue|Street|Road|Boulevard|Drive|Parkway|Crescent|Way|Court|Lane|Trail|Circle|Place|Gardens|Square|Terrace)\b/;
+export function placeName(G, lon, lat, bearing) {
+  const E = G.streets.edges;
+  const rankOf = (k) => (E.cls[k] <= 1 ? 5 : E.cls[k]); // stations aren't named after highways
+  let best = null;
+  let bs = Infinity;
+  for (const [n, d] of near(G, lon, lat, 300)) {
+    const names = new Set();
+    let rank = Infinity;
+    for (let j = G.inc0[n]; j < G.inc0[n + 1]; j++) {
+      const s = nameOf(G, G.inc[j]);
+      if (s) { names.add(s); rank = Math.min(rank, rankOf(G.inc[j])); }
+    }
+    if (!names.size) continue;
+    const score = d / 150 + 2 * rank + (names.size > 1 ? 0 : 4); // a big street first, then a junction, then near
+    if (score < bs) { bs = score; best = n; }
+  }
+  if (best === null) return '';
+  // Of the streets there, the one most across the track (then the biggest).
+  let pick = '';
+  let ps = -Infinity;
+  for (let j = G.inc0[best]; j < G.inc0[best + 1]; j++) {
+    const k = G.inc[j];
+    const s = nameOf(G, k);
+    if (!s) continue;
+    const o = E.a[k] === best ? E.b[k] : E.a[k];
+    const h = Math.atan2((G.lat[o] - G.lat[best]) * G.ky, (G.lon[o] - G.lon[best]) * G.kx);
+    const across = Math.abs(Math.sin(h - bearing));
+    const score = across * 3 - rankOf(k) * 0.3;
+    if (score > ps) { ps = score; pick = s; }
+  }
+  return pick.replace(STREET_TYPE, '').trim();
+}
+
 // The stop at position k of a direction: id, name ("Street at Cross street"), place, metres along.
 function stopAt(G, route, k) {
   const { node, m } = route.nodes[k];

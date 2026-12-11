@@ -41,6 +41,9 @@
     <button data-tab="finance" title="Finance (F)" aria-controls="dock" aria-expanded="false">
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle class="ring" cx="10" cy="10" r="7.2"/><path d="M12.4 7.4c-.5-.8-1.4-1.2-2.4-1.2-1.4 0-2.4.7-2.4 1.8 0 2.5 5 1.3 5 3.9 0 1.1-1.1 1.9-2.6 1.9-1.1 0-2.1-.5-2.6-1.3M10 5v1.2M10 13.8V15"/></svg>
       <span>Finance</span></button>
+    <button data-tab="agency" title="Agency (A)" aria-controls="dock" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="7.5" r="2.4"/><circle cx="13.5" cy="8.5" r="2"/><path d="M2.8 16c.5-2.8 2.2-4.3 4.2-4.3s3.7 1.5 4.2 4.3M11.4 12.4c.6-.5 1.3-.8 2.1-.8 1.7 0 3 1.3 3.5 4.4"/></svg>
+      <span>Agency</span></button>
   </nav>
 
   <aside id="dock" hidden>
@@ -60,10 +63,35 @@
     </section>
     <section data-pane="build" hidden>
       <div class="dock-head"><div class="dock-title">Build</div></div>
-      <button class="tool-card" id="tool-bus">
-        <b>Bus route <kbd>B</kbd></b>
-        <span>Draw a route on the streets. Stops are suggested at stations and cross streets.</span>
-      </button>
+      <div class="subtabs" id="build-tabs">
+        <button data-sub="build" aria-pressed="true">Build</button>
+        <button data-sub="extend" aria-pressed="false">Extend</button>
+        <button data-sub="change" aria-pressed="false">Change</button>
+      </div>
+      <div data-buildpane="build">
+        <button class="tool-card" id="tool-bus">
+          <b>Bus route <kbd>B</kbd></b>
+          <span>Draw a route on the streets. Stops are suggested at stations and cross streets.</span>
+        </button>
+        <button class="tool-card" id="tool-subway">
+          <b>Subway line</b>
+          <span>Plan a new subway: tunnelled, elevated or on its own land. Fast and roomy; costly.</span>
+        </button>
+        <button class="tool-card" id="tool-lrt">
+          <b>LRT line</b>
+          <span>Plan a light rail line, in its own lanes on the street or off it. Cheaper; tighter curves.</span>
+        </button>
+      </div>
+      <div data-buildpane="extend" hidden>
+        <div class="pane-note">Pick a line, then click a <b>+</b> at one of its ends on the map to lay track from it.</div>
+        <div id="extend-lines"></div>
+      </div>
+      <div data-buildpane="change" hidden>
+        <div class="pane-note">Pick a line, then click stretches of it on the map to re-grade them, add tracks, change
+          their stations, or convert the line.</div>
+        <div id="change-lines"></div>
+      </div>
+      <div id="plan-list"></div>
     </section>
     <section data-pane="finance" hidden>
       <div class="dock-head"><div class="dock-title">Finance</div><kbd>F</kbd></div>
@@ -74,7 +102,12 @@
       </div>
       <div data-subpane="overview" id="finance-overview"></div>
       <div data-subpane="fares" id="fares-panel" hidden></div>
-      <div data-subpane="fleet" id="finance-fleet" hidden></div>
+      <div data-subpane="fleet" hidden><div id="finance-fleet"></div><div id="finance-trains"></div></div>
+    </section>
+    <section data-pane="agency" hidden>
+      <div class="dock-head"><div class="dock-title">Agency</div><kbd>A</kbd></div>
+      <div class="section">In-house team</div>
+      <div id="agency-team"></div>
     </section>
     <section data-pane="overlays" hidden>
       <div class="dock-head"><div class="dock-title">Overlays</div><kbd>O</kbd></div>

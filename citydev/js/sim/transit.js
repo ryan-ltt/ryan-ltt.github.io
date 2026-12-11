@@ -96,20 +96,35 @@ export function buildNetwork(rail, kx, ky) {
 }
 
 // Replace the player's lines (a full list, rail.json line format plus `stops` for new stop definitions):
-// unchanged lines stay, changed ones are retired and added again, missing ones are retired.
+// unchanged lines stay, changed ones are retired and added again, missing ones are retired. A line is known by
+// its `key` (default its id): the open pieces of a line closed for works share its id, so its numbers stay
+// together. `suspend`: ids of the city's own lines out of service (closed for works, their pieces among the
+// defs); a city line no longer listed runs again.
 // Returns {added: [service indices], retired: [service indices]}.
-export function setPlayerLines(net, defs) {
+export function setPlayerLines(net, defs, suspend = []) {
   const added = [];
   const retired = [];
   const keep = new Set();
   for (const def of defs) {
     for (const s of def.stops ?? []) if (!net.info.has(s.id)) net.info.set(s.id, s);
+    const key = def.key ?? def.id;
     const hash = JSON.stringify([def.mode, def.vehicle, def.tripsPerHour, def.services]);
-    const cur = net.lines.find((l) => l.player && !l.retired && l.id === def.id);
+    const cur = net.lines.find((l) => l.player && !l.retired && l.key === key);
     if (cur && cur.hash === hash) { keep.add(cur); Object.assign(cur, { name: def.name, colour: def.colour }); continue; }
     const li = addLine(net, def, hash);
+    net.lines[li].key = key;
     keep.add(net.lines[li]);
     added.push(...net.lines[li].services);
+  }
+  for (const l of net.lines) {
+    if (l.player) continue;
+    const off = suspend.includes(l.id);
+    if (off === l.retired) continue;
+    l.retired = off;
+    for (const v of l.services) {
+      net.services[v].retired = off;
+      (off ? retired : added).push(v);
+    }
   }
   for (const l of net.lines) {
     if (!l.player || l.retired || keep.has(l)) continue;
@@ -149,8 +164,12 @@ function addLine(net, l, hash = null) {
       const pos = order.map((k) => at[k]);
       const arrive = [0];
       const depart = [0];
+      // A leg's minutes: given with the service (`legMin`, outbound order: opened rail lines, railservice.js),
+      // else at the mode's speed.
+      const n = st.length;
       for (let k = 1; k < s.length; k++) {
-        arrive.push(depart[k - 1] + (Math.abs(pos[k] - pos[k - 1]) / 1000 / m.cruiseKmh) * 60);
+        const given = sv.legMin?.[d === 0 ? k - 1 : n - 1 - k];
+        arrive.push(depart[k - 1] + (given ?? (Math.abs(pos[k] - pos[k - 1]) / 1000 / m.cruiseKmh) * 60));
         depart.push(arrive[k] + m.dwellMin);
       }
       // node0: this direction's first route stop, a stable key for riders waiting at its stops.

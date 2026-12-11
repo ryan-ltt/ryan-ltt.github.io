@@ -549,3 +549,85 @@ button.toast { cursor: pointer; }
 .ct-tag.guided { background: #dbe9f8; color: #1f5b96; }
 .pulse { animation: pulse 1.4s ease-in-out infinite; position: relative; z-index: 1; }
 @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(28, 126, 214, 0.55); } 50% { box-shadow: 0 0 0 6px rgba(28, 126, 214, 0); } }
+
+/* ---------------- rail plans (M5 stage 1) */
+.tool-card + .tool-card { margin-top: 8px; }
+.extend-line, .plan-item {
+  display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 5px; border: 1px solid var(--line);
+  border-radius: 8px; background: transparent; font: inherit; font-size: 12px; color: var(--ink); cursor: pointer;
+}
+.extend-line:hover, .plan-item:hover { background: #f5efe5; }
+.extend-line { width: 100%; padding: 6px 9px; margin-bottom: 5px; text-align: left; font-size: 12.5px; }
+.extend-line[aria-pressed="true"] { background: #efe6d8; border-color: #c9bfae; font-weight: 700; }
+.pane-note { font-size: 12px; line-height: 1.4; color: var(--ink-soft); margin: 0 2px 10px; }
+.extend-handle {
+  width: 24px; height: 24px; border-radius: 50%; border: 3px solid; background: #fffaf2; color: var(--ink);
+  font: 900 17px/1 system-ui, sans-serif; padding: 0 0 2px; cursor: pointer; box-shadow: 0 1px 4px rgba(40, 30, 20, 0.3);
+}
+.extend-handle:hover { background: #fff; transform: scale(1.12); }
+#plan-list .section { font-weight: 800; font-size: 13px; margin: 14px 0 6px; }
+.plan-item { width: 100%; flex-wrap: wrap; padding: 7px 9px; margin-bottom: 5px; text-align: left; }
+.plan-item .meta { flex-basis: 100%; color: var(--ink-soft); }
+.plan-item em { color: #b5483b; font-style: normal; font-weight: 700; }
+.pal-title { font-weight: 900; font-size: 16px; }
+.seg.plain button span::after { content: ''; }
+.grade-sw { display: inline-block; width: 16px; height: 5px; margin-right: 5px; vertical-align: middle; border-radius: 2px; background: var(--ink); }
+.grade-sw.elevated { box-shadow: 0 0 0 1.5px #3a332b; background: #8a7f72; }
+.grade-sw.tunnel { background: repeating-linear-gradient(to right, var(--ink) 0 4px, transparent 4px 7px); }
+.plan-rows { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; font-size: 12.5px; }
+.plan-rows dt { color: var(--ink-soft); }
+.plan-rows dd { margin: 0; text-align: right; }
+
+/* ---------------- Change (M5 stage 1c) */
+.pal-closure { margin-top: 8px; padding: 7px 9px; border-radius: 8px; background: #f8efe6; font-size: 12.5px; line-height: 1.45; }
+.pal-closure[hidden] { display: none; }
+.pal-closure .bus-note { display: block; color: var(--ink-soft); }
+.pal-closure .bus-note.warn { color: #b5483b; }
+.pal-closure .pal-btn { margin-top: 5px; }
+.pal-label { font-size: 12px; color: var(--ink-soft); }
+.check { display: flex; align-items: center; gap: 5px; font-size: 12.5px; cursor: pointer; }
+
+/* ---------------- Construction (M5 stage 2) */
+.construction .cut-list { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 8px; }
+.construction table.phases { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 6px 0; }
+.construction table.phases th { text-align: left; font-weight: 600; color: var(--ink-soft); padding: 2px 4px; }
+.construction table.phases td { padding: 3px 4px; border-top: 1px solid #eee5d8; }
+.construction table.phases td:not(:first-child), .construction table.phases th:not(:first-child) { text-align: right; white-space: nowrap; }
+.construction tr.built td { color: var(--ink-soft); }
+.construction tr.building td:first-child { font-weight: 700; }
+.project-state { font-size: 13px; font-weight: 700; margin: 2px 0 5px; }
+.project-state.warn, .plan-item .meta.warn { color: #b5483b; }
+.bar { display: block; height: 6px; border-radius: 3px; background: #eee5d8; overflow: hidden; }
+.bar i { display: block; height: 100%;
+  background: repeating-linear-gradient(135deg, #f0aa28 0 6px, #2f2a24 6px 12px); }
+.plan-item .bar { flex-basis: 100%; margin-top: 4px; }
+
+/* ---------------- Rail timetables (M5 stage 3) */
+.rail-timetable table.headways { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 4px 0 6px; }
+.rail-timetable table.headways th { text-align: left; font-weight: 600; color: var(--ink-soft); padding: 2px 4px; }
+.rail-timetable table.headways td { padding: 2px 3px; }
+.rail-timetable select { width: 100%; font: inherit; padding: 2px 3px; border: 1px solid #e0d6c8; border-radius: 6px; background: #fffaf2; }
+#finance-trains .fleet-row .chip { vertical-align: -3px; }
+
+/* ---------------- Agency: the in-house team (M5 stage 4) */
+.team-sum { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 4px 0 10px; }
+.team-sum > div { background: #f6efe4; border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; font-size: 12px; }
+.team-sum b { font-size: 16px; }
+.team-row { border-top: 1px solid #ece3d6; padding: 8px 0; font-size: 12.5px; display: grid; gap: 4px; }
+.team-head { display: flex; flex-direction: column; }
+.team-staff { display: flex; align-items: center; gap: 6px; }
+.team-staff button { width: 24px; height: 24px; padding: 0; border-radius: 6px; }
+.team-staff .pips { display: inline-flex; gap: 3px; }
+.team-staff .pips i { width: 12px; height: 12px; border-radius: 3px; background: #e6dccd; }
+.team-staff .pips i.on { background: #3d6f8f; }
+.team-exp { display: flex; align-items: center; gap: 8px; }
+.team-exp > span:nth-child(2) { white-space: nowrap; }
+.team-exp .bar { flex: 0 0 90px; height: 6px; border-radius: 3px; background: #e6dccd; overflow: hidden; }
+.team-exp .bar i { display: block; height: 100%; background: #6a9a4f; }
+.team-exp .warn, .team-row .warn { color: #b0432f; }
+#agency-team .soft, .pal-stats .soft { color: var(--ink-soft); }
+
+/* ---------------- Rapid-transit contracts (M5 stage 5) */
+.ct-tag.rail { background: #dfe9f3; color: #2c5f86; }
+.ct-attach { display: flex; gap: 6px; margin: 6px 0; }
+.ct-attach select { flex: 1; min-width: 0; font: inherit; padding: 3px 4px; border: 1px solid #e0d6c8; border-radius: 6px; background: #fffaf2; }

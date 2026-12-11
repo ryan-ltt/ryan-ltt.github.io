@@ -25,6 +25,7 @@ from corridors import build_corridors
 from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
 from streets import QUERY as STREETS_QUERY, build_streets
 from signals import QUERY as SIGNALS_QUERY, build_signals
+from railtrack import build_track
 from buildings import Buildings
 from gateways import build_gateways
 from stops import build_line_stops
@@ -330,11 +331,15 @@ class TrackGraph:
         return None
 
 
-def load_track_graph(refresh):
+def load_track_raw(refresh):
     s, w, n, e = CLIP_BBOX
     query = (f"[out:json][timeout:300];"
              f"way[railway~\"^(rail|subway|light_rail|tram|construction)$\"]({s},{w},{n},{e});out geom;")
-    data = overpass(query, "track_network.json", refresh)
+    return overpass(query, "track_network.json", refresh)
+
+
+def load_track_graph(refresh):
+    data = load_track_raw(refresh)
     ways = [[[p["lon"], p["lat"]] for p in el["geometry"]] for el in data["elements"] if el.get("geometry")]
     return TrackGraph(ways)
 
@@ -685,9 +690,10 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
-    ap.add_argument("--only", default="rail,streets,signals,zones,gateways",
-                    help="comma-separated layers to rebuild: rail, streets, signals, zones, gateways (default: all; "
-                         "signals, zones and gateways read streets.json, gateways also rail.json)")
+    ap.add_argument("--only", default="rail,track,streets,signals,zones,gateways",
+                    help="comma-separated layers to rebuild: rail, track, streets, signals, zones, gateways (default: "
+                         "all; track reads rail.json; signals, zones and gateways read streets.json, gateways also "
+                         "rail.json)")
     args = ap.parse_args()
     only = set(args.only.split(","))
 
@@ -697,6 +703,11 @@ def main():
     (OUT / "boundary.geojson").write_text(json.dumps(boundary, separators=(",", ":")), encoding="utf-8")
     if "rail" in only:
         build_rail(args.refresh, rings)
+    if "track" in only:
+        print("track under the lines...")
+        track, summary = build_track(load_track_raw(args.refresh), json.loads((OUT / "rail.json").read_text(encoding="utf-8")), to_xy)
+        write_json("track.json", track)
+        print(f"  {summary}")
     if "streets" in only:
         print("streets...")
         raw = overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets-bike.json", args.refresh)

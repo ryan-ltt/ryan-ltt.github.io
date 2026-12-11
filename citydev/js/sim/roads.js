@@ -173,7 +173,8 @@ export function buildRoads(streets, city, gateways) {
 
   return {
     J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges,
-    t0: Float32Array.from(arcT0), cap: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
+    t0: Float32Array.from(arcT0), cap: Float32Array.from(arcCap), cap0: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
+    jx: Float64Array.from(jx), jy: Float64Array.from(jy), arcTo: Int32Array.from(arcTo),
     simEdges: Int32Array.from([...edgeArcs.keys()]).sort(),
     dist: new Float64Array(J), pred: new Int32Array(J), settled: new Int32Array(J), nodeFlow: new Float64Array(J),
     best: new Int32Array(Z), heap: new Heap(4 * A),
@@ -285,6 +286,41 @@ export function* skimJob(R, times, flows, period) {
     ratio[a] = times[a] / R.t0[a];
   }
   return { skim, learned, ratio, volume };
+}
+
+// Construction sites (SPEC §5.7): each [lon, lat, metres, factor] leaves roads within that distance that share
+// of their capacity (the lanes left open). Arcs are measured by their two ends and middle.
+export function applyWorks(R, sites, kx, ky) {
+  R.cap.set(R.cap0);
+  if (!sites.length) return;
+  const G = 500;
+  const grid = new Map();
+  for (const [lon, lat, r, f] of sites) {
+    const x = lon * kx;
+    const y = lat * ky;
+    const key = `${Math.floor(x / G)},${Math.floor(y / G)}`;
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push([x, y, r, f]);
+  }
+  const near = (x, y) => {
+    let f = 1;
+    const gx = Math.floor(x / G);
+    const gy = Math.floor(y / G);
+    for (let i = gx - 1; i <= gx + 1; i++) {
+      for (let j = gy - 1; j <= gy + 1; j++) {
+        for (const [sx, sy, r, sf] of grid.get(`${i},${j}`) || []) if (Math.hypot(sx - x, sy - y) <= r) f = Math.min(f, sf);
+      }
+    }
+    return f;
+  };
+  for (let a = 0; a < R.A; a++) {
+    const fx = R.jx[R.arcFrom[a]];
+    const fy = R.jy[R.arcFrom[a]];
+    const tx = R.jx[R.arcTo[a]];
+    const ty = R.jy[R.arcTo[a]];
+    const f = Math.min(near(fx, fy), near(tx, ty), near((fx + tx) / 2, (fy + ty) / 2));
+    if (f < 1) R.cap[a] = R.cap0[a] * f;
+  }
 }
 
 // Per original street edge, how much slower than free flow (the worst direction), 0..255 = 1×..6×.

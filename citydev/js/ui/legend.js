@@ -28,6 +28,8 @@ export function setUpLegend(el, k) { // el: the map key's part of the legend
       ${row(`<i class="sw bus late" style="background:${VEHICLE};border-color:${LATE_STROKE}"></i>`, 'Bus or streetcar 5+ min late')}
       <div class="legend-sub">Traffic signals <span>· zoom in</span></div>
       ${row(`${dot('#2ea84f', 'sig')}${dot('#d6293a', 'sig')}`, 'A light for each road')}
+      <div class="legend-sub">Your rail plans</div>
+      ${row('<i class="grade-sw tunnel" style="width:20px"></i>', 'Planned line, not built')}
     </div>`;
   const btn = el.querySelector('.legend-toggle');
   const set = (open) => {

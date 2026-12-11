@@ -1,0 +1,298 @@
+// The Change tool (SPEC §12.3 stage 1c): select stretches of a subway or LRT line and plan a change to them.
+// Its controls are in the tool palette along the bottom (SPEC §9.1).
+//
+// Click a stretch of the line (between two stations) to select it, again to drop it; shift-click selects every
+// stretch from the last one clicked. Stations: click the selected track to add a station there, a station to
+// close it (again to keep it). Convert works on the whole line. Nothing is built: the plan shows its cost, time
+// and the closures it would cause, and can carry a replacement bus route for them.
+
+import { CHANGE_STATIONS, CHANGE_TRACK, setChangeView } from '../map/railplans.js';
+import { CHANGE_LABEL, changeTitle, evaluateChange } from '../game/railchange.js';
+import { GRADE_LABEL, GRADES } from '../game/railplan.js';
+import { chip } from './panels.js';
+import { money } from '../game/finance.js';
+import { years } from './railtool.js';
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const HISTORY = 50;
+const HINTS = {
+  regrade: 'Click the line to select it in pieces, station to station or where its grade changes (shift-click for every piece from the last). Re-grading closes the stretches being worked on.',
+  tracks: 'Click stretches to select them. Two more tracks are built beside the line while it keeps running.',
+  stations: 'Select stretches, then click the selected track to add a station, or a station to close it. Longer platforms apply to the selected stations.',
+  convert: 'Converting rebuilds the whole line for subway trains; it closes while that is done.',
+};
+
+// What the change costs and closes, as rows for the details popover and the plan's panel.
+export function changeRows(ev, line) {
+  const rows = ev.items.map(([l, c]) => [esc(l), c ? money(c) : '—']);
+  rows.push(['Cost', `<b>${money(ev.cost)}</b>`]);
+  rows.push(['Build time', `about ${years(ev.days)} (${Math.round(ev.days)} days)`]);
+  rows.push(['Closes', ev.closedRuns?.length ? ev.closedRuns.map((r) => `${esc(r.text)} (${r.km.toFixed(1)} km)`).join(', ') : 'nothing: the line keeps running']);
+  if (ev.closedRuns?.length) rows.push(['Meanwhile', ev.pieces.length ? `${esc(line.name.replace(/^(Line \d+).*/, '$1'))} runs ${ev.pieces.map(esc).join(' and ')}` : 'no trains on the line']);
+  return rows;
+}
+
+export class ChangeEditor {
+  // hooks: {onSave(plan), onDelete(id), onClose(), name(lon, lat, bearing) → Promise<string>, ctx, stationName(id),
+  // replacement(plan) (leave to draw a replacement bus route; the editor reopens after), busInfo(route) → text}
+  constructor(map, palette, hooks) {
+    Object.assign(this, { map, palette, hooks });
+    this.draft = null;
+    this.history = [];
+  }
+
+  get active() {
+    return this.draft !== null;
+  }
+
+  open(plan, isNew, line, stretches) {
+    this.close();
+    Object.assign(this, { isNew, line, stretches });
+    this.draft = structuredClone(plan);
+    this.lastK = null;
+    this.history = [];
+    this.map.getCanvas().style.cursor = 'pointer';
+    this.renderPanel();
+    this.update();
+  }
+
+  close() {
+    this.draft = null;
+    this.palette.hidden = true;
+    this.palette.innerHTML = '';
+    setChangeView(this.map, null);
+    this.map.getCanvas().style.cursor = '';
+  }
+
+  snapshot() {
+    this.history.push(JSON.stringify([this.draft.sel, this.draft.change]));
+    if (this.history.length > HISTORY) this.history.shift();
+  }
+
+  undo() {
+    const last = this.history.pop();
+    if (!last) return;
+    [this.draft.sel, this.draft.change] = JSON.parse(last);
+    this.renderPanel();
+    this.update();
+  }
+
+  update() {
+    const d = this.draft;
+    this.ev = evaluateChange(d, this.line, this.stretches, this.hooks.ctx);
+    const c = d.change;
+    const byId = Object.fromEntries(this.hooks.ctx.stations.map((s) => [s.id, s]));
+    const ids = [...new Set(this.stretches.flatMap((s) => [s.from, s.to]))];
+    const stations = ids.filter((id) => byId[id]).map((id) => ({ id, name: byId[id].name, lon: byId[id].lon, lat: byId[id].lat,
+      state: c.type === 'stations' && c.close.includes(id) ? 'closed' : '' }));
+    if (c.type === 'stations') for (const s of c.add) stations.push({ id: `new:${s.m}`, name: s.name, lon: s.lon, lat: s.lat, state: 'new' });
+    setChangeView(this.map, { stretches: this.stretches, colour: this.line.colour, sel: this.ev.sel, closed: this.ev.closed, stations });
+    this.refresh();
+  }
+
+  // The part of the line (u: a stretch split where its grade changes) under a click, or null.
+  partAt(e) {
+    const box = [[e.point.x - 7, e.point.y - 7], [e.point.x + 7, e.point.y + 7]];
+    const f = this.map.queryRenderedFeatures(box, { layers: CHANGE_TRACK })[0];
+    return f ? f.properties.u : null;
+  }
+
+  click(e) {
+    const d = this.draft;
+    const c = d.change;
+    if (c.type === 'convert') return;
+    const box = [[e.point.x - 7, e.point.y - 7], [e.point.x + 7, e.point.y + 7]];
+    if (c.type === 'stations') {
+      const st = this.map.queryRenderedFeatures(box, { layers: [CHANGE_STATIONS] })[0];
+      if (st) {
+        this.snapshot();
+        const id = st.properties.id;
+        if (id.startsWith('new:')) c.add = c.add.filter((x) => `new:${x.m}` !== id);
+        else c.close = c.close.includes(id) ? c.close.filter((x) => x !== id) : [...c.close, id];
+        this.update();
+        return;
+      }
+      const u = this.partAt(e);
+      if (u !== null && d.sel.includes(u)) {
+        this.snapshot();
+        const s = this.stretches.units[u];
+        const at = this.stretches[s.k].at;
+        // Metres along the line where the click falls: the nearest point of the part.
+        const p = [e.lngLat.lng, e.lngLat.lat];
+        let best = 0;
+        let bd = Infinity;
+        const n = 40;
+        for (let i = 0; i <= n; i++) {
+          const q = at(s.m0 + ((s.m1 - s.m0) * i) / n);
+          const dd = Math.hypot(q[0] - p[0], (q[1] - p[1]) * 1.4);
+          if (dd < bd) { bd = dd; best = i; }
+        }
+        const m = Math.round(s.m0 + ((s.m1 - s.m0) * best) / n);
+        const [lon, lat] = at(m);
+        const add = { m, lon, lat, name: '…' };
+        c.add.push(add);
+        this.update();
+        const a = at(m - 30);
+        const b = at(m + 30);
+        this.hooks.name(lon, lat, Math.atan2((b[1] - a[1]) * 111132, (b[0] - a[0]) * 80480)).then((name) => {
+          add.name = name || 'New station';
+          if (this.draft === d) this.update();
+        });
+        return;
+      }
+    }
+    const k = this.partAt(e);
+    if (k === null) return;
+    this.snapshot();
+    if (e.originalEvent?.shiftKey && this.lastK !== null) {
+      const [a, b] = [Math.min(k, this.lastK), Math.max(k, this.lastK)];
+      for (let j = a; j <= b; j++) if (!d.sel.includes(j)) d.sel.push(j);
+    } else if (d.sel.includes(k)) d.sel = d.sel.filter((x) => x !== k);
+    else d.sel.push(k);
+    this.lastK = k;
+    this.update();
+  }
+
+  hover(e) {
+    const box = [[e.point.x - 7, e.point.y - 7], [e.point.x + 7, e.point.y + 7]];
+    const on = this.map.queryRenderedFeatures(box, { layers: [...CHANGE_TRACK, CHANGE_STATIONS] }).length;
+    this.map.getCanvas().style.cursor = on && this.draft.change.type !== 'convert' ? 'pointer' : '';
+  }
+
+  // ---------------------------------------------------------------- the palette
+
+  renderPanel() {
+    const d = this.draft;
+    const c = d.change;
+    const lrt = this.line.mode === 'lrt';
+    const types = Object.entries(CHANGE_LABEL).filter(([k]) => k !== 'convert' || lrt);
+    const options = {
+      regrade: `<div class="seg plain" role="group" aria-label="New grade" data-grades>${GRADES.map((g) =>
+        `<button data-grade="${g}"${c.grade === g ? ' class="on"' : ''}><i class="grade-sw ${g}"></i>${GRADE_LABEL[g]}</button>`).join('')}</div>`,
+      tracks: '',
+      stations: `<label class="check"><input type="checkbox" data-lengthen${c.lengthen ? ' checked' : ''}> Longer platforms</label>`,
+      convert: `<span class="pal-label">To subway; street track goes</span><div class="seg plain" role="group" aria-label="Street track" data-grades>${['tunnel', 'elevated'].map((g) =>
+        `<button data-grade="${g}"${c.grade === g ? ' class="on"' : ''}><i class="grade-sw ${g}"></i>${GRADE_LABEL[g]}</button>`).join('')}</div>`,
+    }[c.type];
+    const pal = this.palette;
+    pal.innerHTML = `
+      <div class="pal-row">
+        ${chip(this.line)}<span class="pal-title">Change ${esc(this.line.name)}</span>
+        <div class="seg plain" role="group" aria-label="Change" data-types>${types.map(([k, l]) =>
+          `<button data-type="${k}"${c.type === k ? ' class="on"' : ''}>${l}</button>`).join('')}</div>
+        ${options}
+        <button class="pal-btn" data-act="details" aria-expanded="false">Details</button>
+      </div>
+      <div class="pal-row">
+        <div class="pal-stats" data-stats></div>
+        <div class="actions">
+          ${this.isNew ? '' : '<button data-act="delete" class="danger">Delete</button>'}
+          <button data-act="undo" title="Undo (Ctrl+Z)">Undo</button>
+          <button data-act="cancel">Cancel</button>
+          <button data-act="save" class="primary">Save plan</button>
+        </div>
+      </div>
+      <div class="pal-closure" data-closure></div>
+      <div class="pal-hint"><span class="error" data-error hidden></span><span data-hint></span></div>
+      <div class="popover" data-details hidden><dl class="plan-rows" data-rows></dl>
+        <div class="pal-note">A plan is only drawn: nothing is built, closed or spent yet.</div></div>`;
+    pal.hidden = false;
+    const q = (sel) => pal.querySelector(sel);
+    q('[data-types]').onclick = (e) => {
+      const b = e.target.closest('[data-type]');
+      if (!b || b.dataset.type === c.type) return;
+      this.snapshot();
+      const t = b.dataset.type;
+      d.change = t === 'regrade' ? { type: t, grade: lrt ? 'elevated' : 'tunnel' } : t === 'tracks' ? { type: t }
+        : t === 'stations' ? { type: t, add: [], close: [], lengthen: false } : { type: t, grade: 'tunnel' };
+      this.renderPanel();
+      this.update();
+    };
+    const grades = q('[data-grades]');
+    if (grades) grades.onclick = (e) => {
+      const b = e.target.closest('[data-grade]');
+      if (!b) return;
+      this.snapshot();
+      c.grade = b.dataset.grade;
+      grades.querySelectorAll('[data-grade]').forEach((x) => x.classList.toggle('on', x === b));
+      this.update();
+    };
+    const len = q('[data-lengthen]');
+    if (len) len.onchange = () => { this.snapshot(); c.lengthen = len.checked; this.update(); };
+    const details = (open) => {
+      q('[data-details]').hidden = !open;
+      q('[data-act="details"]').setAttribute('aria-expanded', String(open));
+    };
+    pal.querySelectorAll('[data-act]').forEach((b) => {
+      b.onclick = () => ({ save: () => this.save(), cancel: () => this.cancel(), undo: () => this.undo(),
+        delete: () => this.remove(), details: () => details(q('[data-details]').hidden) })[b.dataset.act]();
+    });
+  }
+
+  refresh() {
+    const d = this.draft;
+    if (!d) return;
+    const ev = this.ev;
+    const q = (sel) => this.palette.querySelector(sel);
+    q('[data-hint]').textContent = HINTS[d.change.type];
+    const n = ev.stationsIn.length;
+    q('[data-stats]').innerHTML = ev.sel.length
+      ? `${esc(changeTitle({ ...d, sel: ev.sel }, this.stretches, this.hooks.stationName))} · <b>${ev.km.toFixed(1)} km</b> · ${n} stations${ev.nothing ? ''
+        : ` · <b>${money(ev.cost)}</b> · about <b>${years(ev.days)}</b>${this.hooks.team?.(ev.cost, ev.days,
+          d.change.grade === 'tunnel' && (d.change.type === 'regrade' || d.change.type === 'convert') ? 1 : 0) ?? ''}`}`
+      : 'Click the line to select stretches.';
+    q('[data-rows]').innerHTML = changeRows(ev, this.line).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+    // Closures, and the replacement bus for them.
+    const cl = q('[data-closure]');
+    if (ev.closedRuns?.length) {
+      const bus = d.replacement ? this.hooks.busInfo(d.replacement) : '';
+      cl.innerHTML = `<b>Closes ${ev.closedRuns.map((r) => esc(r.text)).join(', ')}</b> for about ${years(ev.days)}${ev.pieces.length
+        ? `; trains run ${ev.pieces.map(esc).join(' and ')} meanwhile` : ''}.
+        ${bus ? `<span class="bus-note">Replacement bus: ${bus}</span>` : '<span class="bus-note warn">No replacement bus: riders of the closed stretch lose it, and Community standing falls.</span>'}
+        <button class="pal-btn" data-act="bus">${d.replacement ? 'Edit replacement bus' : 'Plan a replacement bus'}</button>`;
+      cl.querySelector('[data-act="bus"]').onclick = () => this.hooks.replacement(this.draft, ev, this.isNew);
+    } else cl.innerHTML = ev.sel.length && !ev.problems.length ? 'No closures: the line keeps running.' : '';
+    cl.hidden = !cl.innerHTML;
+    const err = q('[data-error]');
+    err.hidden = !ev.problems.length;
+    err.textContent = ev.problems.join(' · ');
+    q('[data-act="save"]').disabled = !ev.sel.length || ev.nothing;
+    q('[data-act="undo"]').disabled = !this.history.length;
+  }
+
+  save() {
+    const d = this.draft;
+    if (d.change.type === 'convert') d.sel = this.stretches.units.map((x) => x.u);
+    if (!this.ev.closedRuns?.length) d.replacement = null;
+    this.close();
+    this.hooks.onSave(d);
+  }
+
+  cancel() {
+    this.close();
+    this.hooks.onClose();
+  }
+
+  remove() {
+    if (!confirm('Delete this change plan?')) return;
+    const id = this.draft.id;
+    this.close();
+    this.hooks.onDelete(id);
+  }
+}
+
+// The panel for a saved change plan.
+export function showChange(panel, plan, line, ev, title, { onEdit, onClose, busInfo }) {
+  panel.innerHTML = `
+    <button class="close back">Back</button>
+    <h2>${chip(line)} ${esc(title)}</h2>
+    <div class="kind">Change to ${esc(line.name)} · plan, not built</div>
+    <dl>${changeRows(ev, line).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}
+      ${ev.closedRuns?.length ? `<dt>Replacement bus</dt><dd>${plan.replacement ? busInfo(plan.replacement) : 'none planned'}</dd>` : ''}</dl>
+    ${ev.note ? `<div class="note">${esc(ev.note)}</div>` : ''}
+    ${ev.problems.length ? `<div class="note warn">To fix before building: ${esc(ev.problems.join('; '))}.</div>` : ''}
+    <div class="actions"><button data-act="edit" class="primary">Edit plan</button></div>`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+  panel.querySelector('[data-act="edit"]').onclick = onEdit;
+}

@@ -1,0 +1,351 @@
+// Running the rail network (SPEC §12.3 stage 3): opened lines and extensions, finished changes, timetables and
+// trains for every subway and LRT line.
+//
+// A city line runs as rail.json has it (the worker's own copy) until something about it changes: a timetable
+// set, a finished change, an opened extension, a closure, or fewer trains than it needs. Then the main thread
+// sends it as a line definition (worker 'lines', its own copy suspended), built here from rail.json, the track
+// as built and the player's choices. A new line is always sent this way, as far as it has opened.
+//
+// Times: a city line's legs run at the simulation's speed for its mode (transit.js MODE), scaled where the
+// track's grade changed by how long a kilometre takes at each grade (railplan.js speeds, signals on the street).
+// A new line or extension's legs come from its plan's speed profile.
+
+import { RAIL_MODES } from './railplan.js';
+import { LAYOVER_MIN, MODE, PADDING, SERVICE_PERIODS } from '../sim/transit.js';
+
+const KEY = 'citydev.railservice.v1';
+export const KINDS = ['weekday', 'saturday', 'sunday'];
+export const TRAINS = {
+  leadDays: 14, // about two seasons
+  subway: { price: 30e6, capacity: 1100, label: '6-car subway train' },
+  lrt: { price: 10e6, capacity: 260, label: 'LRT train' },
+};
+// Trains an hour double track allows; four tracks the whole way allow twice as many.
+export const TRACK_LIMIT = { subway: 30, lrtStreet: 20, lrt: 30 };
+export const RAIL_HEADWAYS = [0, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30];
+// A new line's first timetable (night, morning rush, midday, evening rush, evening).
+export const NEW_LINE_HEADWAYS = {
+  subway: { weekday: [10, 4, 5, 4, 6], saturday: [10, 6, 6, 6, 6], sunday: [10, 6, 6, 6, 8] },
+  lrt: { weekday: [12, 5, 8, 5, 10], saturday: [12, 8, 8, 8, 10], sunday: [12, 10, 8, 8, 10] },
+};
+
+const LAT0 = 43.7;
+const KX = 111320 * Math.cos((LAT0 * Math.PI) / 180);
+const KY = 110540; // as the pipeline measured the line paths and stops
+
+const cumOf = (path) => {
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot((path[i][0] - path[i - 1][0]) * KX, (path[i][1] - path[i - 1][1]) * KY));
+  }
+  return cum;
+};
+const atM = (path, cum, m) => {
+  let i = 0;
+  while (i < path.length - 2 && cum[i + 1] < m) i++;
+  const f = Math.max(0, Math.min(1, (m - cum[i]) / (cum[i + 1] - cum[i] || 1)));
+  return [+(path[i][0] + (path[i + 1][0] - path[i][0]) * f).toFixed(6), +(path[i][1] + (path[i + 1][1] - path[i][1]) * f).toFixed(6)];
+};
+const sliceM = (path, cum, m0, m1) => {
+  const out = [atM(path, cum, m0)];
+  for (let i = 0; i < path.length; i++) if (cum[i] > m0 + 1 && cum[i] < m1 - 1) out.push(path[i]);
+  out.push(atM(path, cum, m1));
+  return out;
+};
+
+// Seconds a kilometre takes at a grade (top speed, signals on the street).
+export const spk = (mode, g) => 3600 / RAIL_MODES[mode].kmh[g] + RAIL_MODES[mode].signalSecPerKm[g];
+
+// ---------------------------------------------------------------- track as built
+
+// Grades [[m0, m1, grade]] with ranges laid over them (later ones win), merged.
+function overlay(grades, ranges) {
+  if (!ranges.length || !grades.length) return grades;
+  const lo = grades[0][0];
+  const hi = grades.at(-1)[1];
+  const xs = new Set(grades.flatMap(([a, b]) => [a, b]));
+  for (const [a, b] of ranges) { if (a > lo && a < hi) xs.add(a); if (b > lo && b < hi) xs.add(b); }
+  const pts = [...xs].sort((x, y) => x - y);
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const mid = (a + b) / 2;
+    let g = grades.find(([x, y]) => mid >= x && mid <= y)?.[2];
+    for (const [x, y, h] of ranges) if (mid >= x && mid <= y) g = h;
+    if (out.length && out.at(-1)[2] === g) out.at(-1)[1] = b;
+    else out.push([a, b, g]);
+  }
+  return out;
+}
+
+const merge = (grades) => grades.reduce((out, [a, b, g]) => {
+  if (out.length && out.at(-1)[2] === g) out.at(-1)[1] = b;
+  else out.push([a, b, g]);
+  return out;
+}, []);
+
+// A city line's stretches (track.json) with its finished changes: grades laid over, four tracks, stations added
+// (a stretch split) and closed (two merged).
+export function asBuiltTrack(arr, st) {
+  if (!st || !arr) return arr;
+  const quad = (s) => st.quad.reduce((t, [a, b]) => t + Math.max(0, Math.min(b, s.m1) - Math.max(a, s.m0)), 0) >= (s.m1 - s.m0) / 2;
+  let out = arr.map((s) => ({ ...s, grades: overlay(s.grades, st.regrades), tracks: quad(s) ? 4 : s.tracks }));
+  const cut = (s, lo, hi) => s.grades.filter(([x, y]) => y > lo && x < hi).map(([x, y, g]) => [Math.max(x, lo), Math.min(y, hi), g]);
+  for (const a of st.added) {
+    const i = out.findIndex((s) => s.m0 < a.m && a.m < s.m1);
+    if (i < 0) continue;
+    const s = out[i];
+    out.splice(i, 1, { ...s, to: a.id, m1: a.m, grades: cut(s, s.m0, a.m) }, { ...s, from: a.id, m0: a.m, grades: cut(s, a.m, s.m1) });
+  }
+  for (const id of st.closed) {
+    const i = out.findIndex((s) => s.to === id);
+    if (i < 0 || i === out.length - 1) continue;
+    const [a, b] = [out[i], out[i + 1]];
+    out.splice(i, 2, { ...a, to: b.to, m1: b.m1, grades: merge([...a.grades, ...b.grades]), tracks: Math.min(a.tracks, b.tracks) });
+  }
+  out = out.map((s, k) => ({ ...s, k }));
+  return out;
+}
+
+// Trains an hour the track allows: the tightest stretch.
+export function trackLimit(mode, stretches) {
+  let cap = Infinity;
+  for (const s of stretches) {
+    const street = mode === 'lrt' && s.grades.some(([, , g]) => g === 'surface');
+    const c = (mode === 'subway' ? TRACK_LIMIT.subway : street ? TRACK_LIMIT.lrtStreet : TRACK_LIMIT.lrt) * (s.tracks >= 4 ? 2 : 1);
+    cap = Math.min(cap, c);
+  }
+  return Number.isFinite(cap) ? cap : TRACK_LIMIT[mode] ?? 30;
+}
+
+// ---------------------------------------------------------------- lines
+
+const weighted = (grades, a, b, mode) => grades.reduce((t, [x, y, g]) => t + Math.max(0, Math.min(y, b) - Math.max(x, a)) * spk(mode, g), 0);
+
+// A city line as it runs now: {mode, vehicle, path, stops [[id, m]], legMin, stopDefs, offset (metres an extension
+// added before its old start), built (its stretches as built)}. st: its finished changes; exts: opened
+// extensions ({atStart, path from the terminal outward, lengthM (the plan's measure of it), stations [{id, name,
+// lon, lat, m, t}] from the terminal (m 0, t 0)}), at most one at each end.
+export function cityLine(line, arr, st, exts = []) {
+  const sv = line.services[0];
+  const mode = st?.mode ?? line.mode;
+  const built = asBuiltTrack(arr, st) ?? [];
+  const og = (arr ?? []).flatMap((s) => s.grades);
+  const ng = built.flatMap((s) => s.grades);
+  const cruise = MODE[line.mode].cruiseKmh;
+  let stops = sv.stops.filter(([id]) => !st?.closed.includes(id)).map(([id, m]) => [id, m]);
+  const stopDefs = [];
+  for (const a of st?.added ?? []) {
+    stops.push([a.id, Math.round(a.m)]);
+    stopDefs.push({ id: a.id, name: a.name, lon: a.lon, lat: a.lat });
+  }
+  stops.sort((x, y) => x[1] - y[1]);
+  const legMin = [];
+  for (let k = 1; k < stops.length; k++) {
+    const [a, b] = [stops[k - 1][1], stops[k][1]];
+    const base = ((b - a) / 1000 / cruise) * 60;
+    const den = weighted(og, a, b, line.mode);
+    legMin.push(den > 0 ? (base * weighted(ng, a, b, mode)) / den : base);
+  }
+  let path = sv.path;
+  let offset = 0;
+  for (const ext of [...exts].sort((a, b) => a.atStart - b.atStart)) { // the far end first, then the start
+    const extPath = ext.path;
+    const len = cumOf(extPath).at(-1);
+    const scale = ext.lengthM ? len / ext.lengthM : 1; // the plan's metres onto this measure
+    const sts = ext.stations;
+    const legs = sts.slice(1).map((s, k) => (s.t - sts[k].t) / 60);
+    const own = sts.slice(1).map((s) => ({ id: s.id, m: s.m * scale }));
+    for (const s of sts.slice(1)) stopDefs.push({ id: s.id, name: s.name, lon: s.lon, lat: s.lat });
+    if (ext.atStart) {
+      offset = len;
+      path = [...[...extPath].reverse(), ...path.slice(1)];
+      stops = [...own.reverse().map((s) => [s.id, Math.round(len - s.m)]), ...stops.map(([id, m]) => [id, Math.round(m + len)])];
+      legMin.unshift(...legs.reverse());
+    } else {
+      const baseLen = cumOf(path).at(-1);
+      path = [...path, ...extPath.slice(1)];
+      stops = [...stops, ...own.map((s) => [s.id, Math.round(baseLen + s.m)])];
+      legMin.push(...legs);
+    }
+  }
+  const vehicle = mode === line.mode ? line.vehicle : { code: mode, label: TRAINS[mode].label, capacity: TRAINS[mode].capacity };
+  return { mode, vehicle, path, stops, legMin, stopDefs, offset, built };
+}
+
+// A new line as far as it has opened: stations up to `to` metres along its plan.
+export function newLine(plan, ev, to) {
+  const sts = ev.stations.filter((s) => s.m <= to + 0.5);
+  const path = ev.ll.filter((_, i) => ev.m[i] <= to + 0.5);
+  const len = cumOf(path).at(-1) || 1;
+  const scale = len / (ev.m[path.length - 1] || 1);
+  return {
+    mode: plan.mode, vehicle: { code: plan.mode, label: TRAINS[plan.mode].label, capacity: TRAINS[plan.mode].capacity },
+    path, stops: sts.map((s, k) => [`${plan.id}:${k}`, Math.round(s.m * scale)]),
+    legMin: sts.slice(1).map((s, k) => (s.t - sts[k].t) / 60),
+    stopDefs: sts.map((s, k) => ({ id: `${plan.id}:${k}`, name: s.name, lon: s.lon, lat: s.lat })), offset: 0,
+  };
+}
+
+// Trips an hour by kind of day: the timetable's headways (or the line's own hourly service), no more than the
+// track allows, times the share of trains it has (scale: {kind: [per period]}).
+export function tphOf(native, headways, cap, scale = null) {
+  const out = {};
+  for (const kind of KINDS) {
+    out[kind] = new Array(24).fill(0).map((_, hour) => {
+      const p = SERVICE_PERIODS.findIndex((P) => hour >= P.from && hour < P.to);
+      const h = headways?.[kind]?.[p];
+      const t = headways ? (h ? 60 / h : 0) : native?.[kind]?.[hour] ?? 0;
+      return Math.min(t, cap) * (scale?.[kind]?.[p] ?? 1);
+    });
+  }
+  return out;
+}
+
+// Headways per period for a line's own hourly service (the timetable a city line starts with in the editor):
+// the period's busiest hour, rounded to the next headway offered (never more trains than it has).
+export function headwaysOf(native) {
+  const out = {};
+  for (const kind of KINDS) {
+    out[kind] = SERVICE_PERIODS.map((P) => {
+      let t = 0;
+      for (let hour = P.from; hour < P.to; hour++) t = Math.max(t, native?.[kind]?.[hour] ?? 0);
+      if (!t) return 0;
+      const h = 60 / t;
+      return RAIL_HEADWAYS.find((x) => x && x >= h - 0.01) ?? 30;
+    });
+  }
+  return out;
+}
+
+// Trains a line needs by kind of day and period, and at most: a round trip on the timetable with a rest at
+// each end, at the period's busiest hour.
+export function trainsNeeded(def, tph) {
+  const run = def.legMin.reduce((a, b) => a + b, 0) + MODE[def.mode].dwellMin * Math.max(0, def.stops.length - 2);
+  const cycle = 2 * (run * PADDING.normal + LAYOVER_MIN);
+  const by = {};
+  let max = 0;
+  for (const kind of KINDS) {
+    by[kind] = SERVICE_PERIODS.map((P) => {
+      let t = 0;
+      for (let hour = P.from; hour < P.to; hour++) t = Math.max(t, tph[kind][hour]);
+      const n = t ? Math.ceil((cycle * t) / 60 - 1e-9) : 0;
+      max = Math.max(max, n);
+      return n;
+    });
+  }
+  return { by, max, runMin: run };
+}
+
+// The share of its timetable a line can run with the trains it owns, by kind of day and period.
+export function trainScale(need, owned) {
+  const out = {};
+  let short = false;
+  for (const kind of KINDS) {
+    out[kind] = need.by[kind].map((n) => {
+      if (!n || owned >= n) return 1;
+      short = true;
+      return owned / n;
+    });
+  }
+  return short ? out : null;
+}
+
+// The line definition the worker runs (transit.js setPlayerLines), whole or in the pieces left open around
+// closed metre ranges (`key` tells pieces apart; they share the id so the line's numbers stay together).
+export function railDefs(id, name, colour, run, tph, closed = []) {
+  const base = { id, name, mode: run.mode, colour, vehicle: run.vehicle, tripsPerHour: tph, stops: run.stopDefs };
+  if (!closed.length) return [{ ...base, key: id, services: [{ path: run.path, stops: run.stops, loop: false, legMin: run.legMin }] }];
+  const cum = cumOf(run.path);
+  const len = cum.at(-1);
+  const ranges = [...closed].sort((a, b) => a[0] - b[0]);
+  const open = [];
+  let from = 0;
+  for (const [a, b] of ranges) {
+    if (a > from) open.push([from, a]);
+    from = Math.max(from, b);
+  }
+  if (from < len) open.push([from, len]);
+  const out = [];
+  for (const [a, b] of open) {
+    const idx = run.stops.map(([, m], k) => (m >= a - 30 && m <= b + 30 ? k : -1)).filter((k) => k >= 0);
+    if (idx.length < 2) continue;
+    const i0 = idx[0];
+    const i1 = idx.at(-1);
+    const m0 = run.stops[i0][1];
+    const m1 = run.stops[i1][1];
+    out.push({ ...base, key: `${id}~${out.length}`, services: [{ path: sliceM(run.path, cum, m0, m1), loop: false,
+      stops: run.stops.slice(i0, i1 + 1).map(([s, m]) => [s, Math.max(0, m - m0)]), legMin: run.legMin.slice(i0, i1) }] });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- the player's choices, saved
+
+export class RailService {
+  constructor() {
+    this.lines = {}; // city line id → its finished changes {regrades, quad, added, closed, mode, platforms}
+    this.timetables = {}; // line id (or a new line's plan id) → headways {kind: [per period]}
+    this.bought = {}; // `${id}:${mode}` → trains bought for that line, beyond what a city line had
+    this.orders = []; // [{line, mode, n, days}] trains on order, days to delivery
+    try {
+      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (s) Object.assign(this, { lines: s.lines ?? {}, timetables: s.timetables ?? {}, bought: s.bought ?? {}, orders: s.orders ?? [] });
+    } catch (e) {
+      console.warn('Could not read the saved rail service', e);
+    }
+  }
+
+  save() {
+    localStorage.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders }));
+  }
+
+  st(id) {
+    return (this.lines[id] ??= { regrades: [], quad: [], added: [], closed: [], mode: null, platforms: [] });
+  }
+
+  // A finished change takes effect. ev: its evaluation; stretches: the line's (as built when it was planned).
+  apply(plan, ev, stretches) {
+    const st = this.st(plan.line);
+    const c = plan.change;
+    const units = stretches.units;
+    if (c.type === 'regrade') for (const w of ev.work) st.regrades.push([units[w.u].m0, units[w.u].m1, c.grade]);
+    if (c.type === 'tracks') for (const w of ev.work) st.quad.push([units[w.u].m0, units[w.u].m1]);
+    if (c.type === 'stations') {
+      c.add.forEach((s, i) => st.added.push({ id: `${plan.id}s${i}`, name: s.name, lon: s.lon, lat: s.lat, m: s.m }));
+      st.closed.push(...c.close);
+      if (c.lengthen) st.platforms.push(...ev.stationsIn);
+    }
+    if (c.type === 'convert') {
+      st.mode = 'subway';
+      for (const x of units) if (x.grade === 'surface') st.regrades.push([x.m0, x.m1, c.grade]);
+    }
+    this.save();
+  }
+
+  owned(id, mode) { return this.bought[`${id}:${mode}`] ?? 0; }
+
+  onOrder(id, mode) { return this.orders.filter((o) => o.line === id && o.mode === mode).reduce((t, o) => t + o.n, 0); }
+
+  order(id, mode, n) {
+    this.orders.push({ line: id, mode, n, days: TRAINS.leadDays });
+    this.save();
+  }
+
+  // A day passes: trains due arrive. Returns the deliveries.
+  day() {
+    const came = [];
+    for (const o of this.orders) {
+      o.days--;
+      if (o.days > 0) continue;
+      const k = `${o.line}:${o.mode}`;
+      this.bought[k] = (this.bought[k] ?? 0) + o.n;
+      came.push(o);
+    }
+    if (!this.orders.length) return came;
+    this.orders = this.orders.filter((o) => o.days > 0);
+    this.save();
+    return came;
+  }
+}

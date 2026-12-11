@@ -31,7 +31,7 @@ export const ECONOMY = {
 
 // Cost groups shown in the books, in order.
 export const GROUPS = [['rapid', 'Subway and LRT'], ['streetcar', 'Streetcars'], ['regional', 'GO and UP Express'],
-  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet']];
+  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet'], ['agency', 'In-house team']];
 
 export class Finance {
   // rail: rail.json (for line modes and stations); routeOf(id): the player's route with that id, or null.
@@ -43,7 +43,9 @@ export class Finance {
     this.fleet = Object.fromEntries(Object.keys(VEHICLES).map((v) => [v, 0]));
     this.days = []; // booked days, oldest first
     this.bought = 0; // spent on buses since the last booked day
+    this.built = 0; // spent on construction since the last booked day (projects.js)
     this.contracts = 0; // paid by contracts (less clawbacks) since the last booked day
+    this.grants = 0; // capital grants toward projects (contracts.js) since the last booked day
     this.fares = normalizeFares(DEFAULT_FARES); // the fare policy in effect (SPEC §8.1)…
     this.pendingFares = null; // …and one waiting for midnight
     try {
@@ -100,7 +102,8 @@ export class Finance {
       costs[g] += h * rate * S;
     }
     const buses = Object.values(this.fleet).reduce((a, b) => a + b, 0);
-    costs.upkeep = (this.stationsYear + buses * ECONOMY.busYear) / 28;
+    costs.upkeep = (this.stationsYear + (this.newStationsYear ?? 0) + buses * ECONOMY.busYear) / 28;
+    costs.agency = (this.teamYear?.() ?? 0) / 28; // the in-house team's salaries (team.js), set by main
     const fares = m.fares * S;
     const subsidy = m.trips * ECONOMY.subsidyPerTrip * (this.subsidyScale ?? 1) * S; // × City standing (stage 5)
     const cost = Object.values(costs).reduce((a, b) => a + b, 0);
@@ -111,10 +114,14 @@ export class Finance {
   book(m) {
     const b = this.bookOf(m, m.day);
     b.bought = this.bought;
+    b.built = this.built;
     b.contracts = this.contracts;
+    b.grants = this.grants;
     b.capped = m.capped ?? null;
     this.bought = 0;
+    this.built = 0;
     this.contracts = 0;
+    this.grants = 0;
     this.days.push(b);
     this.cash += b.net;
     this.save();
@@ -129,6 +136,14 @@ export class Finance {
     console.info(`Contract ${amount >= 0 ? 'payment' : 'clawback'} ${money(amount)}: ${why}`);
   }
 
+  // A capital grant toward a project (rapid-transit contracts): cash at once, booked with the next day.
+  grant(amount, why) {
+    this.cash += amount;
+    this.grants += amount;
+    this.save();
+    console.info(`Capital grant ${money(amount)}: ${why}`);
+  }
+
   // Buy n buses of a type, if the money (with credit) allows. Returns whether it did.
   buy(vehicle, n) {
     const cost = n * ECONOMY.busPrice[vehicle];
@@ -136,6 +151,24 @@ export class Finance {
     this.cash -= cost;
     this.bought += cost;
     this.fleet[vehicle] += n;
+    this.save();
+    return true;
+  }
+
+  // Trains ordered (railservice.js): paid when ordered, booked with vehicles bought. Returns whether it could.
+  buyTrains(cost) {
+    if (cost <= 0 || cost > this.available) return false;
+    this.cash -= cost;
+    this.bought += cost;
+    this.save();
+    return true;
+  }
+
+  // A day's construction work, if the money (with credit) allows. Returns whether it did.
+  build(amount) {
+    if (amount > this.available) return false;
+    this.cash -= amount;
+    this.built += amount;
     this.save();
     return true;
   }
@@ -150,12 +183,14 @@ export class Finance {
       const d = dateOf(b.day * 1440);
       return d.year === at.year && (which === 'year' || d.season === at.season);
     };
-    const t = { days: 0, fares: 0, subsidy: 0, cost: 0, bought: 0, contracts: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
+    const t = { days: 0, fares: 0, subsidy: 0, cost: 0, bought: 0, built: 0, contracts: 0, grants: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
     for (const b of this.days.filter(same)) {
       t.days++;
       for (const k of ['fares', 'subsidy', 'cost', 'net']) t[k] += b[k];
       t.bought += b.bought ?? 0;
+      t.built += b.built ?? 0;
       t.contracts += b.contracts ?? 0;
+      t.grants += b.grants ?? 0;
       for (const [g] of GROUPS) t.costs[g] += b.costs[g];
     }
     t.label = which === 'year' ? `Year ${at.year}` : `${SEASONS[at.season]}, year ${at.year}`;

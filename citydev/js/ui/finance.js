@@ -27,7 +27,9 @@ function booksTable(cols) {
       ${groups.map(([g, label]) => row(label, (b) => cell(money(-b.costs[g]), 'neg'))).join('')}
       ${row('Running', (b) => cell(money(b.net, true), b.net < 0 ? 'neg' : 'pos'), 'total')}
       ${cols.some(([, , b]) => b.contracts) ? row('Contracts', (b) => cell(b.contracts ? money(b.contracts, true) : '—', b.contracts < 0 ? 'neg' : 'pos')) : ''}
-      ${cols.some(([, , b]) => b.bought) ? row('Buses bought', (b) => cell(b.bought ? money(-b.bought) : '—', 'neg')) : ''}
+      ${cols.some(([, , b]) => b.grants) ? row('Capital grants', (b) => cell(b.grants ? money(b.grants, true) : '—', 'pos')) : ''}
+      ${cols.some(([, , b]) => b.bought) ? row('Vehicles bought', (b) => cell(b.bought ? money(-b.bought) : '—', 'neg')) : ''}
+      ${cols.some(([, , b]) => b.built) ? row('Construction', (b) => cell(b.built ? money(-b.built) : '—', 'neg')) : ''}
       ${row('Recovery', (b) => cell(pct(recovery(b))), 'rec')}
     </tbody></table>`;
 }

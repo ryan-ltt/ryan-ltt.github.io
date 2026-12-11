@@ -1,0 +1,63 @@
+// Rail service in the UI (SPEC §12.3 stage 3): a subway or LRT line's timetable (in its panel) and the trains
+// of every line (Finance → Fleet).
+
+import { money } from '../game/finance.js';
+import { KINDS, RAIL_HEADWAYS, TRAINS } from '../game/railservice.js';
+import { SERVICE_PERIODS } from '../sim/transit.js';
+
+const KIND_LABEL = { weekday: 'Weekday', saturday: 'Sat', sunday: 'Sun' };
+
+// The Timetable section, appended to a line's panel. info: {headways (as shown), custom (set by the player),
+// cap (trains an hour the track allows), need ({by, max, runMin}), owned, onOrder, scale (or null)};
+// on: {set(headways), reset() (city lines), finance()}.
+export function timetableSection(panel, info, on) {
+  const el = document.createElement('div');
+  el.className = 'rail-timetable';
+  const minH = 60 / info.cap;
+  const opts = (sel) => RAIL_HEADWAYS.filter((h) => !h || h >= minH - 1e-9)
+    .map((h) => `<option value="${h}"${h === sel ? ' selected' : ''}>${h ? `${h} min` : '—'}</option>`).join('');
+  const short = info.owned < info.need.max;
+  el.innerHTML = `<div class="section">Timetable</div>
+    <table class="headways"><thead><tr><th></th>${KINDS.map((k) => `<th>${KIND_LABEL[k]}</th>`).join('')}</tr></thead><tbody>
+      ${SERVICE_PERIODS.map((P, p) => `<tr><th>${P.label}</th>${KINDS.map((k) => `<td><select data-kind="${k}" data-p="${p}"
+        aria-label="${KIND_LABEL[k]} ${P.label}">${opts(info.headways[k][p])}</select></td>`).join('')}</tr>`).join('')}
+    </tbody></table>
+    <div class="note">Minutes between trains. The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.cap < 40 ? '; four tracks the whole way allow twice as many' : ''}.
+      ${info.custom ? '' : 'This is today’s service.'} End to end about ${Math.round(info.need.runMin)} min.</div>
+    <div class="note${short ? ' warn' : ''}">Trains: needs ${info.need.max} at the busiest time, owns ${info.owned}${info.onOrder ? `, ${info.onOrder} on order` : ''}.
+      ${short ? 'Short of trains, it runs less often than this timetable.' : ''}</div>
+    <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Today’s service</button>' : ''}
+      <button data-act="trains"${short ? ' class="primary"' : ''}>Order trains</button></div>`;
+  el.querySelectorAll('select').forEach((s) => {
+    s.onchange = () => {
+      const h = structuredClone(info.headways);
+      h[s.dataset.kind][+s.dataset.p] = +s.value;
+      on.set(h);
+    };
+  });
+  el.querySelector('[data-act="reset"]')?.addEventListener('click', on.reset);
+  el.querySelector('[data-act="trains"]').onclick = on.finance;
+  const actions = panel.querySelector(':scope > .actions');
+  panel.insertBefore(el, actions);
+}
+
+// Finance → Fleet: each subway and LRT line's trains, with orders. rows: [{id, chip, name, mode, owned, onOrder,
+// need}].
+export function trainsHtml(rows, available) {
+  return `<div class="section">Trains</div>
+    ${rows.map((r) => {
+      const t = TRAINS[r.mode];
+      const short = Math.max(0, r.need - r.owned - r.onOrder);
+      return `<div class="fleet-row">
+        <div>${r.chip} <b>${r.name}</b><span class="soft">${t.label} · ${t.capacity} riders · ${money(t.price)} each</span></div>
+        <div class="fleet-count ${r.need > r.owned ? 'neg' : ''}">own ${r.owned}${r.onOrder ? ` (+${r.onOrder})` : ''} · need ${r.need}</div>
+        <div class="fleet-buy">
+          ${short ? `<button data-train="${r.id}" data-mode="${r.mode}" data-n="${short}" class="primary"${short * t.price > available ? ' disabled' : ''}>Order ${short} · ${money(short * t.price)}</button>` : ''}
+          <button data-train="${r.id}" data-mode="${r.mode}" data-n="1"${t.price > available ? ' disabled' : ''}>+1</button>
+          <button data-train="${r.id}" data-mode="${r.mode}" data-n="5"${5 * t.price > available ? ' disabled' : ''}>+5</button>
+        </div>
+      </div>`;
+    }).join('')}
+    <p class="fin-note">Trains are paid when ordered and arrive after ${TRAINS.leadDays} days (about two seasons). A line
+      short of trains runs less often. The city's lines came with the trains they need for today's service.</p>`;
+}

@@ -15,6 +15,41 @@ export const FAMILIES = {
   relief: { label: 'Crowding relief', unit: 1800, deadline: 2, sustain: 3 }, // per person fewer left behind
 };
 
+// Rapid-transit contracts (SPEC §12.3 stage 5): rail-sized commute flows and line relief from Metrolinx, judged on
+// outcomes over years, with a capital grant paid as an attached project is built (by its share done: build it for
+// less and keep the difference). A missed deadline keeps the grant and what was paid, but costs standing.
+export const RAIL = {
+  commute: {
+    hubs: 12, // the neighbourhoods with the most commuters in…
+    toR: 1.5, // …and those within this many km of each, make a destination
+    fromR: 2.5, // an origin is a neighbourhood and those within this many km
+    minKm: 7, // between them
+    minPeople: 2500, // commuters between the two
+    minCarShare: 0.3,
+    share: 0.25, // the target adds this share of the commuters (at least minGap)
+    minGap: 800,
+    unit: 90000, // per extra commuter on transit
+    costPerKm: 350e6, // a typical solution, for the grant
+  },
+  relief: {
+    minLeft: 8000, // a subway or LRT line leaving this many behind a weekday gets rail-sized relief offers
+    keep: 0.3,
+    unit: 6000, // per person fewer left behind
+    perKm: 2000, // a typical solution: a km of new line for each this many fewer left behind…
+    costPerKm: 400e6, // …at this cost
+  },
+  deadline: 12, // weekly checks: three game years
+  sustain: 8, // two years
+  offerChecks: 3,
+  perBoard: 1, // rapid-transit offers on the board at once
+  maxPay: 600e6,
+  grantShare: 0.5, // of a typical solution's cost
+  servesM: 1000, // an attached project needs a station this close to the origin areas (or the crowded line)
+  failMore: 1.5, // standing lost on failing × this
+  // Provincial orders (SPEC §7.6): non-refusable, no slot, the whole typical cost as a funding envelope.
+  order: { fromCheck: 8, cooldown: 12, grantShare: 1, payShare: 0.5, fail: { metrolinx: -15, city: -5 } },
+};
+
 export const TUNING = {
   boardSize: 6, // offers on the board at once
   perFamily: 2, // at most this many of a family on the board

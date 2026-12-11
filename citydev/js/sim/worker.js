@@ -3,13 +3,17 @@
 // Messages in:  {type: 'speed', value}  ·  {type: 'pause', value}
 //               {type: 'route', req, waypoints, removed, added}  (a bus route through these [lon, lat] points
 //                for the route tool, with the stop keys the player removed and junction ids added)
+//               {type: 'place', req, lon, lat, bearing}  (a name for a new station there: the cross street)
 //               {type: 'stop', id}  (live numbers for a stop's panel)
 //               {type: 'view', w, s, e, n, zoom, calls}  (what the map shows: walkers and cyclists there follow
 //                streets; with `calls`, the frames carry people getting on and off at stops there)
 //               {type: 'fares', policy, now}  (the fare policy, fares.js: from the next midnight, or at once with
 //                `now`, as at load)
-//               {type: 'lines', lines}  (the player's lines, all of them, in rail.json's line format plus
-//                `stops`: definitions of stops not in rail.json; takes effect at once, see setPlayerLines)
+//               {type: 'lines', lines, suspend}  (the player's lines, all of them, in rail.json's line format plus
+//                `stops`: definitions of stops not in rail.json, and the city lines closed for works (their
+//                open pieces are among `lines`); takes effect at once, see setPlayerLines)
+//               {type: 'works', sites: [[lon, lat, metres, factor]…]}  (construction sites: simulated roads within
+//                that distance keep that share of their capacity, from the next car assignment; roads.js)
 // Messages out: {type: 'ready', anchor, ...}
 //               {type: 'frame', minute, span, people: {n, pos, modes}, trains: {n, pos, lines, loads},
 //                travelling, onTransit}  (2×/s while running; one last one on pause). For people `pos` holds
@@ -42,9 +46,9 @@ import { planDay, planDaySteps } from './trips.js';
 import { attachRoads, buildNetwork, DETOUR, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, setPlayerLines, stopsNear, Trains, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { chooseTrip, KNOBS, MODES, setUpTravel, transitFrom } from './travel.js';
-import { bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
+import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
 import { mulberry32 } from './rng.js';
-import { buildBusGraph, roadAlong, routeStops, routeThrough, streetPath, waypointMetres } from './busroutes.js';
+import { buildBusGraph, placeName, roadAlong, routeStops, routeThrough, streetPath, waypointMetres } from './busroutes.js';
 import { along, buildStreetPaths, streetPath as walkPath } from './streetpaths.js';
 import { normalizeFares, TripCounts } from './fares.js';
 import { TripLog } from './triplog.js';
@@ -106,6 +110,7 @@ let lastMinute = START_MINUTE; // for vehicle-hours
 let modesToday = new Float64Array(MODES.length);
 // Roads: learned car times per kind of day and period, last occurrence's car flows, this occurrence's.
 let roads;
+let works = []; // construction sites closing road lanes (the 'works' message)
 const learned = new Map(); // 'weekday:0' -> arc minutes
 const learnedEpoch = new Map(); // 'weekday:0' -> times learned so far (transit timetables follow it)
 const ratioCache = new Map(); // 'weekday:0' -> {epoch, ratio per street edge}
@@ -156,6 +161,7 @@ async function boot() {
   railData = rail;
   streetsData = streets;
   roads = buildRoads(streets, city, gateways.gateways);
+  applyWorks(roads, works, city.kx, city.ky);
   busGraph = buildBusGraph(streets, city.kx, city.ky);
   walkGraph = buildStreetPaths(streets, city.kx, city.ky);
   railStops = [...rail.stations.filter((s) => s.inCity !== false),
@@ -373,8 +379,8 @@ function transitTick() {
 
 // The player's lines changed: new services start running (with vehicles already along them), retired ones
 // stop sending vehicles and their waiting riders find another way; path costs follow within seconds.
-function setLines(defs) {
-  const { added, retired } = setPlayerLines(net, defs);
+function setLines(defs, suspend) {
+  const { added, retired } = setPlayerLines(net, defs, suspend);
   trains.start(minute, added);
   for (const r of trains.retire(retired)) reroute(r, minute);
   startTransitJob(transitOcc, true);
@@ -851,7 +857,11 @@ onmessage = (e) => {
   const m = e.data;
   if (m.type === 'speed') speed = m.value;
   if (m.type === 'pause') paused = m.value;
-  if (m.type === 'lines' && city) setLines(m.lines);
+  if (m.type === 'lines' && city) setLines(m.lines, m.suspend ?? []);
+  if (m.type === 'works') {
+    works = m.sites;
+    if (roads) applyWorks(roads, works, city.kx, city.ky);
+  }
   if (m.type === 'view') view = m;
   // A fare policy: from the next midnight, or at once before the game starts (`now`).
   if (m.type === 'fares') {
@@ -869,6 +879,7 @@ onmessage = (e) => {
     }
   }
   if (m.type === 'project' && city) project(m);
+  if (m.type === 'place' && busGraph) postMessage({ type: 'place', req: m.req, name: placeName(busGraph, m.lon, m.lat, m.bearing) });
   if (m.type === 'route' && busGraph) {
     const r = routeThrough(busGraph, m.waypoints);
     if (r.error) { postMessage({ type: 'route', req: m.req, error: r.error }); return; }

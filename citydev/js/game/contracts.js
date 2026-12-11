@@ -26,8 +26,15 @@
 // pay a little, gives a week's grace at 70+, halves offers below 25, and the City's sets its subsidy per trip.
 // Offers can be negotiated (SPEC §7.11), some come as conflicting pairs (§7.12), and neighbourhoods left badly
 // served get council motions: coverage mandates that take no slot (§7.6). Every number is in contractdata.js.
+//
+// Rapid transit (SPEC §12.3 stage 5): Metrolinx offers rail-sized commute flows (an origin and a destination of
+// several neighbourhoods each: fromSet, toSet) and relief of crowded subway and LRT lines, judged over years. Each
+// has a capital grant: attach a rail project that serves it and the grant is paid as the project is built, by its
+// share done (what's left of the grant × the share of the remaining work done that day). A missed deadline keeps
+// the grant and what was paid, at a cost in standing. The Province also hands down orders now and then: the same
+// with the whole typical cost as a grant, but non-refusable and taking no slot (§7.6).
 
-import { BONUS, CONFLICT, FAMILIES, ISSUERS, MOTION, NEGOTIATE, STANDING, TUNING } from './contractdata.js';
+import { BONUS, CONFLICT, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
 import { money } from './finance.js';
 import { guidedOffer } from './guided.js';
 import { routeName, shortage } from './network.js';
@@ -114,6 +121,7 @@ export class Contracts {
     this.cooldown = {}; // issuer -> checks left without new offers
     this.neglect = {}; // neighbourhood -> weekly checks in a row badly served
     this.motionCooldown = 0;
+    this.orderCooldown = 0; // weekly checks before the Province can order another project
     this.completed = 0;
     this.log = []; // what happened, newest first: {check, text, issuer, delta}
     this.seenDay = false; // a weekday of this game has been measured (the baseline is no longer used)
@@ -127,7 +135,7 @@ export class Contracts {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null');
       if (s) {
         Object.assign(this, { nextId: s.nextId, board: s.board, held: s.held, done: s.done, checks: s.checks });
-        for (const k of ['cooldown', 'neglect', 'motionCooldown', 'completed', 'log', 'seenDay']) if (s[k] !== undefined) this[k] = s[k];
+        for (const k of ['cooldown', 'neglect', 'motionCooldown', 'orderCooldown', 'completed', 'log', 'seenDay']) if (s[k] !== undefined) this[k] = s[k];
         this.tutorial = s.tutorial;
         Object.assign(this.standing, s.standing);
       }
@@ -473,10 +481,11 @@ export class Contracts {
   // A contract's measure on one day's summary.
   measureDay(c, d) {
     if (c.family === 'commute') {
-      const p = d.pairs.get(c.from * 1000 + c.to);
-      if (!p) return 0;
       let n = 0;
-      for (let b = 0; b * BIN_MIN + BIN_MIN <= c.maxMin && b < BINS; b++) n += p.hist[b];
+      for (const f of c.fromSet ?? [c.from]) for (const t of c.toSet ?? [c.to]) {
+        const p = d.pairs.get(f * 1000 + t);
+        if (p) for (let b = 0; b * BIN_MIN + BIN_MIN <= c.maxMin && b < BINS; b++) n += p.hist[b];
+      }
       return n;
     }
     if (c.family === 'share') return d.destAll[c.area] ? d.destTransit[c.area] / d.destAll[c.area] : 0;
@@ -517,7 +526,7 @@ export class Contracts {
           c.sustainLeft = c.sustain;
           this.pay(c, c.pay.onTarget, 'on target');
           this.note(`"${c.title}" reached its target: ${money(c.pay.onTarget)} paid`, c.issuer, 0, { id: c.id, tone: 'good' });
-        } else if (--c.checksLeft <= 0) this.fail(c, 'missed the deadline');
+        } else if (--c.checksLeft <= 0) this.fail(c, 'missed the deadline', !!c.rail);
       } else if (c.status === 'sustaining') {
         if (ok) {
           c.warned = false;
@@ -536,6 +545,8 @@ export class Contracts {
     for (const c of [...this.board]) if (--c.expiresIn <= 0) this.board.splice(this.board.indexOf(c), 1);
     for (const k of Object.keys(this.cooldown)) if (--this.cooldown[k] <= 0) delete this.cooldown[k];
     this.councilMotions();
+    if (this.orderCooldown > 0) this.orderCooldown--;
+    if (this.checks >= RAIL.order.fromCheck && !this.orderCooldown && !this.held.some((c) => c.order)) this.provincialOrder();
     this.lastWeek = week.length ? week : this.lastWeek;
     this.days = [];
     // Weekly, maybe a conflicting pair: the oldest offers make room for it.
@@ -589,6 +600,7 @@ export class Contracts {
 
   finish(c, status, why = '') {
     this.held.splice(this.held.indexOf(c), 1);
+    c.attached = null; // a grant stops with its contract
     c.status = status;
     c.why = why;
     this.done.unshift(c);
@@ -598,14 +610,17 @@ export class Contracts {
     }
   }
 
-  fail(c, why) {
-    const back = Math.round((c.paid ?? 0) * TUNING.clawback);
+  // keep: a rapid-transit contract that missed its deadline keeps what was paid (and its grant).
+  fail(c, why, keep = false) {
+    const back = keep ? 0 : Math.round((c.paid ?? 0) * TUNING.clawback);
     if (back) this.finance.contractPay(-back, `${c.title}: clawback`);
     c.clawback = back;
     this.finish(c, 'failed', why);
-    if (c.mandate) for (const [issuer, d] of Object.entries(MOTION.fail)) this.adjust(issuer, d, `Failed the motion "${c.title}"`, { id: c.id });
+    if (c.order) for (const [issuer, d] of Object.entries(RAIL.order.fail)) this.adjust(issuer, d, `Failed the provincial order "${c.title}"`, { id: c.id });
+    else if (c.mandate) for (const [issuer, d] of Object.entries(MOTION.fail)) this.adjust(issuer, d, `Failed the motion "${c.title}"`, { id: c.id });
     else {
-      this.adjust(c.issuer, STANDING.fail(c.difficulty), `${why === 'abandoned' ? 'Abandoned' : `Failed (${why})`} "${c.title}"`, { id: c.id });
+      this.adjust(c.issuer, Math.round(STANDING.fail(c.difficulty) * (c.rail ? RAIL.failMore : 1)),
+        `${why === 'abandoned' ? 'Abandoned' : `Failed (${why})`} "${c.title}"${keep ? ' (the money paid is kept)' : ''}`, { id: c.id });
       this.cooldown[c.issuer] = STANDING.cooldownChecks;
     }
   }
@@ -673,7 +688,7 @@ export class Contracts {
 
   // Move the target so its distance from the start is × f (and the gap with it).
   moveTarget(c, f) {
-    const step = { coverage: 1, share: 0.01, commute: 20, relief: 100 }[c.family];
+    const step = { coverage: 1, share: 0.01, commute: c.rail ? 50 : 20, relief: 100 }[c.family];
     c.target = Math.round((c.start + (c.target - c.start) * f) / step) * step;
     if (c.family === 'share') c.target = Math.round(c.target * 100) / 100;
     c.gap *= f;
@@ -686,7 +701,8 @@ export class Contracts {
     if (!latest || this.guideOnly) return;
     const had = this.board.length;
     const taken = new Set([...this.board, ...this.held].map((c) => c.key));
-    const count = (f) => this.board.filter((c) => c.family === f).length;
+    const count = (f) => this.board.filter((c) => (c.rail ? 'rail' : c.family) === f).length;
+    const most = (f) => (f === 'rail' ? RAIL.perBoard : TUNING.perFamily);
     // Issuers on cooldown offer nothing; those with poor standing, half as much (SPEC §7.2).
     const willing = (c) => !this.cooldown[c.issuer]
       && (this.standing[c.issuer] >= STANDING.fewOffersBelow || this.rng() < 0.5);
@@ -697,10 +713,10 @@ export class Contracts {
       if (pair) for (const c of pair) { taken.add(c.key); this.board.push(c); }
     }
     const makers = { coverage: () => this.offerCoverage(), commute: () => this.offerCommute(latest),
-      share: () => this.offerShare(latest), relief: () => this.offerRelief(latest) };
+      share: () => this.offerShare(latest), relief: () => this.offerRelief(latest), rail: () => this.offerRail(latest) };
     let tries = 0;
     while (this.board.length < TUNING.boardSize && tries++ < 20) {
-      const fams = Object.keys(makers).filter((f) => count(f) < TUNING.perFamily);
+      const fams = Object.keys(makers).filter((f) => count(f) < most(f));
       if (!fams.length) break;
       // The family with the fewest offers first, so the board keeps a spread (SPEC §7.3).
       fams.sort((a, b) => count(a) - count(b) || this.rng() - 0.5);
@@ -708,7 +724,7 @@ export class Contracts {
       if (!cands.length) { makers[fams[0]] = () => []; continue; }
       const c = this.pick(cands);
       taken.add(c.key);
-      this.board.push(this.price(c));
+      this.board.push(c.rail ? this.priceRail(c) : this.price(c));
     }
     const added = this.board.length - had;
     if (added > 0) this.note(`${added} new offer${added === 1 ? '' : 's'} on the board`, null, 0, { board: true });
@@ -725,16 +741,16 @@ export class Contracts {
 
   // Pay and terms for a candidate {family, issuer, gap, difficulty, …}; × share for mandates.
   price(c, share = 1) {
-    const F = FAMILIES[c.family];
+    const F = c.rail ? { ...RAIL[c.family], deadline: RAIL.deadline, sustain: RAIL.sustain } : FAMILIES[c.family];
     const weight = this.payWeight(c.issuer);
-    const out = { ...c, id: this.nextId++, status: 'offered', expiresIn: TUNING.offerChecks, deadline: F.deadline,
-      sustain: F.sustain, issuerWeight: weight, counters: 0 };
+    const out = { ...c, id: this.nextId++, status: 'offered', expiresIn: c.rail ? RAIL.offerChecks : TUNING.offerChecks,
+      deadline: F.deadline, sustain: F.sustain, issuerWeight: weight, unit: F.unit, counters: 0 };
     this.setPay(out, c.gap * F.unit * weight * share);
     return out;
   }
 
   setPay(c, total) {
-    total = Math.min(TUNING.maxPay, Math.max(TUNING.minPay, round(total, 1e5)));
+    total = Math.min(c.rail ? RAIL.maxPay : TUNING.maxPay, Math.max(TUNING.minPay, round(total, 1e5)));
     const S = TUNING.split;
     c.pay = { total, advance: round(total * S.advance, 1e5), onTarget: round(total * S.onTarget, 1e5),
       perSeason: round((total * S.sustain) / c.sustain, 1e5) };
@@ -825,6 +841,7 @@ export class Contracts {
       const line = this.rail.lines.find((l) => l.id === id);
       const route = line ? null : this.network.get(id);
       if (!line && !route) continue;
+      if ((line?.mode === 'subway' || line?.mode === 'lrt') && v.leftBehind >= RAIL.relief.minLeft) continue; // rail-sized (offerRail)
       const target = round(v.leftBehind * T.keep, 100);
       const gap = v.leftBehind - target;
       const rapid = line && (line.mode === 'subway' || line.mode === 'lrt' || line.mode === 'regional');
@@ -835,11 +852,135 @@ export class Contracts {
     return out;
   }
 
+  // ---------------- rapid transit (SPEC §12.3 stage 5)
+
+  km(a, b) { return Math.hypot((this.nb[a].x - this.nb[b].x) * this.kx, (this.nb[a].y - this.nb[b].y) * this.ky) / 1000; }
+
+  near(n, km) {
+    const out = [];
+    for (let m = 0; m < this.nNb; m++) if (this.nb[m].zones.length && this.km(n, m) <= km) out.push(m);
+    return out;
+  }
+
+  // Rail-sized commute flows (an origin group to a job hub's group) and relief of crowded subway and LRT lines.
+  offerRail(d) {
+    const T = RAIL.commute;
+    const out = [];
+    const inflow = new Float64Array(this.nNb);
+    for (const [key, p] of d.pairs) inflow[key % 1000] += p.all;
+    const hubs = [...inflow.keys()].sort((a, b) => inflow[b] - inflow[a]).slice(0, T.hubs);
+    for (const hub of hubs) {
+      const toSet = this.near(hub, T.toR);
+      for (let o = 0; o < this.nNb; o++) {
+        const km = this.km(o, hub);
+        if (km < T.minKm || !this.nb[o].residents) continue;
+        const fromSet = this.near(o, T.fromR).filter((m) => !toSet.includes(m));
+        let all = 0, car = 0, carMin = 0;
+        for (const f of fromSet) for (const t of toSet) {
+          const p = d.pairs.get(f * 1000 + t);
+          if (p) { all += p.all; car += p.car; carMin += p.carMin; }
+        }
+        if (all < T.minPeople || car / all < T.minCarShare) continue;
+        const maxMin = Math.max(35, ceilTo((car ? carMin / car : 30) * 1.3 + 10, 5));
+        const c = { family: 'commute', rail: true, from: o, to: hub, fromSet, toSet, maxMin };
+        const now = this.measureDay(c, d);
+        const gap = Math.max(T.minGap, round(T.share * all, 50));
+        const target = round(now + gap, 50);
+        if (target > all * 0.8) continue;
+        out.push({ ...c, now, key: `rail:commute:${o}:${hub}`, issuer: 'metrolinx',
+          title: `Rapid transit: around ${this.nb[o].name} to ${this.nb[hub].name}`, start: now, target, gap, commuters: all,
+          weight: car, typical: km * T.costPerKm, difficulty: Math.min(5, 3 + Math.round(km / 15)) });
+      }
+    }
+    const R = RAIL.relief;
+    for (const [id, v] of Object.entries(d.lines)) {
+      const line = this.rail.lines.find((l) => l.id === id);
+      if (!line || (line.mode !== 'subway' && line.mode !== 'lrt') || v.leftBehind < R.minLeft) continue;
+      const target = round(v.leftBehind * R.keep, 100);
+      const gap = v.leftBehind - target;
+      out.push({ now: v.leftBehind, key: `rail:relief:${id}`, family: 'relief', rail: true, issuer: 'metrolinx', line: id, lower: true,
+        title: `Rapid transit: relieve ${line.name}`, start: v.leftBehind, target, gap, weight: gap,
+        typical: (gap / R.perKm) * R.costPerKm, difficulty: Math.min(5, 3 + Math.round(gap / 15000)) });
+    }
+    return out;
+  }
+
+  // A rail offer's pay and its capital grant.
+  priceRail(c, share = 1, grantShare = RAIL.grantShare) {
+    const out = this.price(c, share);
+    out.grant = round(c.typical * grantShare, 1e7);
+    out.grantPaid = 0;
+    return out;
+  }
+
+  // The Province orders a project (SPEC §7.6): the biggest rail-sized commute flow, as a mandate with its envelope.
+  provincialOrder() {
+    if (!this.latest) return null;
+    const busy = new Set([...this.board, ...this.held].map((c) => c.key));
+    const cands = this.offerRail(this.latest).filter((c) => c.family === 'commute' && !busy.has(c.key)).sort((a, b) => b.weight - a.weight);
+    if (!cands.length) return null;
+    const O = RAIL.order;
+    const c = this.priceRail({ ...cands[0], key: `order:${cands[0].from}:${cands[0].to}`, mandate: true, order: true,
+      title: cands[0].title.replace(/^Rapid transit: /, 'Provincial order: ') }, O.payShare, O.grantShare);
+    Object.assign(c, { status: 'active', checksLeft: c.deadline, takenAt: this.checks, history: [] });
+    this.held.push(c);
+    this.pay(c, c.pay.advance, 'advance');
+    this.orderCooldown = O.cooldown;
+    this.note(`The Province ordered a rapid-transit project: "${c.title}", with ${money(c.grant)} to build it`, 'metrolinx', 0, { id: c.id, tone: 'warn' });
+    this.save();
+    this.onChange?.();
+    return c;
+  }
+
+  // Attach a rail plan to a held rapid-transit contract (progress: the plan's share built now, 0–1).
+  attach(id, planId, progress) {
+    const c = this.held.find((x) => x.id === id);
+    if (!c?.grant || this.held.some((x) => x.attached === planId)) return false;
+    Object.assign(c, { attached: planId, grantFor: planId, grantP: Math.min(progress, 0.999) });
+    this.save();
+    this.onChange?.();
+    return true;
+  }
+
+  detach(id) {
+    const c = this.held.find((x) => x.id === id);
+    if (!c?.attached) return;
+    c.attached = null;
+    this.save();
+    this.onChange?.();
+  }
+
+  // Each midnight after the work: pay grants for the work done on attached projects. progressOf(planId) → 0–1, or
+  // null if the plan is gone or no longer being built (it is detached).
+  grantDay(progressOf, nameOf) {
+    for (const c of this.held) {
+      if (!c.attached) continue;
+      const p = progressOf(c.attached);
+      if (p === null) {
+        this.note(`"${c.title}": the project was dropped, so its grant stopped (${money(c.grantPaid)} kept)`, c.issuer, 0, { id: c.id, tone: 'warn' });
+        c.attached = null;
+        continue;
+      }
+      if (p <= c.grantP) continue;
+      const amount = Math.round(((c.grant - c.grantPaid) * (p - c.grantP)) / (1 - c.grantP));
+      c.grantP = p;
+      if (amount <= 0) continue;
+      c.grantPaid += amount;
+      this.finance.grant(amount, `${c.title}: grant toward ${nameOf(c.attached)}`);
+      if (p >= 1) {
+        this.note(`"${c.title}": the grant is paid in full (${money(c.grantPaid)})`, c.issuer, 0, { id: c.id, tone: 'good' });
+        c.attached = null;
+      }
+    }
+    this.save();
+  }
+
   // ---------------- words
 
   // The target as a sentence, and the value as text.
   targetText(c) {
     if (c.family === 'coverage') return `${c.target}% of ${this.nb[c.area].name}'s ${fmt(this.nb[c.area].residents)} residents within ${TUNING.coverage.walkM} m of a stop with service every ${TUNING.coverage.maxHeadway} min or better on weekday mornings`;
+    if (c.family === 'commute' && c.fromSet) return `${fmt(c.target)} people living around ${this.nb[c.from].name} (${c.fromSet.length} neighbourhoods) and working around ${this.nb[c.to].name} (${c.toSet.length}) take transit there on weekday mornings, in ${c.maxMin} min or less`;
     if (c.family === 'commute') return `${fmt(c.target)} people living in ${this.nb[c.from].name} and working in ${this.nb[c.to].name} take transit there on weekday mornings, in ${c.maxMin} min or less`;
     if (c.family === 'share') return `${Math.round(c.target * 100)}% of weekday trips into ${this.nb[c.area].name} by transit`;
     return `At most ${fmt(c.target)} people a weekday left on the platform by ${c.title.replace(/^Relieve /, '')}`;
