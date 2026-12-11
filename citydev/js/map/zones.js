@@ -19,7 +19,14 @@ const MODES = {
   },
 };
 export const DENSITY_MODES = [null, 'residents', 'jobs', 'present'];
-export const densityLabel = (mode) => (mode ? MODES[mode].label : 'Density');
+// For the overlay list and the legend: {label, title, colours (low to high), max (the top stop)}.
+const TITLES = { residents: 'Residents per zone', jobs: 'Jobs per zone', present: 'People here now, per zone' };
+export const densityInfo = (mode) => ({
+  label: MODES[mode].label,
+  title: TITLES[mode],
+  colours: MODES[mode].stops.filter((_, i) => i % 2),
+  max: MODES[mode].stops.at(-2),
+});
 const DOTS_FROM_ZOOM = 13.5;
 
 function hexGeoJSON(zones) {

@@ -1,4 +1,5 @@
-// The bus route tool (SPEC §9.2): draw a route on the streets, edit its stops, set its buses and timetable.
+// The bus route tool (SPEC §6.3): draw a route on the streets, edit its stops, set its buses and timetable. Its
+// controls are in the tool palette along the bottom (SPEC §9.1); the info panel is free while it is open.
 //
 // Click the map to add a point; the route follows the streets through the points in order, each direction on
 // streets it may drive (the worker routes it, busroutes.js). Drag a point to move it, right-click it to remove
@@ -9,21 +10,25 @@
 
 import { DRAFT_CHOICES, DRAFT_PATH, DRAFT_STOPS, setDraft } from '../map/busmap.js';
 import { HEADWAYS, KINDS, PALETTE, routeName, routeStats, VEHICLES } from '../game/network.js';
-import { SERVICE_PERIODS } from '../sim/transit.js';
-import { chip } from './panels.js';
+import { PADDING, SERVICE_PERIODS } from '../sim/transit.js';
+import { chip, RELIABILITY } from './panels.js';
+import { money } from '../game/finance.js';
+
+const PAD_LABEL = { tight: 'Tight', normal: 'Normal', generous: 'Generous' };
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = (n) => n.toLocaleString('en-CA');
-const busChip = (r) => chip({ ref: r.ref, mode: 'bus', colour: r.colour });
+export const busChip = (r) => chip({ ref: r.ref, mode: 'bus', colour: r.colour });
 const HISTORY = 50;
 // "24 min, 31 in rush hour": midday and the slowest period with service, in the traffic the simulation expects.
 const endToEnd = (st) => (Math.round(st.slowest) > Math.round(st.oneWay) + 1
   ? `${Math.round(st.oneWay)} min, ${Math.round(st.slowest)} at worst` : `about ${Math.round(st.oneWay)} min`);
 
 export class RouteEditor {
-  // hooks: {onSave(route), onDelete(id), onClose()}
-  constructor(map, sim, panel, hooks) {
-    Object.assign(this, { map, sim, panel, hooks });
+  // hooks: {onSave(route), onDelete(id), onClose(), fleet(draft) → {own, need} buses of the draft's vehicle
+  // type with the draft in service, buy(vehicle, n) → bought?, price(vehicle)}
+  constructor(map, sim, palette, hooks) {
+    Object.assign(this, { map, sim, palette, hooks });
     this.draft = null;
     this.req = 0;
     this.markers = [];
@@ -41,8 +46,6 @@ export class RouteEditor {
     this.draft = { ...structuredClone(route), dirs: route.dirs ?? [], choices: [], wpAt: [] };
     this.removed = new Set(route.removed ?? []);
     this.added = new Set(route.added ?? []);
-    // A route saved before both directions were routed: the worker works out its stop changes from its stops.
-    this.keep = route.dirs ? null : (route.stops ?? []).map((s) => s.id);
     this.good = route.waypoints.slice();
     this.error = '';
     this.history = [];
@@ -56,6 +59,8 @@ export class RouteEditor {
     for (const m of this.markers) m.remove();
     this.markers = [];
     this.draft = null;
+    this.palette.hidden = true;
+    this.palette.innerHTML = '';
     setDraft(this.map, null);
     this.map.getCanvas().style.cursor = '';
   }
@@ -87,7 +92,7 @@ export class RouteEditor {
       return;
     }
     this.sim.postMessage({ type: 'route', req: ++this.req, waypoints: d.waypoints, removed: [...this.removed],
-      added: [...this.added], keep: this.keep });
+      added: [...this.added] });
   }
 
   // The worker's reply to request().
@@ -103,11 +108,6 @@ export class RouteEditor {
     }
     this.error = '';
     Object.assign(d, { dirs: m.dirs, wpAt: m.wpAt, choices: m.choices, count: m.count, runMin: m.runMin });
-    if (this.keep) { // the changes the worker worked out for an old save
-      this.removed = new Set(m.removed);
-      this.added = new Set(m.added);
-      this.keep = null;
-    }
     this.good = d.waypoints.slice();
     this.refresh();
   }
@@ -188,58 +188,78 @@ export class RouteEditor {
     this.map.getCanvas().style.cursor = on ? 'pointer' : 'crosshair';
   }
 
-  // ---------------------------------------------------------------- the panel
+  // ---------------------------------------------------------------- the palette
 
   renderPanel() {
     const d = this.draft;
     const periods = SERVICE_PERIODS.map((P, p) => `<tr><th>${P.label}<span>${P.from}–${P.to}</span></th>${KINDS.map(([k]) =>
       `<td><select data-kind="${k}" data-p="${p}">${HEADWAYS.map((h) =>
         `<option value="${h}"${d.headways[k][p] === h ? ' selected' : ''}>${h ? `${h} min` : 'none'}</option>`).join('')}</select></td>`).join('')}</tr>`);
-    this.panel.innerHTML = `
-      <button class="close" aria-label="Cancel">×</button>
-      <h2><span data-chip>${busChip(d)}</span><input class="route-name" value="${esc(d.name)}" placeholder="${esc(routeName(d))}" aria-label="Route name"></h2>
-      <div class="kind">Bus route · ${this.isNew ? 'new' : 'editing'}</div>
-      <div class="swatches">${PALETTE.map((c) => `<button data-colour="${c}" style="background:${c}"${c === d.colour ? ' class="on"' : ''} aria-label="Colour ${c}"></button>`).join('')}</div>
-      <div class="seg" role="group" aria-label="Vehicle">${Object.entries(VEHICLES).map(([k, v]) =>
-        `<button data-vehicle="${k}"${d.vehicle === k ? ' class="on"' : ''}>${v.label}<span>${v.capacity} riders</span></button>`).join('')}</div>
-      <div class="section">Every how many minutes</div>
-      <table class="timetable"><tr><th></th>${KINDS.map(([, label]) => `<th>${label}</th>`).join('')}</tr>${periods.join('')}</table>
-      <dl data-stats></dl>
-      <div class="error" data-error hidden></div>
-      <div class="note">Click the map to add points; the route follows the streets. Drag a point to move it,
-        right-click to remove it, click the route to add a point there. Click a stop to remove it; zoom in to see
-        dots where a stop can be added.</div>
-      <div class="actions">
-        ${this.isNew ? '' : '<button data-act="delete" class="danger">Delete</button>'}
-        <button data-act="undo">Undo</button>
-        <button data-act="cancel">Cancel</button>
-        <button data-act="save" class="primary">Save route</button>
+    const pal = this.palette;
+    pal.innerHTML = `
+      <div class="pal-row">
+        <span data-chip>${busChip(d)}</span>
+        <input class="route-name" value="${esc(d.name)}" placeholder="${esc(routeName(d))}" aria-label="Route name">
+        <div class="swatches" role="group" aria-label="Colour">${PALETTE.map((c) => `<button data-colour="${c}" style="background:${c}"${c === d.colour ? ' class="on"' : ''} aria-label="Colour ${c}"></button>`).join('')}</div>
+        <div class="seg" role="group" aria-label="Vehicle">${Object.entries(VEHICLES).map(([k, v]) =>
+          `<button data-vehicle="${k}"${d.vehicle === k ? ' class="on"' : ''}>${v.label}<span>${v.capacity}</span></button>`).join('')}</div>
+        <button class="pal-btn" data-act="timetable" aria-expanded="false">Timetable</button>
+      </div>
+      <div class="pal-row">
+        <div class="pal-stats" data-stats></div>
+        <div class="pal-fleet" data-fleet hidden></div>
+        <div class="actions">
+          ${this.isNew ? '' : '<button data-act="delete" class="danger">Delete</button>'}
+          <button data-act="undo" title="Undo (Ctrl+Z)">Undo</button>
+          <button data-act="cancel">Cancel</button>
+          <button data-act="save" class="primary">Save route</button>
+        </div>
+      </div>
+      <div class="pal-hint"><span class="error" data-error hidden></span>Click the map to add points; the route follows
+        the streets. Drag a point to move it, right-click to remove it, click the route to add one there. Click a stop
+        to remove it; zoom in for dots where one can be added.</div>
+      <div class="popover" data-timetable hidden>
+        <div class="section">Every how many minutes</div>
+        <table class="timetable"><tr><th></th>${KINDS.map(([, label]) => `<th>${label}</th>`).join('')}</tr>${periods.join('')}</table>
+        <div class="section">Padding</div>
+        <div class="seg padding" role="group" aria-label="Padding" data-padding></div>
+        <div class="pal-note">More padding: buses keep to time more often, but trips are slower and need more buses.
+          Early buses wait at timepoints.</div>
       </div>`;
-    this.panel.hidden = false;
-    const q = (s) => this.panel.querySelector(s);
-    q('.close').onclick = () => this.cancel();
+    pal.hidden = false;
+    const q = (sel) => pal.querySelector(sel);
     q('.route-name').oninput = (e) => { d.name = e.target.value.trim(); };
-    this.panel.querySelectorAll('[data-colour]').forEach((b) => {
+    pal.querySelectorAll('[data-colour]').forEach((b) => {
       b.onclick = () => {
         d.colour = b.dataset.colour;
-        this.panel.querySelectorAll('[data-colour]').forEach((x) => x.classList.toggle('on', x === b));
+        pal.querySelectorAll('[data-colour]').forEach((x) => x.classList.toggle('on', x === b));
         this.renderMarkers();
         this.refresh();
       };
     });
-    this.panel.querySelectorAll('[data-vehicle]').forEach((b) => {
+    pal.querySelectorAll('[data-vehicle]').forEach((b) => {
       b.onclick = () => {
         d.vehicle = b.dataset.vehicle;
-        this.panel.querySelectorAll('[data-vehicle]').forEach((x) => x.classList.toggle('on', x === b));
+        pal.querySelectorAll('[data-vehicle]').forEach((x) => x.classList.toggle('on', x === b));
         this.refresh();
       };
     });
-    this.panel.querySelectorAll('select[data-kind]').forEach((s) => {
-      s.onchange = () => { d.headways[s.dataset.kind][+s.dataset.p] = +s.value; this.refresh(); };
+    pal.querySelectorAll('select[data-kind]').forEach((sel) => {
+      sel.onchange = () => { d.headways[sel.dataset.kind][+sel.dataset.p] = +sel.value; this.refresh(); };
     });
-    this.panel.querySelectorAll('[data-act]').forEach((b) => {
+    q('[data-padding]').onclick = (e) => {
+      const b = e.target.closest('[data-pad]');
+      if (!b) return;
+      d.padding = b.dataset.pad;
+      this.refresh();
+    };
+    const timetable = (open) => {
+      q('[data-timetable]').hidden = !open;
+      q('[data-act="timetable"]').setAttribute('aria-expanded', String(open));
+    };
+    pal.querySelectorAll('[data-act]').forEach((b) => {
       b.onclick = () => ({ save: () => this.save(), cancel: () => this.cancel(), undo: () => this.undo(),
-        delete: () => this.remove() })[b.dataset.act]();
+        delete: () => this.remove(), timetable: () => timetable(q('[data-timetable]').hidden) })[b.dataset.act]();
     });
   }
 
@@ -248,16 +268,31 @@ export class RouteEditor {
     const d = this.draft;
     if (!d) return;
     setDraft(this.map, d);
-    const q = (s) => this.panel.querySelector(s);
+    const q = (sel) => this.palette.querySelector(sel);
     q('[data-chip]').innerHTML = busChip(d);
+    // Padding choices with what each means for this route: minutes on the timetable, buses at the busiest time.
+    q('[data-padding]').innerHTML = Object.entries(PADDING).map(([k, f]) => {
+      const st = routeStats({ ...d, padding: k });
+      return `<button data-pad="${k}"${(d.padding ?? 'normal') === k ? ' class="on"' : ''}>${PAD_LABEL[k]}<span>+${Math.round((f - 1) * 100)}%${d.dirs.length
+        ? ` · ${Math.round(st.scheduled)} min · ${st.peak} buses` : ''}</span></button>`;
+    }).join('');
     q('.route-name').placeholder = routeName(d);
     const st = routeStats(d);
-    q('[data-stats]').innerHTML = d.dirs.length ? `
-      <dt>Length</dt><dd>${st.km.toFixed(1)} km</dd>
-      <dt>Stops</dt><dd>${st.stops}</dd>
-      <dt>End to end</dt><dd>${endToEnd(st)}</dd>
-      <dt>Buses needed</dt><dd>${st.peak} at the busiest time</dd>
-      <dt>Bus hours a weekday</dt><dd>${fmt(st.busHours)}</dd>` : '<dt>Route</dt><dd>click the map to start</dd>';
+    q('[data-stats]').innerHTML = d.dirs.length
+      ? `<b>${st.km.toFixed(1)} km</b> · <b>${st.stops}</b> stops · <b>${Math.round(st.oneWay)} min</b> end to end${Math.round(st.slowest) > Math.round(st.oneWay) + 1
+        ? ` (${Math.round(st.slowest)} at worst)` : ''} ·
+        <b>${st.peak}</b> buses at the busiest time · <b>${fmt(st.busHours)}</b> bus-hours a weekday`
+      : 'Click the map to start the route.';
+    // Short of buses with this route running: say so, with a button to buy the difference.
+    const f = d.dirs.length ? this.hooks.fleet(d) : null;
+    const short = f ? Math.max(0, f.need - f.own) : 0;
+    const pf = q('[data-fleet]');
+    pf.hidden = !short;
+    if (short) {
+      const cost = short * this.hooks.price(d.vehicle);
+      pf.innerHTML = `Own ${f.own}, need ${f.need} <button>Buy ${short} · ${money(cost)}</button>`;
+      pf.querySelector('button').onclick = () => { if (this.hooks.buy(d.vehicle, short)) this.refresh(); };
+    }
     const err = q('[data-error]');
     err.hidden = !this.error;
     err.textContent = this.error;
@@ -288,11 +323,12 @@ export class RouteEditor {
 }
 
 // The panel for a saved route (not being edited).
-export function showBusRoute(panel, r, { onEdit, onClose }) {
+// fleetNote: a line of HTML about the route's buses when it is short of them, or ''.
+export function showBusRoute(panel, r, { onEdit, onClose, fleetNote = '' }) {
   const st = routeStats(r);
   const am = r.headways.weekday[1];
   panel.innerHTML = `
-    <button class="close" aria-label="Close">×</button>
+    <button class="close back">Back</button>
     <h2>${busChip(r)} ${esc(routeName(r))}</h2>
     <div class="kind">Bus route · yours</div>
     <dl>
@@ -300,30 +336,20 @@ export function showBusRoute(panel, r, { onEdit, onClose }) {
       <dt>Length</dt><dd>${st.km.toFixed(1)} km · ${st.stops} stops</dd>
       <dt>End to end</dt><dd>${endToEnd(st)}</dd>
       <dt>Morning rush</dt><dd>${am ? `every ${am} min` : 'no service'}</dd>
+      <dt>Padding</dt><dd>${PAD_LABEL[r.padding ?? 'normal']} (+${Math.round((PADDING[r.padding ?? 'normal'] - 1) * 100)}%)</dd>
       <dt>Buses needed</dt><dd>${st.peak}</dd>
     </dl>
+    ${fleetNote ? `<div class="note warn">${fleetNote}</div>` : ''}
     <div class="section">Today</div>
     <dl class="line-live">
       <dt>Riders so far</dt><dd data-live="boardings">…</dd>
       <dt>On board now</dt><dd data-live="onBoard">…</dd>
       <dt>Left at the stop</dt><dd data-live="leftBehind">…</dd>
       <dt>Buses on the road</dt><dd data-live="vehicles">…</dd>
+      ${RELIABILITY}
     </dl>
     <div class="actions"><button data-act="edit" class="primary">Edit route</button></div>`;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
   panel.querySelector('[data-act="edit"]').onclick = onEdit;
-}
-
-// The player's routes in the Lines dock, and the new-route button.
-export function renderBusList(el, routes, onPick, onNew) {
-  el.innerHTML = `${routes.map((r) =>
-    `<button class="line-row" data-bus="${r.id}">${busChip(r)}<span>${esc(routeName(r))}</span></button>`).join('')}
-    <button class="line-row new-route" data-new>+ New bus route <kbd>B</kbd></button>`;
-  el.onclick = (e) => {
-    const row = e.target.closest('.line-row');
-    if (!row) return;
-    if (row.dataset.new !== undefined) onNew();
-    else onPick(row.dataset.bus);
-  };
 }

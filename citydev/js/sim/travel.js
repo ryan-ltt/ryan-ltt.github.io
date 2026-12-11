@@ -17,8 +17,9 @@
 //
 // Legs: {move: true, mode, fx, fy, tx, ty, min} (lon/lat) or the transit legs from transit.legsBetween.
 
-import { DETOUR, WALK_M_PER_MIN, WEIGHT, headway, legsBetween, pathCost, stopsNear } from './transit.js';
+import { DETOUR, WALK_M_PER_MIN, WEIGHT, headway, inCityShare, legsBetween, pathCost, stopsNear } from './transit.js';
 import { NO_ROUTE } from './roads.js';
+import { DEFAULT_FARES, localFare } from './fares.js';
 
 export const MODES = ['walk', 'bike', 'car', 'lift', 'transit'];
 const M = Object.fromEntries(MODES.map((m, i) => [m, i]));
@@ -41,13 +42,10 @@ export const KNOBS = {
   parkingOther: 6,
   parkingSearchMin: 8,
   valueOfTime: { normal: 22, low: 10 }, // dollars an hour
-  fare: { ttc: 3.3, youth: 2.35, senior: 2.25, goBase: 3.7, goPerKm: 0.085, upPearson: 12.35 },
+  fare: { goBase: 3.7, goPerKm: 0.085, upPearson: 12.35 }, // Metrolinx's; the local fare is the player's (fares.js)
   liftVehicles: 0.6, // vehicles on the road per lift trip
 };
 const K = KNOBS;
-const AGE_SCHOOL = 1;
-const AGE_TEEN = 2;
-const AGE_SENIOR = 5;
 const WITH_NONE = 0;
 const WITH_CAR = 1;
 const WITH_BIKE = 2;
@@ -124,8 +122,10 @@ function runningNow(T, legs) {
   return true;
 }
 
-// The fare for a transit path: one fare a trip (2-hour transfers, One Fare with GO), GO and UP by distance.
-function fareOf(T, legs, age, metres) {
+// The fare rider i pays for a transit path: one fare a trip (2-hour transfers), the local fare by the player's
+// policy (fares.js) with any monthly cap; with GO or UP the higher of that and GO's distance fare (One Fare),
+// unless the policy charges trips inside the city the local fare. UP to Pearson has its own fare.
+function fareOf(T, legs, i, metres) {
   let regional = false;
   let pearson = false;
   for (const l of legs) {
@@ -138,9 +138,11 @@ function fareOf(T, legs, age, metres) {
       if (ends.includes('Pearson Airport')) pearson = true;
     }
   }
-  const ttc = age === AGE_SCHOOL || age === AGE_TEEN ? K.fare.youth : age === AGE_SENIOR ? K.fare.senior : K.fare.ttc;
+  const P = T.fares ?? DEFAULT_FARES;
+  const local = localFare(P, T.city.agents, i, metres, T.kind, T.hour) * (T.counts ? T.counts.capShare(i, P.cap) : 1);
   if (pearson) return K.fare.upPearson;
-  return regional ? Math.max(ttc, K.fare.goBase + (K.fare.goPerKm * metres) / 1000) : ttc;
+  if (!regional || (P.goLocal && inCityShare(T.net, legs) > 0.999)) return local;
+  return Math.max(local, K.fare.goBase + (K.fare.goPerKm * metres) / 1000);
 }
 
 // Choose how trip j of a day plan is made: {mode, legs, o, d}. o and d index the car skim (zones, then
@@ -193,7 +195,6 @@ function evaluate(T, paths, trips, j) {
   const d = toGate >= 0 ? city.nz + toGate : trips.toZone[j];
   const goingHome = trips.purpose[j] === 0;
   const atHome = T.out[i] === 0;
-  const age = A.age[i];
   const vot = (A.lowIncome[i] ? K.valueOfTime.low : K.valueOfTime.normal) / 60; // dollars a minute
   const carMin = T.carSkim && o >= 0 && d >= 0 ? T.carSkim[o * T.Z + d] : NO_ROUTE;
   const move = (mode, min) => ({ mode: M[mode], o, d, legs: [{ move: true, mode: M[mode], fx, fy, tx, ty, min }] });
@@ -247,7 +248,7 @@ function evaluate(T, paths, trips, j) {
   const t = bestTransit(T, paths, fx, fy, tx, ty, -1, -1);
   if (t) {
     t.legs = legsBetween(net, paths, t.a, t.b);
-    if (t.legs && runningNow(T, t.legs)) options.push(['transit', t.cost + fareOf(T, t.legs, age, metres) / vot + K.asc.transit, 0, t]);
+    if (t.legs && runningNow(T, t.legs)) options.push(['transit', t.cost + fareOf(T, t.legs, i, metres) / vot + K.asc.transit, 0, t]);
   }
   return { options, done, move };
 }
@@ -259,7 +260,10 @@ function transitTrip(T, paths, t, trips, j) {
   const fx = trips.fx[j]; const fy = trips.fy[j]; const tx = trips.tx[j]; const ty = trips.ty[j];
   const legs = transitLegs(T, paths, t, fx, fy, tx, ty);
   if (!legs) return { mode: M.lift, o, d, legs: [{ move: true, mode: M.lift, fx, fy, tx, ty, min: 15 }] };
-  return { mode: M.transit, o, d, legs };
+  // The fare paid, and the part of it the player collects: the in-city share of the riding (SPEC §8).
+  const metres = Math.hypot((tx - fx) * T.net.kx, (ty - fy) * T.net.ky);
+  const fare = fareOf(T, legs, trips.agent[j], metres) * inCityShare(T.net, legs);
+  return { mode: M.transit, o, d, legs, fare };
 }
 
 // The legs of a transit trip from (fx, fy) to (tx, ty) via stops t.a and t.b, or null if none runs now.

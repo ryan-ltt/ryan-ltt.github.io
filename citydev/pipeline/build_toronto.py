@@ -24,6 +24,7 @@ from pathlib import Path
 from corridors import build_corridors
 from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
 from streets import QUERY as STREETS_QUERY, build_streets
+from signals import QUERY as SIGNALS_QUERY, build_signals
 from buildings import Buildings
 from gateways import build_gateways
 from stops import build_line_stops
@@ -684,9 +685,9 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
-    ap.add_argument("--only", default="rail,streets,zones,gateways",
-                    help="comma-separated layers to rebuild: rail, streets, zones, gateways (default: all; "
-                         "zones and gateways read streets.json, gateways also rail.json)")
+    ap.add_argument("--only", default="rail,streets,signals,zones,gateways",
+                    help="comma-separated layers to rebuild: rail, streets, signals, zones, gateways (default: all; "
+                         "signals, zones and gateways read streets.json, gateways also rail.json)")
     args = ap.parse_args()
     only = set(args.only.split(","))
 
@@ -705,6 +706,12 @@ def main():
         print(f"  {summary}")
         print("bike share...")
         write_json("bikeshare.json", build_bikeshare())
+    if "signals" in only:
+        print("traffic signals...")
+        raw = overpass(SIGNALS_QUERY.format(rel=TORONTO_RELATION), "signals.json", args.refresh)
+        signals, summary = build_signals(raw, json.loads((OUT / "streets.json").read_text(encoding="utf-8")), to_xy)
+        write_json("signals.json", signals)
+        print(f"  {summary}")
     if "zones" in only:
         build_zone_layer(args.refresh)
     if "gateways" in only:

@@ -76,15 +76,6 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
     for (let j = inc0[i]; j < inc0[i + 1]; j++) nb.add(E.a[inc[j]] === i ? E.b[inc[j]] : E.a[inc[j]]);
     junction[i] = nb.size >= 3 ? 1 : 0;
   }
-  // Likely traffic signals: junctions where two differently named main roads (primary to tertiary) meet.
-  const main = new Set(['primary', 'secondary', 'tertiary'].map((c) => streets.classes.indexOf(c)));
-  const signal = new Uint8Array(N);
-  for (let i = 0; i < N; i++) {
-    if (!junction[i]) continue;
-    const names = new Set();
-    for (let j = inc0[i]; j < inc0[i + 1]; j++) if (main.has(E.cls[inc[j]]) && E.name[inc[j]]) names.add(E.name[inc[j]]);
-    signal[i] = names.size >= 2 ? 1 : 0;
-  }
   const grid = new Map();
   for (let i = 0; i < N; i++) {
     if (inc0[i + 1] === inc0[i]) continue;
@@ -92,7 +83,7 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
     if (!grid.has(key)) grid.set(key, []);
     grid.get(key).push(i);
   }
-  return { streets, N, lon, lat, kx, ky, start: deg, to, edge, w, inc0, inc, junction, signal, grid, minPerM: 60 / 1000 / vmax,
+  return { streets, N, lon, lat, kx, ky, start: deg, to, edge, w, inc0, inc, junction, grid, minPerM: 60 / 1000 / vmax,
     dist: new Float64Array(N).fill(Infinity), pred: new Int32Array(N).fill(-1), touched: [], heap: new Heap(1024) };
 }
 
@@ -404,12 +395,10 @@ export function streetPath(G, points) {
   return direction(G, cands, points);
 }
 
-// The streets of a direction, for transit.js (roadOf): street edges in order, metres along at each end, and the
-// metres along of each likely traffic signal passed.
+// The streets of a direction, for transit.js (roadOf): street edges in order and metres along at each end.
 export const roadAlong = (G, route) => ({
   edges: route.nodes.slice(1).map((n) => n.edge),
   ends: route.nodes.slice(1).map((n) => Math.round(n.m)),
-  signals: route.nodes.slice(1, -1).filter((n) => G.signal[n.node]).map((n) => Math.round(n.m)),
 });
 
 // Metres along a direction at each waypoint.

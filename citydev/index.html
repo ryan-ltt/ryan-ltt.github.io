@@ -19,33 +19,93 @@
       <span id="speed-label" class="speed-label">1×</span>
       <span id="clock" class="clock-text">…</span>
     </div>
-    <button id="btn-lines" class="pill-btn" title="Show or hide the line list (L)" aria-expanded="false" aria-controls="dock">Lines</button>
-    <button id="btn-density" class="pill-btn" title="Colour the zones by residents, jobs, then people there now (D)" aria-pressed="false">Density</button>
-    <button id="btn-bus" class="pill-btn" title="Draw a new bus route (B)">+ Bus route</button>
-    <button id="btn-traffic" class="pill-btn" title="Colour the roads by traffic (T)" aria-pressed="false">Traffic</button>
+    <button id="cash" class="cash" title="Finance (F)" hidden></button>
+    <button id="standing" class="standing" title="Standing with each issuer (Contracts → Standing)" hidden></button>
     <div class="status" id="status">Loading the city…</div>
-    <div class="view-toggle" role="group" aria-label="View">
-      <button id="btn-2d" class="active" title="Flat view (V)">2D</button>
-      <button id="btn-3d" title="3D view with buildings (V)">3D</button>
-    </div>
   </header>
 
+  <!-- The dock (SPEC §9.1): a tab for each kind of work; a feature gets a tab, not a top-bar button. -->
+  <nav id="dock-tabs" aria-label="Panels">
+    <button data-tab="contracts" title="Contracts (C)" aria-controls="dock" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.5h8a1.5 1.5 0 0 1 1.5 1.5v11.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V5A1.5 1.5 0 0 1 6 3.5zM7.5 8h5M7.5 11h5M7.5 14h3"/></svg>
+      <span>Contracts</span><b class="tab-badge" id="contracts-badge" hidden></b></button>
+    <button data-tab="lines" title="Lines (L)" aria-controls="dock" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/><circle cx="7" cy="6" r="1.6"/><circle cx="12" cy="10" r="1.6"/><circle cx="9" cy="14" r="1.6"/></svg>
+      <span>Lines</span></button>
+    <button data-tab="build" title="Build" aria-controls="dock" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+      <span>Build</span></button>
+    <button data-tab="overlays" title="Overlays (O)" aria-controls="dock" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3 3 7l7 4 7-4-7-4zM3 10.5l7 4 7-4M3 14l7 4 7-4"/></svg>
+      <span>Overlays</span></button>
+    <button data-tab="finance" title="Finance (F)" aria-controls="dock" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle class="ring" cx="10" cy="10" r="7.2"/><path d="M12.4 7.4c-.5-.8-1.4-1.2-2.4-1.2-1.4 0-2.4.7-2.4 1.8 0 2.5 5 1.3 5 3.9 0 1.1-1.1 1.9-2.6 1.9-1.1 0-2.1-.5-2.6-1.3M10 5v1.2M10 13.8V15"/></svg>
+      <span>Finance</span></button>
+  </nav>
+
   <aside id="dock" hidden>
-    <div class="dock-title">Lines</div>
-    <div id="line-list"></div>
-    <div class="group-title">Your bus routes</div>
-    <div id="bus-list"></div>
+    <section data-pane="contracts" hidden>
+      <div class="dock-head"><div class="dock-title">Contracts</div><span class="dock-meta" id="contracts-slots"></span><kbd>C</kbd></div>
+      <div class="subtabs" id="contracts-tabs">
+        <button data-sub="board" aria-pressed="true">Board</button>
+        <button data-sub="held" aria-pressed="false">Yours</button>
+        <button data-sub="done" aria-pressed="false">Finished</button>
+        <button data-sub="standing" aria-pressed="false">Standing</button>
+      </div>
+      <div id="contracts-list"></div>
+    </section>
+    <section data-pane="lines" hidden>
+      <div class="dock-head"><div class="dock-title">Lines</div><kbd>L</kbd></div>
+      <div id="line-table"></div>
+    </section>
+    <section data-pane="build" hidden>
+      <div class="dock-head"><div class="dock-title">Build</div></div>
+      <button class="tool-card" id="tool-bus">
+        <b>Bus route <kbd>B</kbd></b>
+        <span>Draw a route on the streets. Stops are suggested at stations and cross streets.</span>
+      </button>
+    </section>
+    <section data-pane="finance" hidden>
+      <div class="dock-head"><div class="dock-title">Finance</div><kbd>F</kbd></div>
+      <div class="subtabs" id="finance-tabs">
+        <button data-sub="overview" aria-pressed="true">Overview</button>
+        <button data-sub="fares" aria-pressed="false">Fares</button>
+        <button data-sub="fleet" aria-pressed="false">Fleet</button>
+      </div>
+      <div data-subpane="overview" id="finance-overview"></div>
+      <div data-subpane="fares" id="fares-panel" hidden></div>
+      <div data-subpane="fleet" id="finance-fleet" hidden></div>
+    </section>
+    <section data-pane="overlays" hidden>
+      <div class="dock-head"><div class="dock-title">Overlays</div><kbd>O</kbd></div>
+      <div class="group-title">Zones <kbd>D</kbd></div>
+      <div id="density-options"></div>
+      <div class="group-title">Streets</div>
+      <button class="overlay-row" id="overlay-traffic" aria-pressed="false"><i class="ov-swatch" id="traffic-swatch"></i><span>Traffic</span><kbd>T</kbd></button>
+      <div class="group-title">Vehicles</div>
+      <button class="overlay-row" id="overlay-calls" aria-pressed="true" title="Zoom in to see them"><i class="ov-calls"><b>+</b><b>−</b></i><span>On and off at stops</span><kbd>N</kbd></button>
+    </section>
+    <!-- details of what is selected on the map or in a list: in place of the tab's page, with a way back -->
+    <section id="info" hidden></section>
   </aside>
 
-  <section id="info" hidden></section>
+  <!-- Build tools' controls (the bus route tool, for now) -->
+  <div id="palette" hidden></div>
 
-  <div id="legends">
-    <div id="traffic-legend" class="legend" hidden>
+  <!-- One legend: the overlays that are on, then the map key -->
+  <div id="toasts" aria-live="polite"></div>
+  <div id="legend" hidden>
+    <div id="density-legend" class="legend-part" hidden>
+      <div class="legend-title" id="density-title"></div>
+      <div class="legend-scale" id="density-scale"></div>
+      <div class="legend-ends"><span>0</span><span id="density-max"></span></div>
+    </div>
+    <div id="traffic-legend" class="legend-part" hidden>
       <div class="legend-title">Traffic <span id="traffic-period"></span></div>
       <div class="legend-scale" id="traffic-scale"></div>
       <div class="legend-ends"><span>Free flowing</span><span>3½× slower</span></div>
     </div>
-    <div id="map-legend" class="legend" hidden></div>
+    <div id="map-legend" class="legend-part"></div>
   </div>
 
   <script type="module" src="js/main.js"></script>

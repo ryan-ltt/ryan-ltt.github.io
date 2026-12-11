@@ -1,0 +1,82 @@
+// The Finance tab (SPEC §8, §9.1), drawn in sub-tabs: Overview (cash, credit and the books for yesterday, this
+// season and this year side by side, and today so far) and Fleet (buses owned and needed, with buttons to buy).
+// Fares are their own sub-tab (fares.js). Each redraws only when its HTML changes, so a click isn't lost.
+
+import { dayLabel, ECONOMY, GROUPS, money, recovery } from '../game/finance.js';
+import { VEHICLES } from '../game/network.js';
+
+const pct = (x) => `${Math.round(x * 100)}%`;
+
+function draw(el, html) {
+  if (html !== el.drawnHtml) {
+    el.innerHTML = html;
+    el.drawnHtml = html;
+  }
+}
+
+// The books as a table: a column for each of `cols` ([label, sublabel, book]).
+function booksTable(cols) {
+  const groups = GROUPS.filter(([g]) => cols.some(([, , b]) => b.costs[g] >= 1));
+  const row = (label, f, cls = '') => `<tr class="${cls}"><th>${label}</th>${cols.map(([, , b]) => f(b)).join('')}</tr>`;
+  const cell = (x, cls = '') => `<td class="${cls}">${x}</td>`;
+  return `<table class="books">
+    <thead><tr><th></th>${cols.map(([label, sub]) => `<th>${label}<span>${sub}</span></th>`).join('')}</tr></thead>
+    <tbody>
+      ${row('Fares', (b) => cell(money(b.fares)))}
+      ${row('City subsidy', (b) => cell(money(b.subsidy)))}
+      ${groups.map(([g, label]) => row(label, (b) => cell(money(-b.costs[g]), 'neg'))).join('')}
+      ${row('Running', (b) => cell(money(b.net, true), b.net < 0 ? 'neg' : 'pos'), 'total')}
+      ${cols.some(([, , b]) => b.contracts) ? row('Contracts', (b) => cell(b.contracts ? money(b.contracts, true) : '—', b.contracts < 0 ? 'neg' : 'pos')) : ''}
+      ${cols.some(([, , b]) => b.bought) ? row('Buses bought', (b) => cell(b.bought ? money(-b.bought) : '—', 'neg')) : ''}
+      ${row('Recovery', (b) => cell(pct(recovery(b))), 'rec')}
+    </tbody></table>`;
+}
+
+// fin: the Finance; live: today's figures so far (the worker's stats.money), or null.
+export function renderOverview(el, fin, live) {
+  const last = fin.days.at(-1);
+  const season = fin.totals('season');
+  const year = fin.totals('year');
+  const creditLeft = Math.min(ECONOMY.credit, fin.available);
+  const today = live ? fin.bookOf(live, null) : null;
+  const cols = [];
+  if (last) cols.push(['Yesterday', dayLabel(last.day), last]);
+  if (season && season.days > 1) cols.push([season.label, `${season.days} days`, season]);
+  if (year && year.days > (season?.days ?? 0)) cols.push([year.label, `${year.days} days`, year]);
+  draw(el, `
+    <div class="fin-cards">
+      <div><span>Cash</span><b class="${fin.cash < 0 ? 'neg' : ''}">${money(fin.cash)}</b></div>
+      <div><span>Credit left</span><b>${money(creditLeft)}</b><small>of ${money(ECONOMY.credit)}</small></div>
+      ${today ? `<div><span>Today so far</span><b>${Math.round(today.trips).toLocaleString('en-CA')}</b><small>transit trips</small></div>` : ''}
+    </div>
+    ${cols.length ? booksTable(cols) : '<p class="fin-note">The first day is booked at midnight.</p>'}
+    ${today ? `<dl class="fin">
+        <dt>Today: fares and subsidy</dt><dd>${money(today.fares + today.subsidy)}</dd>
+        <dt>Today: vehicles running</dt><dd class="neg">${money(-(today.cost - today.costs.upkeep))}</dd>
+      </dl>` : ''}
+    <p class="fin-note">Each day is booked × 365/28 at midnight, so a 28-day year adds up to a real year. Recovery is
+      fares and subsidy over running costs: about 85% for the network you inherit, 120–125% for a skilled one.
+      Contracts, the main income for building, come later in M4; until then the credit limit can't end the game.</p>`);
+}
+
+// needs: buses the routes need at the busiest time, by vehicle.
+export function renderFleet(el, fin, needs) {
+  draw(el, `
+    ${Object.entries(VEHICLES).map(([v, info]) => {
+      const own = fin.fleet[v];
+      const need = needs[v] ?? 0;
+      const short = Math.max(0, need - own);
+      const price = ECONOMY.busPrice[v];
+      return `<div class="fleet-row">
+        <div><b>${info.label}</b><span class="soft">${info.capacity} riders · ${money(price)} each</span></div>
+        <div class="fleet-count ${short ? 'neg' : ''}">own ${own} · need ${need}</div>
+        <div class="fleet-buy">
+          ${short ? `<button data-buy="${v}" data-n="${short}" class="primary"${short * price > fin.available ? ' disabled' : ''}>Buy ${short} · ${money(short * price)}</button>` : ''}
+          <button data-buy="${v}" data-n="1"${price > fin.available ? ' disabled' : ''}>+1</button>
+          <button data-buy="${v}" data-n="10"${10 * price > fin.available ? ' disabled' : ''}>+10</button>
+        </div>
+      </div>`;
+    }).join('')}
+    <p class="fin-note">Buses arrive at once. When routes need more buses than you own, they share them and run less
+      often. Each bus costs ${money(ECONOMY.busYear)} a year to keep, plus its hours on the road.</p>`);
+}

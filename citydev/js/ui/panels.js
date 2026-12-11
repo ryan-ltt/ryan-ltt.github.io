@@ -1,4 +1,5 @@
-// The Lines dock and the info panel (SPEC §9.1).
+// Details of a line, station, stop or zone (SPEC §9.1), drawn in the dock in place of the tab's page; its
+// Back button (`.close`) returns to the tab.
 
 const MODE_LABEL = {
   subway: 'Subway',
@@ -6,12 +7,6 @@ const MODE_LABEL = {
   streetcar: 'Streetcar',
   regional: 'Regional rail',
 };
-
-const GROUPS = [
-  ['Subway & LRT', (l) => l.mode === 'subway' || l.mode === 'lrt'],
-  ['Streetcars', (l) => l.mode === 'streetcar'],
-  ['GO & UP Express', (l) => l.mode === 'regional'],
-];
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -24,22 +19,6 @@ function isLight(hex) {
 export function chip(line) {
   const label = line.mode === 'regional' ? line.ref : line.ref.replace(/^(\d)$/, '$1');
   return `<span class="chip${isLight(line.colour) ? ' light' : ''}" style="background:${line.colour}">${esc(label)}</span>`;
-}
-
-export function renderLineList(el, rail, onPick) {
-  el.innerHTML = GROUPS.map(([title, test]) => {
-    const rows = rail.lines.filter(test).map((l) =>
-      `<button class="line-row" data-line="${l.id}">${chip(l)}<span>${esc(l.name.replace(/^GO /, ''))}</span></button>`);
-    return `<div class="group-title">${title}</div>${rows.join('')}`;
-  }).join('');
-  el.addEventListener('click', (e) => {
-    const row = e.target.closest('.line-row');
-    if (row) onPick(row.dataset.line);
-  });
-}
-
-export function markSelected(el, lineId) {
-  el.querySelectorAll('.line-row').forEach((r) => r.classList.toggle('selected', r.dataset.line === lineId));
 }
 
 function hourChart(values, colour) {
@@ -61,7 +40,7 @@ export function showLine(panel, line, stationCount, onClose) {
   const headway = amPeak ? 60 / amPeak : null;
   const peakCap = Math.max(...line.weekdayCapacityPerHour.slice(6, 10));
   panel.innerHTML = `
-    <button class="close" aria-label="Close">×</button>
+    <button class="close back">Back</button>
     <h2>${chip(line)} ${esc(line.name)}</h2>
     <div class="kind">${MODE_LABEL[line.mode]} · inherited</div>
     <dl>
@@ -79,16 +58,32 @@ export function showLine(panel, line, stationCount, onClose) {
       <dt>On board now</dt><dd data-live="onBoard">…</dd>
       <dt>Left on the platform</dt><dd data-live="leftBehind">…</dd>
       <dt>${line.mode === 'streetcar' ? 'Streetcars' : 'Trains'} running now</dt><dd data-live="vehicles">…</dd>
+      ${line.mode === 'streetcar' ? RELIABILITY : ''}
     </dl>
     ${line.mode === 'streetcar' ? '<div class="note">Streetcar stops are placed at cross streets about every 250 m, near where the real ones are.</div>' : ''}`;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
 }
 
+// Street lines' reliability rows (filled by updateLineLive).
+export const RELIABILITY = `
+    <dt title="Timepoint departures from 1 min early to 5 min late (TTC's standard)">On time</dt><dd data-rel="onTime">…</dd>
+    <dt title="Departures within a quarter of the headway of the vehicle ahead">Bunched</dt><dd data-rel="bunched">…</dd>`;
+
+// A reliability share as text: on time (timepoint departures on time) or bunched (stop departures bunched).
+export function relShare(r, key) {
+  const [n, of] = key === 'onTime' ? [r?.onTime, r?.timed] : [r?.bunched, r?.departed];
+  return of ? `${Math.round((100 * n) / of)}%` : '—';
+}
+
 // Live ridership for the open line panel (people, from the simulation).
 export function updateLineLive(panel, stats) {
   if (!stats) return;
   for (const el of panel.querySelectorAll('[data-live]')) el.textContent = fmt(Math.round(stats[el.dataset.live]));
+  for (const el of panel.querySelectorAll('[data-rel]')) {
+    const r = stats.reliability;
+    el.textContent = r ? `${relShare(r.today, el.dataset.rel)} today · ${relShare(r.week, el.dataset.rel)} this week` : '—';
+  }
 }
 
 // Live numbers for a stop or station (people): waiting now, boarded today.
@@ -105,7 +100,7 @@ export function updateStopLive(panel, m) {
 // A bus stop: its name and the routes (and rail lines) serving it. served: [{id, chip, name}].
 export function showStop(panel, name, served, onPick, onClose) {
   panel.innerHTML = `
-    <button class="close" aria-label="Close">×</button>
+    <button class="close back">Back</button>
     <h2>${esc(name)}</h2>
     <div class="kind">Bus stop</div>
     <div class="lines">${served.map((l) => `<button data-line="${l.id}" title="${esc(l.name)}">${l.chip}</button>`).join('')}</div>
@@ -118,7 +113,7 @@ export function showStop(panel, name, served, onPick, onClose) {
 export function showStation(panel, station, linesById, onPickLine, onClose) {
   const served = station.lines.map((id) => linesById[id]);
   panel.innerHTML = `
-    <button class="close" aria-label="Close">×</button>
+    <button class="close back">Back</button>
     <h2>${esc(station.name)}</h2>
     <div class="kind">${served.length > 1 ? 'Interchange' : 'Station'}${station.inCity ? '' : ' · outside the city'}</div>
     <div class="lines">${served.map((l) => `<button data-line="${l.id}" title="${esc(l.name)}">${chip(l)}</button>`).join('')}</div>
@@ -173,7 +168,7 @@ export function showZone(panel, zones, i, subtitle, cityTotals, onClose) {
   const seats = [['School seats', zones.attract.school[i]], ['Campus seats', zones.attract.campus[i]]].filter(([, n]) => n >= 10);
   const res = zones.residents[i];
   panel.innerHTML = `
-    <button class="close" aria-label="Close">×</button>
+    <button class="close back">Back</button>
     <h2>${esc(zones.neighbourhoods[zones.neighbourhood[i]])}</h2>
     <div class="kind">${esc(subtitle)} · ${fmt(zones.buildings[i])} occupied buildings</div>
     <dl>

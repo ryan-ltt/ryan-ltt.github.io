@@ -1,0 +1,180 @@
+// Money (SPEC §8, M4 stage 2): cash, the daily books and the bus fleet.
+//
+// The simulation reports each day that ends (worker 'ledger': fares, transit trips and vehicle-hours by line, all
+// in-city shares). Each simulated day stands for 365/28 real days of its kind, so its fares, subsidy and running
+// costs are booked × 365/28; upkeep is a yearly figure booked 1/28 a day. Buses are bought outright.
+//
+// Cash and the fleet are saved in the browser with the bus network. The day-by-day books are not (the game clock
+// is not saved until M9's save/load, so a reload starts a new set of books with the same cash).
+
+import { dateOf, DAYS, SEASONS } from '../sim/calendar.js';
+import { VEHICLES } from './network.js';
+
+import { DEFAULT_FARES, normalizeFares } from '../sim/fares.js';
+
+const KEY = 'citydev.finance.v1';
+
+// All figures are placeholders until balancing (SPEC §8). Calibrated on a simulated week of the inherited network
+// (2026-12-10): ≈$1.31B fares, ≈420M trips and ≈$1.93B running costs a year, so a $0.75 subsidy a trip gives ≈84%
+// recovery and a deficit of ≈$300M a year: the $650M cushion (cash + credit) lasts about two years.
+export const ECONOMY = {
+  bookScale: 365 / 28,
+  startCash: 400e6,
+  credit: 250e6,
+  subsidyPerTrip: 1.1, // the City's, per transit trip (scaled by City standing from stage 5); sets recovery ≈ 84%
+  // Running cost per vehicle-hour (a train is the whole train).
+  hourly: { subway: 1800, lrt: 700, streetcar: 300, regional: 3000, UP: 1500, standard: 185, articulated: 210 },
+  stationYear: { subway: 3e6, lrt: 1e6, regional: 1.5e6 }, // upkeep per in-city station
+  busYear: 25e3, // per bus owned: storage, insurance, upkeep not tied to hours
+  busPrice: { standard: 1.0e6, articulated: 1.4e6 },
+};
+
+// Cost groups shown in the books, in order.
+export const GROUPS = [['rapid', 'Subway and LRT'], ['streetcar', 'Streetcars'], ['regional', 'GO and UP Express'],
+  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet']];
+
+export class Finance {
+  // rail: rail.json (for line modes and stations); routeOf(id): the player's route with that id, or null.
+  constructor(rail, routeOf) {
+    this.rail = rail;
+    this.routeOf = routeOf;
+    this.modeOf = Object.fromEntries(rail.lines.map((l) => [l.id, l.mode]));
+    this.cash = ECONOMY.startCash;
+    this.fleet = Object.fromEntries(Object.keys(VEHICLES).map((v) => [v, 0]));
+    this.days = []; // booked days, oldest first
+    this.bought = 0; // spent on buses since the last booked day
+    this.contracts = 0; // paid by contracts (less clawbacks) since the last booked day
+    this.fares = normalizeFares(DEFAULT_FARES); // the fare policy in effect (SPEC §8.1)…
+    this.pendingFares = null; // …and one waiting for midnight
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (saved) {
+        this.cash = saved.cash;
+        Object.assign(this.fleet, saved.fleet);
+        if (saved.fares) this.fares = normalizeFares(saved.fares);
+        if (saved.pendingFares) this.pendingFares = normalizeFares(saved.pendingFares);
+      }
+    } catch (e) {
+      console.warn('Could not read the saved finances', e);
+    }
+    // Station upkeep a year: each in-city station once, at the cost of its biggest mode.
+    const rank = ['regional', 'lrt', 'subway'];
+    this.stationsYear = 0;
+    for (const s of rail.stations) {
+      if (s.inCity === false) continue;
+      const best = s.lines.map((id) => this.modeOf[id]).filter((m) => rank.includes(m))
+        .sort((a, b) => rank.indexOf(b) - rank.indexOf(a))[0];
+      if (best) this.stationsYear += ECONOMY.stationYear[best];
+    }
+  }
+
+  save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ version: 1, cash: this.cash, fleet: this.fleet, fares: this.fares,
+        pendingFares: this.pendingFares }));
+    } catch (e) {
+      console.warn('Could not save the finances', e);
+    }
+  }
+
+  get available() { // cash plus what is left of the credit line
+    return this.cash + ECONOMY.credit;
+  }
+
+  // A cost group and the hourly rate for a line id.
+  rateOf(id) {
+    const mode = this.modeOf[id];
+    if (id === 'UP') return ['regional', ECONOMY.hourly.UP];
+    if (mode === 'subway' || mode === 'lrt') return ['rapid', ECONOMY.hourly[mode]];
+    if (mode) return [mode, ECONOMY.hourly[mode]];
+    return ['bus', ECONOMY.hourly[this.routeOf(id)?.vehicle ?? 'standard']];
+  }
+
+  // A day's books from the simulation's figures (a 'ledger' or the live 'money' of stats), booked × 365/28:
+  // {day, trips, fares, subsidy, costs: {group: dollars}, bought, net}.
+  bookOf(m, day) {
+    const S = ECONOMY.bookScale;
+    const costs = Object.fromEntries(GROUPS.map(([g]) => [g, 0]));
+    for (const [id, h] of Object.entries(m.vehicleHours)) {
+      const [g, rate] = this.rateOf(id);
+      costs[g] += h * rate * S;
+    }
+    const buses = Object.values(this.fleet).reduce((a, b) => a + b, 0);
+    costs.upkeep = (this.stationsYear + buses * ECONOMY.busYear) / 28;
+    const fares = m.fares * S;
+    const subsidy = m.trips * ECONOMY.subsidyPerTrip * (this.subsidyScale ?? 1) * S; // × City standing (stage 5)
+    const cost = Object.values(costs).reduce((a, b) => a + b, 0);
+    return { day, trips: m.trips, fares, subsidy, costs, cost, net: fares + subsidy - cost };
+  }
+
+  // The day that ended: book it and move the cash.
+  book(m) {
+    const b = this.bookOf(m, m.day);
+    b.bought = this.bought;
+    b.contracts = this.contracts;
+    b.capped = m.capped ?? null;
+    this.bought = 0;
+    this.contracts = 0;
+    this.days.push(b);
+    this.cash += b.net;
+    this.save();
+    return b;
+  }
+
+  // A contract payment (or a clawback, negative): cash at once, in the books with the next day booked.
+  contractPay(amount, why) {
+    this.cash += amount;
+    this.contracts += amount;
+    this.save();
+    console.info(`Contract ${amount >= 0 ? 'payment' : 'clawback'} ${money(amount)}: ${why}`);
+  }
+
+  // Buy n buses of a type, if the money (with credit) allows. Returns whether it did.
+  buy(vehicle, n) {
+    const cost = n * ECONOMY.busPrice[vehicle];
+    if (n <= 0 || cost > this.available) return false;
+    this.cash -= cost;
+    this.bought += cost;
+    this.fleet[vehicle] += n;
+    this.save();
+    return true;
+  }
+
+  // Totals over booked days: {days, fares, subsidy, cost, costs, bought, net, recovery}; which: 'season' or 'year'
+  // (the one the last booked day is in).
+  totals(which) {
+    const last = this.days.at(-1);
+    if (!last) return null;
+    const at = dateOf(last.day * 1440);
+    const same = (b) => {
+      const d = dateOf(b.day * 1440);
+      return d.year === at.year && (which === 'year' || d.season === at.season);
+    };
+    const t = { days: 0, fares: 0, subsidy: 0, cost: 0, bought: 0, contracts: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
+    for (const b of this.days.filter(same)) {
+      t.days++;
+      for (const k of ['fares', 'subsidy', 'cost', 'net']) t[k] += b[k];
+      t.bought += b.bought ?? 0;
+      t.contracts += b.contracts ?? 0;
+      for (const [g] of GROUPS) t.costs[g] += b.costs[g];
+    }
+    t.label = which === 'year' ? `Year ${at.year}` : `${SEASONS[at.season]}, year ${at.year}`;
+    return t;
+  }
+}
+
+// Operating recovery (SPEC §8): fares and subsidy over running costs.
+export const recovery = (b) => (b.cost ? (b.fares + b.subsidy) / b.cost : 0);
+
+// "$412M", "$1.2B", "−$3.4M", "$850k".
+export function money(x, signed = false) {
+  const a = Math.abs(x);
+  const s = a >= 1e9 ? `$${(a / 1e9).toFixed(2)}B` : a >= 1e6 ? `$${(a / 1e6).toFixed(a >= 100e6 ? 0 : 1)}M`
+    : a >= 1e3 ? `$${Math.round(a / 1e3)}k` : `$${Math.round(a)}`;
+  return x < 0 ? `−${s}` : signed && x > 0 ? `+${s}` : s;
+}
+
+export const dayLabel = (day) => {
+  const d = dateOf(day * 1440);
+  return `${DAYS[d.dow]}, ${SEASONS[d.season]} year ${d.year}`;
+};
