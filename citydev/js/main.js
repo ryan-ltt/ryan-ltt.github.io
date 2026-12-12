@@ -40,8 +40,9 @@ import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStand
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, RAIL } from './game/contractdata.js';
 import { infillWeek } from './game/infill.js';
-import { asBuiltTrack, cityLine, headwaysOf, NEW_LINE_HEADWAYS, newLine, railDefs, RailService, tphOf, trackLimit, TRAINS,
-  trainScale, trainsNeeded } from './game/railservice.js';
+import { asBuiltTrack, cityLine, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, railDefs, RailService, tphOf, trackLimit, TRAINS,
+  SURFACE_LIMIT, trainScale, trainsNeeded, KINDS } from './game/railservice.js';
+import { SERVICE_PERIODS } from './sim/transit.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
 import { Team } from './game/team.js';
 import { agencyHtml } from './ui/team.js';
@@ -70,6 +71,15 @@ async function boot() {
     loadJSON('data/toronto/zones.json'),
     loadJSON('data/toronto/track.json'), // the track under the subway and LRT lines (SPEC §12.3 stage 1b)
   ]);
+  // GO lines (feedback after M6): a surface stretch between each two of their stations in the city, so Build →
+  // Change can add infill stations to them like any line's.
+  const cityStation = new Set(rail.stations.filter((s) => s.inCity !== false).map((s) => s.id));
+  for (const l of rail.lines.filter((x) => x.mode === 'regional' && x.id.startsWith('GO-'))) {
+    const sts = l.services[0].stops;
+    track.lines[l.id] = sts.slice(1).map(([to, m1], k) => [sts[k][0], sts[k][1], to, m1])
+      .filter(([from, , to]) => cityStation.has(from) && cityStation.has(to))
+      .map(([from, m0, to, m1]) => ({ from, to, m0, m1, grades: [[m0, m1, 'surface']], tracks: 2 }));
+  }
   // Each zone's residents and jobs as the game began, before any development's people move in (the growth overlay).
   zones.start = Float64Array.from(zones.residents, (r, i) => r + zones.jobsTotal[i]);
 
@@ -154,6 +164,19 @@ async function boot() {
     openContract = null;
     hidePanel(panel);
   };
+  // Minutes of a GO line's longest run inside the city (at 50 km/h with its stops), for the cost of your trains.
+  const cityRing = boundary.geometry.coordinates[0][0];
+  const inCity = (lon, lat) => {
+    let inside = false;
+    for (let i = 0, j = cityRing.length - 1; i < cityRing.length; j = i++) {
+      const [x1, y1] = cityRing[i];
+      const [x2, y2] = cityRing[j];
+      if ((y1 > lat) !== (y2 > lat) && lon < ((x2 - x1) * (lat - y1)) / (y2 - y1) + x1) inside = !inside;
+    }
+    return inside;
+  };
+  const cityMinOf = (line) => Math.max(...line.services.map((s) => s.path.reduce((km, p, i) => (i && inCity(...p) && inCity(...s.path[i - 1])
+    ? km + Math.hypot((p[0] - s.path[i - 1][0]) * 80470, (p[1] - s.path[i - 1][1]) * 111130) / 1000 : km), 0))) / 50 * 60;
   const selectLine = (id, fly = false) => {
     if (building()) return;
     selected = id;
@@ -179,6 +202,7 @@ async function boot() {
       }
       showTimetable(id, () => selectLine(id));
     }
+    if (line.mode === 'streetcar') showTimetable(id, () => selectLine(id)); // its own street, no track (feedback after M6)
     if (lastStats) updateLineLive(panel, lastStats.lines[id]);
     if (fly) {
       const b = new maplibregl.LngLatBounds();
@@ -214,6 +238,7 @@ async function boot() {
     clear();
     selectZone(map, i);
     zones.stranded = contracts.stranded;
+    zones.workModes = contracts.latest?.workModes ?? null;
     showZone(panel, zones, i, zoneName(i), cityTotals, clear);
     devSection(i);
     landSection(i);
@@ -385,6 +410,7 @@ async function boot() {
   const applyNetwork = () => {
     const closed = closedLines();
     sim?.postMessage({ type: 'lines', lines: [...network.lineDefs(finance.fleet), ...closed.lines], suspend: closed.suspend });
+    sim?.postMessage({ type: 'tph', lines: closed.tph ?? {} });
     contracts?.networkChanged(); // coverage is measured from the network
     if (contracts) drawContracts();
   };
@@ -812,8 +838,51 @@ async function boot() {
         .filter((s) => s.m <= to + 0.5) };
   };
   const baseNeed = new Map(); // city line → the trains it came with (today's service)
+  // A city streetcar line (feedback after M6): its timetable and vehicles, run on its street (no track); the worker
+  // keeps its own copy and only takes new trips an hour (closedLines' tph).
+  const surfaceOf = (line) => {
+    const id = line.id;
+    const vm = line.vehicle?.code === 'TTC_BUS' ? 'surfaceBus' : 'streetcar';
+    const km = (path) => path.reduce((a, p, i) => (i ? a + Math.hypot((p[0] - path[i - 1][0]) * 80470, (p[1] - path[i - 1][1]) * 111130) / 1000 : 0), 0); // m per degree at 43.7°N
+    const lenKm = Math.max(...line.services.map((s) => km(s.path)));
+    const stops = Math.max(...line.services.map((s) => s.stops?.length ?? 2));
+    const run = { mode: 'streetcar', legMin: [(lenKm / 16) * 60], stops: new Array(stops) }; // transit.js MODE: 16 km/h
+    const cap = SURFACE_LIMIT;
+    const custom = railService.timetables[id] ?? null;
+    const need = trainsNeeded(run, tphOf(line.tripsPerHour, custom, cap));
+    if (!baseNeed.has(id)) baseNeed.set(id, trainsNeeded(run, tphOf(line.tripsPerHour, null, Infinity)).max);
+    const owned = baseNeed.get(id) + railService.owned(id, vm);
+    const scale = trainScale(need, owned);
+    return { id, run, cap, custom, headways: custom ?? headwaysOf(line.tripsPerHour), native: line.tripsPerHour, need, owned,
+      onOrder: railService.onOrder(id, vm), scale, mode: vm, name: line.name, colour: line.colour, chip: chip(line),
+      managed: !!custom || !!scale, surface: true };
+  };
+  // A GO line (feedback after M6): Metrolinx's timetable, with yours where it runs more often (your trains are
+  // paid by the train-hour inside the city, like the line's others), and infill stations built through Change.
+  const goServiceOf = (line) => {
+    const id = line.id;
+    const st = railService.lines[id];
+    const built = asBuiltTrack(track.lines[id], st);
+    const stops = line.services[0].stops.filter(([s]) => !st?.closed.includes(s)).map(([s, m]) => [s, m]);
+    const stopDefs = (st?.added ?? []).map((a) => ({ id: a.id, name: a.name, lon: a.lon, lat: a.lat }));
+    for (const a of st?.added ?? []) stops.push([a.id, Math.round(a.m)]);
+    stops.sort((x, y) => x[1] - y[1]);
+    const run = { mode: 'regional', vehicle: line.vehicle, path: line.services[0].path, stops, stopDefs, offset: 0, built };
+    const cap = trackLimit('regional', built);
+    const custom = railService.timetables[id] ?? null;
+    const zero = Object.fromEntries(KINDS.map((k) => [k, SERVICE_PERIODS.map(() => 0)]));
+    const t = goTph(line.tripsPerHour, custom, cap);
+    const extraTrips = custom ? t.weekday.reduce((a, x, h) => a + x - (line.tripsPerHour.weekday[h] ?? 0), 0) * 2 : 0;
+    const cityMin = cityMinOf(line);
+    return { id, run, cap, custom, headways: custom ?? zero, native: line.tripsPerHour, need: { max: 0, runMin: cityMin }, owned: 0, onOrder: 0,
+      scale: null, mode: 'regional', name: line.name, colour: line.colour, chip: chip(line), go: true, cityMin, extraTrips,
+      weekdayCost: extraTrips * (cityMin / 60) * ECONOMY.hourly.regional * ECONOMY.bookScale,
+      managed: !!custom || stopDefs.length > 0 || !!st?.closed.length };
+  };
   // Everything about how a subway or LRT line runs now (a city line's id, or a new line's plan id), or null.
   const serviceOf = (id) => {
+    if (linesById[id]?.mode === 'streetcar') return surfaceOf(linesById[id]);
+    if (linesById[id]?.mode === 'regional' && track.lines[id]) return goServiceOf(linesById[id]);
     const plan = linesById[id] ? null : plans.get(id);
     if (plan) {
       const to = openedTo(plan);
@@ -844,7 +913,7 @@ async function boot() {
       managed: changed || exts.length > 0 || !!custom || !!scale };
   };
   // Subway and LRT lines that run: the city's (with track) and opened new lines.
-  const railIds = () => [...rail.lines.filter((l) => track.lines[l.id]).map((l) => l.id), ...railPlans().filter((p) => !p.extend && openedTo(p)).map((p) => p.id)];
+  const railIds = () => [...rail.lines.filter((l) => track.lines[l.id] || l.mode === 'streetcar').map((l) => l.id), ...railPlans().filter((p) => !p.extend && openedTo(p)).map((p) => p.id)];
   extraRows = () => railPlans().filter((p) => !p.extend && openedTo(p)).map((p) => ({ id: p.id, chip: planChip(p), name: planName(p),
     group: 'rapid', cap: TRAINS[p.mode].capacity }));
   // The lines the worker runs instead of its own copies, and the books' modes and station upkeep.
@@ -854,9 +923,11 @@ async function boot() {
     const shut = closures();
     let upkeep = 0;
     const extra = [];
+    const tph = {}; // streetcar lines on a timetable of yours, or short of cars: trips an hour for the worker's copy
     for (const id of railIds()) {
       const s = serviceOf(id);
       if (!s) continue;
+      if (s.surface) { if (s.managed) tph[id] = tphOf(s.native, s.custom, s.cap, s.scale); continue; }
       finance.modeOf[id] = s.mode;
       const ks = shut.get(id) ?? [];
       for (const d of s.run.stopDefs) { upkeep += ECONOMY.stationYear[s.mode]; extra.push({ ...d, lines: [id] }); }
@@ -864,12 +935,13 @@ async function boot() {
       if (linesById[id]) suspend.push(id);
       const st = linesById[id] && ks.length ? stretchesFor(id) : null;
       const ranges = st ? ks.map((k) => [st[k].m0 + s.run.offset, st[k].m1 + s.run.offset]) : [];
-      lines.push(...railDefs(id, s.name, s.colour, s.run, tphOf(s.native, s.custom ?? (s.native ? null : s.headways), s.cap, s.scale), ranges));
+      const tph_ = s.go ? goTph(s.native, s.custom, s.cap) : tphOf(s.native, s.custom ?? (s.native ? null : s.headways), s.cap, s.scale);
+      lines.push(...railDefs(id, s.name, s.colour, s.run, tph_, ranges));
     }
     finance.newStationsYear = upkeep;
     builtStations = extra.map((d) => [d.lon, d.lat]);
     planCtx.stations = [...ctxStations, ...extra.filter((d) => !ctxStations.some((c) => c.id === d.id))];
-    return { lines, suspend };
+    return { lines, suspend, tph };
   };
   const ctxStations = planCtx.stations.slice();
   // A line's Timetable section in its panel.
@@ -882,7 +954,7 @@ async function boot() {
       finance: () => { setTab('finance'); setFinanceSub('fleet'); },
     });
   };
-  const trainRows = () => railIds().map(serviceOf).filter(Boolean).map((s) => ({ id: s.id, chip: s.chip, name: s.name, mode: s.mode,
+  const trainRows = () => railIds().map(serviceOf).filter((s) => s && !s.go).map((s) => ({ id: s.id, chip: s.chip, name: s.name, mode: s.mode,
     owned: s.owned, onOrder: s.onOrder, need: s.need.max }));
   const orderTrains = (id, mode, n) => {
     if (!finance.buyTrains(n * TRAINS[mode].price)) return;
@@ -920,7 +992,7 @@ async function boot() {
     // Stations of opened lines and extensions, and infill stations.
     for (const id of railIds()) {
       const s = serviceOf(id);
-      if (s) for (const d of s.run.stopDefs) items.push({ state: 'station', point: [d.lon, d.lat], name: d.name });
+      if (s && !s.surface) for (const d of s.run.stopDefs) items.push({ state: 'station', point: [d.lon, d.lat], name: d.name });
     }
     setWorks(map, items);
     const key = JSON.stringify(sites);
@@ -1194,8 +1266,9 @@ async function boot() {
   }, () => finance.days.at(-1)?.capped ?? null);
 
   // ---------------- contracts (SPEC §7, M4 stage 4): the Contracts tab (C), details in the dock, areas on the map
-  const [gatewaysJson, destinations, arcDefs, arcTemplates] = await Promise.all([loadJSON('data/toronto/gateways.json'),
-    loadJSON('data/toronto/destinations.json'), loadArcs(loadJSON), loadTemplates(loadJSON)]);
+  const [gatewaysJson, destinations, arcDefs, arcTemplates, outside] = await Promise.all([loadJSON('data/toronto/gateways.json'),
+    loadJSON('data/toronto/destinations.json'), loadArcs(loadJSON), loadTemplates(loadJSON), loadJSON('data/toronto/outside.json')]);
+  const hubs = outside.hubs; // bus hubs past the boundary (the worker routes buses to them on outside.json's roads)
   contracts = new Contracts({ zones, rail, network, finance, landValue, developments, gateways: gatewaysJson.gateways, destinations, onChange: () => { drawContracts(); showMoney(); } });
   // Arcs (stage 7): neighbourhood stories, moved on at each weekly check.
   contracts.arcs = new Arcs(contracts, arcDefs, arcTemplates);
@@ -1228,6 +1301,13 @@ async function boot() {
     }
     return out;
   };
+  // The hubs past the boundary a gateway contract's people can be bussed to: within HUB_KM of any of its crossings
+  // (travel.js's hubKm).
+  const HUB_KM = 12;
+  const gatewayHubs = (gates) => hubs.filter((h) => gates.some((g) => {
+    const { lon, lat } = gatewaysJson.gateways[g];
+    return Math.hypot((h.lon - lon) * zones.hex.kx, (h.lat - lat) * zones.hex.ky) <= HUB_KM * 1000;
+  }));
   // A developer's project taken: it is announced and built (a partnership waits for you to pick its site).
   // Big events booked or over: the worker plans their fans' trips.
   contracts.onEvents = () => sim.postMessage({ type: 'events', events: contracts.eventsForSim() });
@@ -1353,6 +1433,14 @@ async function boot() {
     } else if (!editor.active && guideAreas) { guideAreas = false; if (openContract === null) showContractAreas(map); }
     drawGuide();
   }, 400);
+  // The last contract opened keeps its areas on the map while you build for it (feedback after M6), until it is
+  // closed, Esc is pressed outside a tool, or another contract is opened.
+  let pinned = null;
+  let pinShown = false;
+  setInterval(() => {
+    if (building() && pinned && !pinShown && !guideAreas) { showContractAreas(map, pinned.areas, pinned.link, pinned.hubs); pinShown = true; }
+    else if (!building()) pinShown = false;
+  }, 300);
   const findContract = (id) => [...contracts.board, ...contracts.held, ...contracts.done].find((c) => c.id === id);
   function drawContracts() {
     const key = contracts.board.map((c) => c.id).join();
@@ -1505,7 +1593,8 @@ async function boot() {
       onTake: () => { if (contracts.take(id)) { contractsSub = 'held'; drawContracts(); openContractDetail(id, false); } },
       onAbandon: () => { contracts.abandon(id); contractsSub = 'done'; drawContracts(); openContractDetail(id, false); },
       onNegotiate: (lever) => { contracts.negotiate(id, lever); openContractDetail(id, false); },
-      onClose: clear,
+      onClose: () => { pinned = null; clear(); },
+      onPlace: (lon, lat) => map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 15), duration: 800 }),
       onArc: c.arc ? () => { clear(); arcsSub = 'stories'; setTab('arcs'); showArcArea(c.arc); } : null,
       // Its development: open it, or (a partnership held without one) pick the site.
       dev: c.dev && developments.get(c.dev) ? { label: 'Show the development', onClick: () => { selectDev(c.dev); goToDev(developments.get(c.dev)); } }
@@ -1522,7 +1611,10 @@ async function boot() {
       const areas = c.family === 'commute' ? [[zonesOf(c.fromSet ?? [c.from]), 'from'], [zonesOf(c.toSet ?? [c.to]), 'to']]
         : c.family === 'partner' || c.family === 'weekend' ? [[c.zones, 'area']] : c.family === 'connect' || c.family === 'civic' ? [[[c.site.zone], 'area']]
         : c.family === 'gateway' ? [[gatewayZones(c.gates), 'area']] : c.family === 'jobs' || c.family === 'event' ? [[c.family === 'jobs' ? c.core : c.zones, 'to']] : [[nb[c.area].zones, 'area']];
-      showContractAreas(map, areas, c.family === 'commute' ? [[nb[c.from].x, nb[c.from].y], [nb[c.to].x, nb[c.to].y]] : null);
+      const link = c.family === 'commute' ? [[nb[c.from].x, nb[c.from].y], [nb[c.to].x, nb[c.to].y]] : null;
+      const near = c.family === 'gateway' ? gatewayHubs(c.gates) : [];
+      showContractAreas(map, areas, link, near);
+      pinned = { areas, link, hubs: near };
       for (const [zs] of areas) for (const z of zs) b.extend([zones.lon[z], zones.lat[z]]);
     }
     if (!b.isEmpty()) map.fitBounds(b, { padding: { top: 110, bottom: 80, left: fitLeft(), right: 80 }, maxZoom: 14, duration: 900 });
@@ -1653,7 +1745,7 @@ async function boot() {
       return;
     }
     if (e.key === 'Escape' && ba.on) { endBeforeAfter(); return; }
-    if (e.key === 'Escape') clear();
+    if (e.key === 'Escape') { pinned = null; clear(); }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'b' || e.key === 'B') newRoute();
     if (e.key === 'v' || e.key === 'V') setView(!is3D);

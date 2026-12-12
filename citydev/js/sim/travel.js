@@ -52,6 +52,9 @@ export const KNOBS = {
   // 1.3 detour, plus stationMin to park or catch a bus to a station; asc: added to transit across the boundary,
   // fitted so the first weekdays match the split before this choice existed (SPEC §11.3).
   gate: { nearKm: 10, outsideKmh: 40, stationMin: 8, asc: 30 },
+  // Hubs past the boundary (outside.json): open to people crossing at a gateway within hubKm, once one of the
+  // player's bus routes stops within hubStopM of it (feedback after M6).
+  hub: { hubKm: 12, hubStopM: 400 },
   // Choosing where to go by cost (destCost): minutes standing for each km of the planner's distance decay, by
   // method, set so non-work trips are as long as with straight-line distance (SPEC §11.1).
   destMinPerKm: { time: 1.5, logsum: 2.5 },
@@ -61,7 +64,7 @@ const WITH_NONE = 0;
 const WITH_CAR = 1;
 const WITH_BIKE = 2;
 
-export function setUpTravel(city, net, bikeshare) {
+export function setUpTravel(city, net, bikeshare, hubs = []) {
   // The stop where each rail gateway's riders get on: the line's terminal outside the city nearest the gateway.
   const gateStop = city.gateways.map((g) => {
     if (g.mode !== 'rail') return -1;
@@ -101,11 +104,16 @@ export function setUpTravel(city, net, bikeshare) {
       if (v.mode === 'rail' && gateStop[k] >= 0 && km <= K.gate.nearKm) near.push([k, km]);
     });
     if (road >= 0 && roadKm <= K.gate.nearKm) near.push([road, roadKm]);
+    hubs.forEach((h, k) => {
+      const km = Math.hypot((h.lon - g.lon) * net.kx, (h.lat - g.lat) * net.ky) / 1000;
+      if (km <= K.hub.hubKm) near.push([G.length + k, km]); // a hub: past the gateways' indices
+    });
     return near.map(([k, km]) => [k, ((DETOUR * km) / K.gate.outsideKmh) * 60]);
   });
   const n = city.agents.home.length; // room for people moving into developments
   return {
-    city, net, gateStop, gateVia, density, docks, carSkim: null, bikeSkim: null, Z: 0,
+    city, net, gateStop, gateVia, density, docks, carSkim: null, bikeSkim: null, Z: 0, hubs,
+    hubStop: new Int32Array(hubs.length).fill(-1), // the player's bus stop at each hub (setHubStops), or -1
     via: new Int16Array(n).fill(-1), // the gateway an agent crossed at, out of the city or into it, to come back by
     out: new Uint8Array(n), // 1 while the agent is away from home
     with: new Uint8Array(n), // vehicle the agent has with them while out
@@ -334,6 +342,21 @@ function evaluate(T, paths, trips, j) {
   return { options, done, move };
 }
 
+// After the player's lines change: the stop of theirs nearest each hub, within hubStopM, served by a bus route.
+export function setHubStops(T) {
+  const { net } = T;
+  T.hubs.forEach((h, k) => {
+    let best = -1;
+    let bestM = K.hub.hubStopM;
+    net.stops.forEach((s, i) => {
+      if (!s.lines.some((li) => net.lines[li].player && net.lines[li].mode === 'bus')) return;
+      const m = Math.hypot(s.x - h.lon * net.kx, s.y - h.lat * net.ky);
+      if (m < bestM) { best = i; bestM = m; }
+    });
+    T.hubStop[k] = best;
+  });
+}
+
 // The ways across the city boundary for trip j, whose outside end is gateway g (only gateway `only` when given):
 // options as in evaluate, each with a maker that also notes the gateway used.
 function gatewayOptions(T, paths, trips, j, i, g, only, vot) {
@@ -349,7 +372,7 @@ function gatewayOptions(T, paths, trips, j, i, g, only, vot) {
   for (const [v, outside] of T.gateVia[g]) {
     if (only >= 0 && v !== only) continue;
     const note = (choice) => { T.via[i] = v; return choice; };
-    if (G[v].mode === 'road') {
+    if (v < G.length && G[v].mode === 'road') {
       const o = fromGate ? nz + v : trips.fromZone[j];
       const d = fromGate ? trips.toZone[j] : nz + v;
       const sk = T.carSkim && o >= 0 && d >= 0 ? T.carSkim[o * T.Z + d] : NO_ROUTE;
@@ -364,7 +387,8 @@ function gatewayOptions(T, paths, trips, j, i, g, only, vot) {
       }
       options.push([mode, cost, min, null, () => note({ mode: M[mode], o, d, legs: [{ move: true, mode: M[mode], fx, fy, tx, ty, min }] })]);
     } else {
-      const stop = T.gateStop[v];
+      const stop = v < G.length ? T.gateStop[v] : T.hubStop[v - G.length];
+      if (stop < 0) continue;
       const t = bestTransit(T, paths, fx, fy, tx, ty, fromGate ? stop : -1, fromGate ? -1 : stop);
       if (!t) continue;
       t.legs = legsBetween(T.net, paths, t.a, t.b);

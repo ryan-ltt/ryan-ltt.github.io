@@ -685,3 +685,12 @@ button.toast { cursor: pointer; }
 .ba-tag.before { right: 20px; }
 .ba-tag.after { left: 20px; }
 .ba-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+
+/* a relief contract: where along the line people are left behind */
+.lb-dir { margin: 6px 0 2px; font-size: 12px; font-weight: 700; color: var(--ink-soft); }
+.lb-stops { list-style: none; margin: 0; padding: 0; }
+.lb-stops li { display: grid; grid-template-columns: 9.5em 1fr 4em; align-items: center; gap: 6px; font-size: 12px; padding: 1px 0; }
+.lb-stops a { color: var(--ink); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-stops a:hover { text-decoration: underline; }
+.lb-stops i { display: block; height: 6px; border-radius: 3px; background: #da291c; min-width: 2px; }
+.lb-stops span { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-soft); }

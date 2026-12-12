@@ -13,15 +13,14 @@
 // - connect:   a developer's project (taken, it is built): transit share of its people's weekday trips, once open.
 // - partner:   build on the line: you pick the site near named stations and its design; occupancy (0–1).
 //
-// Lifecycle (SPEC §7.5): offered → (take) active → (target met at a check) sustaining → (sustain checks pass)
-// completed. An active contract that misses its deadline fails; a sustaining one below target gets a warning and
-// one more check, then fails. Failing or abandoning claws back part of what was paid. Offers expire after
-// TUNING.offerChecks checks. Deadlines count weekly checks, not dates, so they survive a reload (the game clock
-// isn't saved yet).
+// Lifecycle (SPEC §7.5, judged daily since the feedback after M6): offered → (take) active → completed once the
+// target holds holdOf(c) measured days in a row (3 weekdays; 2 for coverage and developments; a weekend contract, 2
+// weekend days). An active contract that misses its deadline (weekly checks) fails. Failing or abandoning claws
+// back part of what was paid. Offers expire after TUNING.offerChecks checks. Deadlines count weekly checks, not
+// dates, so they survive a reload (the game clock isn't saved yet).
 //
-// Pay (SPEC §7.10): gap × unit value × issuer weight × a little for standing, split into an advance (on taking), a
-// payment on reaching the target and the rest over the sustain checks, which grow by up to half for beating the
-// target.
+// Pay (SPEC §7.10): gap × unit value × issuer weight × a little for standing, split into an advance (on taking) and
+// the rest on completing, its held part (TUNING.split.sustain) up to half more for beating the target.
 //
 // Standing (SPEC §7.2, M4 stage 5): each issuer's, 0–100, from 50. Completing raises it, failing cuts it and puts
 // the issuer on cooldown (no new offers for a while); fare rises cut Community and City standing. Standing moves
@@ -36,7 +35,7 @@
 // the grant and what was paid, at a cost in standing. The Province also hands down orders now and then: the same
 // with the whole typical cost as a grant, but non-refusable and taking no slot (§7.6).
 
-import { BONUS, CONFLICT, DEVS, EVENTS, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
+import { BONUS, holdOf, CONFLICT, DEVS, EVENTS, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
 import { design, pickForm } from './designs.js';
 import { money } from './finance.js';
 import { guidedOffer } from './guided.js';
@@ -473,7 +472,7 @@ export class Contracts {
     this.season = dateOf(m.day * 1440).season;
     this.day = m.day;
     this.judgeEvents(m);
-    if (m.kind !== 'weekday') this.weekend.push(this.weekendDay(m));
+    if (m.kind !== 'weekday') { this.weekend.push(this.weekendDay(m)); this.judgeDay(this.weekend.at(-1), true); }
     if (m.kind === 'weekday') {
       this.days.push(this.summarise(m));
       this.seenDay = true;
@@ -482,7 +481,10 @@ export class Contracts {
       this.advanceTutorial();
       this.lineLeft = null;
       // Each contract keeps its latest value, saved, for the meter after a reload (the week's days are not).
-      for (const c of [...this.board, ...this.held]) c.now = this.measure(c);
+      for (const c of this.board) c.now = this.measure(c);
+      this.judgeDay(this.days.at(-1));
+      // Offers the new day shows already (half) met go; the board is topped up below. (Arc steps and the guide's stay.)
+      this.board = this.board.filter((c) => c.arc || c.guided || c.conflictWith || !this.ripe(c));
       this.topUp();
       this.save();
     }
@@ -500,9 +502,11 @@ export class Contracts {
     // School and leisure trips into each neighbourhood, all and on foot, by bike or by transit (park and school).
     const civicAll = new Float64Array(this.nNb);
     const civicGreen = new Float64Array(this.nNb);
+    const workModes = new Float32Array(nbOf.length * 5); // trips to work by the zone they left from, × travel.js MODES
     const k = m.k;
     for (let i = 0; i < m.n; i++) {
       const t = m.to[i];
+      if (m.purpose[i] === WORK && m.from[i] >= 0) workModes[m.from[i] * 5 + m.mode[i]] += k;
       if (m.mode[i] === LIFT) {
         const home = m.purpose[i] === HOME ? t : m.from[i];
         if (home >= 0) stranded[home] += k;
@@ -535,7 +539,7 @@ export class Contracts {
     }
     // Developments' people: [id, trips, by transit] (worker), in real people.
     const devs = new Map((m.devs ?? []).map(([id, all, transit]) => [id, { all: all * k, transit: transit * k }]));
-    return { pairs, destAll, destTransit, lines: this.lineLeft ?? {}, devs, stranded, gates: gatesOf(m), civicAll, civicGreen };
+    return { pairs, destAll, destTransit, lines: this.lineLeft ?? {}, devs, stranded, gates: gatesOf(m), civicAll, civicGreen, workModes };
   }
 
   // A weekend day's trips: trips into each zone (not home), all and by transit, and the day's season.
@@ -611,32 +615,10 @@ export class Contracts {
         }
         continue;
       }
-      if (c.season !== undefined && c.season !== this.season) continue; // judged only in its season's week
       if (c.family === 'event') continue; // judged the day after the event (judgeEvents)
-      const v = this.measure(c, week);
-      c.history = [...(c.history ?? []), v].slice(-12);
-      const ok = this.meets(c, v);
-      if (c.status === 'active') {
-        if (ok) {
-          c.status = 'sustaining';
-          c.sustainLeft = c.sustain;
-          this.pay(c, c.pay.onTarget, 'on target');
-          this.note(`"${c.title}" reached its target: ${money(c.pay.onTarget)} paid`, c.issuer, 0, { id: c.id, tone: 'good' });
-        } else if (--c.checksLeft <= 0) this.fail(c, 'missed the deadline', !!c.rail);
-      } else if (c.status === 'sustaining') {
-        if (ok) {
-          c.warned = false;
-          // Beating the target: up to +50% at 150% of it (SPEC §7.10).
-          const ratio = c.lower ? c.target / Math.max(1, v) : v / Math.max(1e-9, c.target);
-          c.bonus = clamp(((ratio - 1) / (BONUS.at - 1)) * BONUS.max, 0, BONUS.max);
-          this.pay(c, Math.round(c.pay.perSeason * (1 + c.bonus)), c.bonus > 0.005 ? `sustained, +${Math.round(c.bonus * 100)}% bonus` : 'sustained');
-          if (--c.sustainLeft <= 0) this.finish(c, 'completed');
-        } else if (c.warned) this.fail(c, 'fell below target twice');
-        else {
-          c.warned = true;
-          this.note(`"${c.title}" fell below its target: one week to recover`, c.issuer, 0, { id: c.id, tone: 'warn' });
-        }
-      }
+      // Judged daily (judgeDay); here only the deadline counts down (a seasonal one only in its season).
+      if (c.season !== undefined && c.season !== this.season) continue;
+      if (--c.checksLeft <= 0) this.fail(c, 'missed the deadline', !!c.rail);
     }
     for (const c of [...this.board]) {
       if (--c.expiresIn > 0) continue;
@@ -694,6 +676,35 @@ export class Contracts {
     this.neglect[n] = 0;
     this.motionCooldown = MOTION.cooldown;
     this.note(`Council passed a motion: ${a.name} has gone without frequent service too long`, 'city', 0, { id: c.id, tone: 'warn' });
+  }
+
+  // A day measured (feedback after M6): each held contract's value that day; met once it holds holdOf(c) days in a
+  // row, then paid the rest. day: a weekday summary, or with `weekend` a weekend day (only weekend contracts).
+  judgeDay(day, weekend = false) {
+    for (const c of [...this.held]) {
+      if (c.guided || c.family === 'event' || (c.family === 'weekend') !== weekend) continue;
+      if (c.season !== undefined && c.season !== this.season) continue;
+      const v = c.family === 'coverage' ? this.coverageFor(c)
+        : c.family === 'partner' ? (c.dev ? this.developments.get(c.dev)?.occupancy ?? 0 : null)
+        : c.family === 'jobs' ? (this.reach.has(c.centre) ? this.within(c.centre, c.maxMin) : null)
+        : (c.family === 'connect' || c.family === 'civic') && this.developments.get(c.dev)?.state !== 'open' ? null
+        : this.measureDay(c, day);
+      if (v === null || v === undefined) continue;
+      c.now = v;
+      c.history = [...(c.history ?? []), v].slice(-12);
+      c.streak = this.meets(c, v) ? (c.streak ?? 0) + 1 : 0;
+      if (c.streak < holdOf(c)) continue;
+      // Beating the target: up to +50% at 150% of it over the days held (SPEC §7.10).
+      const held = c.history.slice(-holdOf(c));
+      const avg = held.reduce((a, x) => a + x, 0) / held.length;
+      const ratio = c.lower ? c.target / Math.max(1, avg) : avg / Math.max(1e-9, c.target);
+      c.bonus = clamp(((ratio - 1) / (BONUS.at - 1)) * BONUS.max, 0, BONUS.max);
+      const rest = c.pay.total - c.pay.advance;
+      const extra = Math.round((c.pay.total * TUNING.split.sustain) * c.bonus);
+      this.pay(c, rest + extra, c.bonus > 0.005 ? `target held, +${Math.round(c.bonus * 100)}% bonus` : 'target held');
+      this.note(`"${c.title}" held its target ${holdOf(c)} ${weekend ? 'weekend days' : 'days'} running: ${money(rest + extra)} paid`, c.issuer, 0, { id: c.id, tone: 'good' });
+      this.finish(c, 'completed');
+    }
   }
 
   pay(c, amount, why) {
@@ -830,7 +841,7 @@ export class Contracts {
       if (!fams.length) break;
       // The family with the fewest offers first, so the board keeps a spread (SPEC §7.3).
       fams.sort((a, b) => count(a) - count(b) || this.rng() - 0.5);
-      const cands = makers[fams[0]]().filter((c) => !taken.has(c.key) && willing(c));
+      const cands = makers[fams[0]]().map((c) => this.rebase(c)).filter((c) => !taken.has(c.key) && willing(c) && !this.ripe(c));
       if (!cands.length) { makers[fams[0]] = () => []; continue; }
       const c = this.pick(cands);
       taken.add(c.key);
@@ -839,6 +850,28 @@ export class Contracts {
     const added = this.board.length - had;
     if (added > 0) this.note(`${added} new offer${added === 1 ? '' : 's'} on the board`, null, 0, { board: true });
     this.save();
+  }
+
+  // Offers are worked out on the latest weekday, but judged on the average of the week's (feedback after M6: a
+  // day's swing, 10% or more at a gateway, left offers met the day they came). These start from the average
+  // instead, the target moved with it: by the same ratio for a cut (gateway, relief), by the same step for a gain.
+  rebase(c) {
+    if (!['gateway', 'relief', 'commute', 'share'].includes(c.family) || c.rail) return c;
+    const v = this.measure(c);
+    if (v === null || v === c.start || !(c.start > 0 || c.family === 'commute' || c.family === 'share')) return c;
+    if (c.lower) {
+      const target = round(c.target * (v / c.start), 100);
+      return { ...c, start: v, now: v, target, gap: v - target, weight: v - target };
+    }
+    const target = c.family === 'share' ? Math.round((c.target + v - c.start) * 100) / 100 : round(c.target + v - c.start, 20);
+    return { ...c, start: v, now: v, target };
+  }
+
+  // An offer the measure it is judged on (the week's average) already meets, or half meets: not worth offering.
+  ripe(c) {
+    if (c.start === null || c.start === undefined || c.target === undefined) return false;
+    const v = this.measure(c);
+    return v !== null && (this.meets(c, v) || this.progress(c, v) >= 0.5);
   }
 
   // One candidate, weighted by its size.

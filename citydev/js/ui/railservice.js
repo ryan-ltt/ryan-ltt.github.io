@@ -22,12 +22,18 @@ export function timetableSection(panel, info, on) {
       ${SERVICE_PERIODS.map((P, p) => `<tr><th>${P.label}</th>${KINDS.map((k) => `<td><select data-kind="${k}" data-p="${p}"
         aria-label="${KIND_LABEL[k]} ${P.label}">${opts(info.headways[k][p])}</select></td>`).join('')}</tr>`).join('')}
     </tbody></table>
-    <div class="note">Minutes between trains. The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.cap < 40 ? '; four tracks the whole way allow twice as many' : ''}.
+    ${info.go ? `<div class="note">The fewest minutes between trains you want (—: Metrolinx's timetable). Where Metrolinx's runs
+      more often it stays; GO track, shared with freight, takes ${info.cap} trains an hour (every ${+minH.toFixed(1)} min).</div>
+    <div class="note">Metrolinx supplies the trains; you pay for each train-hour inside the city, like the line's others (a run is
+      about ${Math.round(info.cityMin)} min of it).${info.extraTrips ? ` Yours: ${Math.round(info.extraTrips)} more trips a weekday, about ${money(info.weekdayCost)} a weekday in the books.` : ''}</div>
+    <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Metrolinx’s timetable</button>' : ''}</div>`
+    : `<div class="note">Minutes between ${info.surface ? 'vehicles' : 'trains'}. ${info.surface ? `On the street it can run ${info.cap} an hour (every ${+minH.toFixed(1)} min)`
+      : `The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.cap < 40 ? '; four tracks the whole way allow twice as many' : ''}`}.
       ${info.custom ? '' : 'This is today’s service.'} End to end about ${Math.round(info.need.runMin)} min.</div>
-    <div class="note${short ? ' warn' : ''}">Trains: needs ${info.need.max} at the busiest time, owns ${info.owned}${info.onOrder ? `, ${info.onOrder} on order` : ''}.
-      ${short ? 'Short of trains, it runs less often than this timetable.' : ''}</div>
+    <div class="note${short ? ' warn' : ''}">${info.surface ? 'Vehicles' : 'Trains'}: needs ${info.need.max} at the busiest time, owns ${info.owned}${info.onOrder ? `, ${info.onOrder} on order` : ''}.
+      ${short ? 'Short of vehicles, it runs less often than this timetable.' : ''}</div>
     <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Today’s service</button>' : ''}
-      <button data-act="trains"${short ? ' class="primary"' : ''}>Order trains</button></div>`;
+      <button data-act="trains"${short ? ' class="primary"' : ''}>Order ${info.surface ? 'vehicles' : 'trains'}</button></div>`}`;
   el.querySelectorAll('select').forEach((s) => {
     s.onchange = () => {
       const h = structuredClone(info.headways);
@@ -36,7 +42,7 @@ export function timetableSection(panel, info, on) {
     };
   });
   el.querySelector('[data-act="reset"]')?.addEventListener('click', on.reset);
-  el.querySelector('[data-act="trains"]').onclick = on.finance;
+  el.querySelector('[data-act="trains"]')?.addEventListener('click', on.finance);
   const actions = panel.querySelector(':scope > .actions');
   panel.insertBefore(el, actions);
 }

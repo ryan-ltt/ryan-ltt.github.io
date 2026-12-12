@@ -14,6 +14,7 @@ import argparse
 from collections import defaultdict
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -24,6 +25,7 @@ from pathlib import Path
 from corridors import build_corridors
 from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
 from streets import QUERY as STREETS_QUERY, build_streets
+from outside import query as outside_query, build_outside
 from signals import QUERY as SIGNALS_QUERY, build_signals
 from railtrack import build_track
 from buildings import Buildings
@@ -42,7 +44,7 @@ OUT = TRANSIT / "data" / "toronto"
 GTFS_DIGEST = REPO / "ttc-capacity-map" / "data.js"
 
 # overpass-api.de refuses this machine, so default to another public mirror.
-OVERPASS_URL = "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+OVERPASS_URL = os.environ.get("OVERPASS_URL", "https://maps.mail.ru/osm/tools/overpass/api/interpreter")
 USER_AGENT = "citydev-pipeline/0.1"
 
 TORONTO_RELATION = 324211  # City of Toronto, admin boundary
@@ -690,8 +692,8 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
-    ap.add_argument("--only", default="rail,track,streets,signals,zones,gateways",
-                    help="comma-separated layers to rebuild: rail, track, streets, signals, zones, gateways (default: "
+    ap.add_argument("--only", default="rail,track,streets,outside,signals,zones,gateways",
+                    help="comma-separated layers to rebuild: rail, track, streets, outside, signals, zones, gateways (default: "
                          "all; track reads rail.json; signals, zones and gateways read streets.json, gateways also "
                          "rail.json)")
     args = ap.parse_args()
@@ -717,6 +719,14 @@ def main():
         print(f"  {summary}")
         print("bike share...")
         write_json("bikeshare.json", build_bikeshare())
+    if "outside" in only:
+        print("roads past the boundary to hubs...")
+        raw = overpass(outside_query(TORONTO_RELATION), "outside.json", args.refresh)
+        city_raw = overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets-bike.json", False)
+        city = [[to_xy(*c) for c in r] for r in rings]
+        outside, summary = build_outside(raw, city_raw, to_xy, lambda lon, lat: any(point_in_ring(to_xy(lon, lat), r) for r in city))
+        write_json("outside.json", outside)
+        print(f"  {summary}")
     if "signals" in only:
         print("traffic signals...")
         raw = overpass(SIGNALS_QUERY.format(rel=TORONTO_RELATION), "signals.json", args.refresh)

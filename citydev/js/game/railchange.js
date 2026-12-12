@@ -1,5 +1,7 @@
 // Changes to a line in service (SPEC §12.3 stage 1c): select stretches of a subway or LRT line and plan one
-// change to them, costed and timed like new track, with the closures it would cause.
+// change to them, costed and timed like new track, with the closures it would cause. A GO line (feedback after
+// M6) takes only infill stations, between its stations in the city (main.js gives it surface stretches); Metrolinx
+// then stops every train there.
 //
 // A change plan: {id, kind: 'change', line, sel: [stretch indices], change, replacement}. `change` is one of
 //   {type: 'regrade', grade}                      bury, elevate or bring down the selected stretches
@@ -21,6 +23,8 @@ const FIT_OUT = { track: 0.3, station: 0.4 }; // LRT tunnel or viaduct made fit 
 const LENGTHEN = 0.3; // longer platforms: a share of a new station
 const DENSE = { from: 1000, span: 2500 };
 export const CHANGE_LABEL = { regrade: 'Re-grade', tracks: 'Add tracks', stations: 'Stations', convert: 'Convert' };
+// A GO infill station: about $100M with the density factor (×1–2), open in 14 days, 1 km from the next station.
+const GO_CHANGE = { perStation: { surface: 60e6 }, daysPerStation: { surface: 3 }, spacing: 2000 };
 
 const LAT0 = 43.7;
 const KX = 111320 * Math.cos((LAT0 * Math.PI) / 180);
@@ -74,7 +78,7 @@ const uniq = (xs) => [...new Set(xs)];
 // plan.sel lists parts (u); res.closed lists stretches (k): trains can only turn back at stations, so a stretch
 // with any part being worked on is out of service.
 export function evaluateChange(plan, line, stretches, ctx) {
-  const M = RAIL_MODES[line.mode];
+  const M = line.mode === 'regional' ? GO_CHANGE : RAIL_MODES[line.mode];
   const S = RAIL_MODES.subway;
   const c = plan.change;
   const units = stretches.units;
@@ -263,7 +267,8 @@ export const changeTitle = (plan, stretches, stationName) => {
 };
 
 export const freshChange = (id, line) => ({ id, kind: 'change', line: line.id, sel: [],
-  change: { type: 'regrade', grade: line.mode === 'subway' ? 'tunnel' : 'elevated' }, replacement: null });
+  change: line.mode === 'regional' ? { type: 'stations', add: [], close: [], lengthen: false }
+    : { type: 'regrade', grade: line.mode === 'subway' ? 'tunnel' : 'elevated' }, replacement: null });
 
 export { GRADES };
 

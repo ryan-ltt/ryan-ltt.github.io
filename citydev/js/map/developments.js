@@ -16,12 +16,13 @@ const CELL = 0.002; // street index cell, degrees
 // ---------------------------------------------------------------- streets
 
 let streets = null;
-// The street network as segments in a grid, for finding the street a site faces (motorways excluded).
+// The street network as segments in a grid, for finding the street a site faces (motorways kept to measure how
+// far a site is from one: fitStreet never faces them).
 function loadStreets() {
   streets ??= fetch('data/toronto/streets.json').then((r) => r.json()).then((s) => {
     const E = s.edges;
     const grid = new Map();
-    const skip = new Set(['motorway', 'trail']);
+    const skip = new Set(['trail']);
     for (let k = 0; k < E.a.length; k++) {
       const cls = s.classes[E.cls[k]];
       if (skip.has(cls)) continue;
@@ -44,14 +45,16 @@ function loadStreets() {
 }
 
 // The street a site faces: the lot's frame, its origin on the street's edge nearest the site, x along the
-// street and y toward the site. {lon, lat, ux, uy, vx, vy, cls}; with no street near, a north-facing frame
-// centred on the site.
+// street and y toward the site. {lon, lat, ux, uy, vx, vy, cls, highwayM}; with no street near, a north-facing
+// frame centred on the site. A lot never faces a motorway; highwayM is how far the site is from one (Infinity
+// past the search), so infill keeps off them.
 export async function fitStreet(lon, lat) {
   const grid = await loadStreets();
   const kx = mLon(lat);
   const cx = Math.floor(lon / CELL);
   const cy = Math.floor(lat / CELL);
   let best = null;
+  let highwayM = Infinity;
   for (let i = -2; i <= 2; i++) {
     for (let j = -2; j <= 2; j++) {
       for (const [x0, y0, x1, y1, cls] of grid.get(`${cx + i},${cy + j}`) ?? []) {
@@ -65,11 +68,12 @@ export async function fitStreet(lon, lat) {
         const px = ax + t * dx;
         const py = ay + t * dy;
         const d = Math.hypot(px, py);
+        if (cls === 'motorway') { highwayM = Math.min(highwayM, d); continue; }
         if (d <= SEARCH_M && (!best || d < best.d)) best = { d, px, py, dx, dy, cls };
       }
     }
   }
-  if (!best) return { lon, lat, ux: 1, uy: 0, vx: 0, vy: 1, cls: null, centre: true };
+  if (!best) return { lon, lat, ux: 1, uy: 0, vx: 0, vy: 1, cls: null, centre: true, highwayM };
   const len = Math.hypot(best.dx, best.dy);
   let ux = best.dx / len;
   let uy = best.dy / len;
@@ -81,7 +85,7 @@ export async function fitStreet(lon, lat) {
   const half = { trunk: 12, primary: 10, secondary: 9, tertiary: 7 }[best.cls] ?? 5;
   const ox = best.px + vx * half;
   const oy = best.py + vy * half;
-  return { lon: lon + ox / kx, lat: lat + oy / M_LAT, ux, uy, vx, vy, cls: best.cls };
+  return { lon: lon + ox / kx, lat: lat + oy / M_LAT, ux, uy, vx, vy, cls: best.cls, highwayM };
 }
 
 // ---------------------------------------------------------------- geometry

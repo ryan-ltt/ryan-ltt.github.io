@@ -53,10 +53,10 @@ import { accessJob, accessJobSteps } from './access.js';
 import { develop, makeGrowth } from './growth.js';
 import { attachRoads, buildNetwork, computePaths, DETOUR, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, setPlayerLines, stopsNear, Trains, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
-import { chooseTrip, destCost, KNOBS, MODES, setUpTravel, transitFrom } from './travel.js';
+import { chooseTrip, destCost, KNOBS, MODES, setHubStops, setUpTravel, transitFrom } from './travel.js';
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
 import { mulberry32 } from './rng.js';
-import { buildBusGraph, placeName, roadAlong, routeStops, routeThrough, streetPath, waypointMetres } from './busroutes.js';
+import { buildBusGraph, withOutside, placeName, roadAlong, routeStops, routeThrough, streetPath, waypointMetres } from './busroutes.js';
 import { along, buildStreetPaths, streetPath as walkPath } from './streetpaths.js';
 import { normalizeFares, TripCounts } from './fares.js';
 import { TripLog } from './triplog.js';
@@ -86,7 +86,8 @@ const data = (f) => fetch(new URL(`../../data/toronto/${f}`, import.meta.url)).t
 let city;
 let events = []; // big events (the game's event mandates): planning puts fans' trips in their day
 let net;
-let draft = null; // a copy of the network with the route being drawn, for projections (built on first use)
+let draft = null;
+const nativeTph = new Map(); // city line id -> its own trips an hour, while the player's timetable runs it // a copy of the network with the route being drawn, for projections (built on first use)
 let railData = null;
 const MAX_DRAWN_STOPS = 6; // stops drawn per vehicle per frame (map/movers.js reads this layout)
 const VEHICLE_FLOATS = 24; // per vehicle: path row, metres at the frame's start and end, 0; then the stops
@@ -181,8 +182,9 @@ function runJob(j, deadline, now = false) {
 }
 
 async function boot() {
-  const [zones, buildings, gateways, rail, streets, bikeshare, signals] = await Promise.all(
-    ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json'].map(data));
+  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside] = await Promise.all(
+    ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json', 'outside.json'].map(data));
+  const busStreets = withOutside(streets, outside); // buses may run past the boundary to a hub
   city = buildPopulation(zones, buildings, gateways, SEED);
   city.events = events;
   walking = walkWeights(city);
@@ -191,7 +193,7 @@ async function boot() {
   streetsData = streets;
   roads = buildRoads(streets, city, gateways.gateways);
   applyWorks(roads, works, city.kx, city.ky);
-  busGraph = buildBusGraph(streets, city.kx, city.ky);
+  busGraph = buildBusGraph(busStreets, city.kx, city.ky);
   walkGraph = buildStreetPaths(streets, city.kx, city.ky);
   railStops = [...rail.stations.filter((s) => s.inCity !== false),
     ...rail.stops.filter((s) => s.id.startsWith('SC')).map((s) => ({ ...s, streetcar: true }))];
@@ -201,8 +203,8 @@ async function boot() {
     for (const [key, b64] of Object.entries(warm.slowdown)) setLearned(key, decodeSlowdown(roads, b64));
   } else console.warn('traffic.json missing or built for another street graph: roads start at free flow');
   // Streetcars and buses run at the congested road speed of the streets they use.
-  net.streets = { len: streets.edges.len, kmh: streets.edges.kmh };
-  net.signals = signalPlan(streets, signals, city.kx, city.ky);
+  net.streets = { len: busStreets.edges.len, kmh: busStreets.edges.kmh };
+  net.signals = signalPlan(busStreets, signals, city.kx, city.ky);
   net.roadRatio = roadRatio;
   attachRoads(net, streetcarRoads(streets));
   transitOcc = transitAt(minute);
@@ -210,7 +212,8 @@ async function boot() {
   runJob(transitJob, 0, true);
   paths = transitJob.result;
   transitJob = null;
-  travel = setUpTravel(city, net, bikeshare);
+  travel = setUpTravel(city, net, bikeshare, busStreets.hubs ?? []);
+  setHubStops(travel);
   travel.Z = roads.Z;
   // Where to go, from the first day: midday transit between zones, rebuilt each midday after (usePaths).
   const steps = zoneTransitJob(net, computePaths(net, kindOf(minute), 2), city.zx, city.zy);
@@ -473,6 +476,7 @@ function setDestMethod(method) {
 // stop sending vehicles and their waiting riders find another way; path costs follow within seconds.
 function setLines(defs, suspend) {
   const { added, retired } = setPlayerLines(net, defs, suspend);
+  if (travel) setHubStops(travel);
   trains.start(minute, added);
   for (const r of trains.retire(retired)) reroute(r, minute);
   startTransitJob(transitOcc, true);
@@ -611,7 +615,8 @@ function startTrip(b, j, time) {
   else if (choice.mode === LIFT) flows.add(choice.o, choice.d, K * KNOBS.liftVehicles);
   if (t.fromGate[j] >= 0) {
     gateIn ??= new Float64Array(2 * city.gateways.length);
-    const v = travel.via[agent] >= 0 ? travel.via[agent] : t.fromGate[j];
+    let v = travel.via[agent] >= 0 ? travel.via[agent] : t.fromGate[j];
+    if (v >= city.gateways.length) v = t.fromGate[j]; // came by a hub: counted at their own gateway
     if (choice.mode === CAR || choice.mode === LIFT) gateIn[2 * v] += K;
     else if (choice.mode === TRANSIT_MODE) gateIn[2 * v + 1] += K;
   }
@@ -961,6 +966,26 @@ function postLedger(day) {
     o.boardings += trains.boardings[i] ?? 0;
     o.leftBehind += trains.leftBehind[i] ?? 0;
   });
+  // Where along each line people were left behind (feedback after M6): by direction (named for its last stop),
+  // the stops in order with how many were first left there; a line's versions and branches merge by name.
+  net.services.forEach((s, v) => {
+    const o = lines[net.lines[s.line].id];
+    if (!o?.leftBehind) return;
+    s.dirs.forEach((dir) => {
+      const to = net.stops[dir.stops.at(-1)].name;
+      o.where ??= [];
+      let w = o.where.find((x) => x.to === to);
+      if (!w) { w = { to, stops: [] }; o.where.push(w); }
+      dir.stops.forEach((st, k) => {
+        const n = trains.leftAt[dir.node0 + k] ?? 0;
+        if (n <= 0) return;
+        const name = net.stops[st].name;
+        const e = w.stops.find((x) => x[0] === name);
+        if (e) e[1] += n;
+        else w.stops.push([name, n, net.stops[st].lon, net.stops[st].lat]);
+      });
+    });
+  });
   postMessage({ type: 'ledger', day, kind: kindOf(day * DAY_MIN), fares: money.fares, trips: money.trips, vehicleHours: hoursByLine(),
     capped: travel.counts.capped((travel.fares ?? normalizeFares()).cap) * K, lines });
 }
@@ -994,6 +1019,15 @@ onmessage = (e) => {
   if (m.type === 'events') { events = m.events; if (city) city.events = events; }
   if (m.type === 'develop') for (const d of m.devs) pendingDevs.set(d.id, d);
   if (m.type === 'lines' && city) setLines(m.lines, m.suspend ?? []);
+  // The city's streetcar lines on the player's timetable (feedback after M6): {lineId: {weekday: [24], …}}; a line
+  // left out goes back to its own service. Dispatch reads trips an hour as it goes, so it takes effect at once.
+  if (m.type === 'tph' && city) {
+    for (const l of net.lines) {
+      if (l.player || l.retired) continue;
+      if (m.lines[l.id]) { if (!nativeTph.has(l.id)) nativeTph.set(l.id, l.tph); l.tph = m.lines[l.id]; }
+      else if (nativeTph.has(l.id)) { l.tph = nativeTph.get(l.id); nativeTph.delete(l.id); }
+    }
+  }
   if (m.type === 'works') {
     works = m.sites;
     if (roads) applyWorks(roads, works, city.kx, city.ky);

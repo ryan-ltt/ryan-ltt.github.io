@@ -19,9 +19,13 @@ export const TRAINS = {
   leadDays: 14, // about two seasons
   subway: { price: 30e6, capacity: 1100, label: '6-car subway train' },
   lrt: { price: 10e6, capacity: 260, label: 'LRT train' },
+  // The city's surface lines (feedback after M6): more cars for a streetcar line, or buses where buses run it.
+  streetcar: { price: 10e6, capacity: 130, label: 'streetcar' },
+  surfaceBus: { price: 1.0e6, capacity: 51, label: '12 m bus' },
 };
+export const SURFACE_LIMIT = 20; // vehicles an hour a surface line can run on its street (every 3 min)
 // Trains an hour double track allows; four tracks the whole way allow twice as many.
-export const TRACK_LIMIT = { subway: 30, lrtStreet: 20, lrt: 30 };
+export const TRACK_LIMIT = { subway: 30, lrtStreet: 20, lrt: 30, regional: 12 }; // GO: shared with freight and other GO lines
 export const RAIL_HEADWAYS = [0, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30];
 // A new line's first timetable (night, morning rush, midday, evening rush, evening).
 export const NEW_LINE_HEADWAYS = {
@@ -113,7 +117,7 @@ export function trackLimit(mode, stretches) {
   let cap = Infinity;
   for (const s of stretches) {
     const street = mode === 'lrt' && s.grades.some(([, , g]) => g === 'surface');
-    const c = (mode === 'subway' ? TRACK_LIMIT.subway : street ? TRACK_LIMIT.lrtStreet : TRACK_LIMIT.lrt) * (s.tracks >= 4 ? 2 : 1);
+    const c = (mode === 'subway' || mode === 'regional' ? TRACK_LIMIT[mode] : street ? TRACK_LIMIT.lrtStreet : TRACK_LIMIT.lrt) * (s.tracks >= 4 ? 2 : 1);
     cap = Math.min(cap, c);
   }
   return Number.isFinite(cap) ? cap : TRACK_LIMIT[mode] ?? 30;
@@ -200,6 +204,15 @@ export function tphOf(native, headways, cap, scale = null) {
       return Math.min(t, cap) * (scale?.[kind]?.[p] ?? 1);
     });
   }
+  return out;
+}
+
+// A GO line's trips an hour (feedback after M6): Metrolinx's own, or yours where your timetable runs more often
+// (headways: the fewest minutes between trains you pay for, per period; 0: Metrolinx's only), up to `cap`.
+export function goTph(native, headways, cap) {
+  const own = tphOf(null, headways, cap);
+  const out = {};
+  for (const kind of KINDS) out[kind] = own[kind].map((t, h) => Math.max(native?.[kind]?.[h] ?? 0, t));
   return out;
 }
 
@@ -298,7 +311,7 @@ export class RailService {
   }
 
   save() {
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders }));
+    localStorage.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders}));
   }
 
   st(id) {

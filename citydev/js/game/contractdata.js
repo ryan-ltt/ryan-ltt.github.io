@@ -146,7 +146,13 @@ export const STANDING = {
   maxSlots: 6, // …up to this
 };
 
-// Overachievement (SPEC §7.10): sustained pay × (1 + bonus), the bonus growing to `max` at `at` × the target.
+// Daily judging (feedback after M6): a held contract is met once its target holds this many measured days in a
+// row (weekdays; a weekend contract, weekend days), then paid the rest at once. Deadlines still count weeks.
+export const HOLD = { days: 3, easy: 2, easyFamilies: ['coverage', 'partner', 'connect', 'civic'], weekend: 2 };
+export const holdOf = (c) => (c.family === 'weekend' ? HOLD.weekend : HOLD.easyFamilies.includes(c.family) ? HOLD.easy : HOLD.days);
+
+// Overachievement (SPEC §7.10): the held part of the pay × (1 + bonus), the bonus growing to `max` at `at` × the
+// target (the average over the days held).
 export const BONUS = { max: 0.5, at: 1.5 };
 
 // Negotiation (SPEC §7.11): up to `counters` per offer. Each lever's change, and how willing issuers are.
@@ -174,6 +180,7 @@ export const INFILL = {
   minPeople: 300, // residents and jobs: built-up places only
   quietDays: 28, // never in a zone with a development begun, or open less than this
   spreadM: 180, // a spot this far from the zone's centre at most
+  highwayM: 80, // and at least this far from a motorway, facing a street of its own (feedback after M6)
   spacingM: 80, // and this far from any other development
   jobsShare: 0.3, // a zone with jobs above this share of its residents gets main-street buildings
   apartment: { homes: [30, 90] },

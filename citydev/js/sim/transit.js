@@ -974,6 +974,7 @@ export class Trains {
     this.boardings = new Float64Array(net.lines.length); // people, today
     this.leftBehind = new Float64Array(net.lines.length); // people left on the platform at least once, today
     this.stopBoardings = new Float64Array(net.stops.length); // people, today
+    this.leftAt = new Float64Array(net.routeStops); // people first left on the platform at each route stop, today
     // Live (street) lines, today: timepoint departures and those on time, stop departures and those bunched.
     this.timed = new Float64Array(net.lines.length);
     this.onTime = new Float64Array(net.lines.length);
@@ -990,7 +991,7 @@ export class Trains {
 
   // Start a new day's counts.
   newDay() {
-    for (const a of [this.boardings, this.leftBehind, this.stopBoardings, this.timed, this.onTime, this.departed, this.bunched]) a.fill(0);
+    for (const a of [this.boardings, this.leftBehind, this.stopBoardings, this.leftAt, this.timed, this.onTime, this.departed, this.bunched]) a.fill(0);
   }
 
   // People waiting at stop s now.
@@ -1013,6 +1014,7 @@ export class Trains {
     const grow = (a, n) => { if (a.length >= n) return a; const b = new Float64Array(n); b.set(a); return b; };
     for (const key of ['boardings', 'leftBehind', 'timed', 'onTime', 'departed', 'bunched']) this[key] = grow(this[key], this.net.lines.length);
     this.stopBoardings = grow(this.stopBoardings, this.net.stops.length);
+    this.leftAt = grow(this.leftAt, this.net.routeStops);
     if (this.lastDeparture.length < this.net.routeStops) {
       const b = new Float64Array(this.net.routeStops).fill(-Infinity);
       b.set(this.lastDeparture);
@@ -1321,6 +1323,7 @@ export class Trains {
     if ((boarded || off) && this.calls) this.calls.push(tr.v, tr.d, k, boarded, off);
     this.boardings[line] += boarded * this.k;
     this.leftBehind[line] += left * this.k;
+    this.leftAt[dir.node0 + k] += left * this.k;
     this.stopBoardings[dir.stops[k]] += boarded * this.k;
     this.queues.set(dir.node0 + k, waiting);
   }

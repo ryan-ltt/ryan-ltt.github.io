@@ -31,6 +31,35 @@ const STREETCAR_STOP_NEAR_M = 40;
 const PAIR_M = 80; // the inbound platform of a stop is at most this far away (across a divided road)
 const GRID_M = 250;
 
+// The city's streets with the main roads past the boundary to hubs (outside.json, feedback after M6) added after
+// them, for buses only: the city's node and edge indices are unchanged, and an outside node at the same point as a
+// city node is that node.
+export function withOutside(streets, outside) {
+  if (!outside?.edges?.a.length) return streets;
+  const S = streets.edges;
+  const O = outside.edges;
+  const nodes = streets.nodes.slice();
+  const at = new Map();
+  for (let i = 0; i < nodes.length; i += 2) at.set(`${nodes[i]},${nodes[i + 1]}`, i / 2);
+  const id = new Int32Array(outside.nodes.length / 2);
+  for (let i = 0; i < id.length; i++) {
+    const key = `${outside.nodes[2 * i]},${outside.nodes[2 * i + 1]}`;
+    if (!at.has(key)) { at.set(key, nodes.length / 2); nodes.push(outside.nodes[2 * i], outside.nodes[2 * i + 1]); }
+    id[i] = at.get(key);
+  }
+  const names = streets.names.slice();
+  const nameAt = new Map(names.map((n, i) => [n, i]));
+  const nameOf = outside.names.map((n) => { if (!nameAt.has(n)) { nameAt.set(n, names.length); names.push(n); } return nameAt.get(n); });
+  const cls = O.cls.map((c) => streets.classes.indexOf(outside.classes[c]));
+  const edges = {};
+  for (const f of Object.keys(S)) {
+    const extra = f === 'a' || f === 'b' ? O[f].map((n) => id[n]) : f === 'name' ? O.name.map((n) => nameOf[n])
+      : f === 'cls' ? cls : O[f] ?? new Array(O.a.length).fill(0);
+    edges[f] = [...S[f], ...extra];
+  }
+  return { ...streets, names, nodes, edges, geom: [...streets.geom, ...outside.geom], cityEdges: S.a.length, hubs: outside.hubs };
+}
+
 // oneWays: false ignores one-way rules (streetcar track, which is matched to the streets it runs on).
 export function buildBusGraph(streets, kx, ky, oneWays = true) {
   const E = streets.edges;

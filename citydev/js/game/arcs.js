@@ -5,7 +5,7 @@
 // topped up): idle arcs whose trigger holds start (at most ARCS.maxActive at once, one per home area, one a week);
 // a step's contracts are made from their templates with live numbers (targets as formulas of the area); when all of
 // a step's contracts are resolved it is graded and the arc moves on:
-// - strong: completed, the result over its sustain weeks closing at least ARCS.strong of the gap from start to target;
+// - strong: completed, the result over the days it held closing at least ARCS.strong of the gap from start to target;
 // - met: completed;
 // - poor: failed, abandoned, or the offer left to expire. A step's grade is its worst contract's.
 // An unanswered first offer makes the arc dormant (it can start again after ARCS.dormantChecks). A step whose
@@ -14,7 +14,7 @@
 
 import { dateOf } from '../sim/calendar.js';
 import { speaker } from './characters.js';
-import { ARCS, DEVS, FAMILIES, RAIL, TUNING } from './contractdata.js';
+import { ARCS, DEVS, FAMILIES, holdOf, RAIL, TUNING } from './contractdata.js';
 import { RAIL_MODES } from './railplan.js';
 
 const KEY = 'citydev.arcs.v1';
@@ -639,10 +639,10 @@ export class Arcs {
 
   gradeOf(outcome) { return outcome === 'strong' || outcome === 'met' ? outcome : 'poor'; }
 
-  // How much of the gap from start to target a completed contract closed over its sustain weeks (1 = the target).
+  // How much of the gap from start to target a completed contract closed over the days it held (1 = the target).
   closed(c) {
     const span = c.target - c.start;
-    const vals = (c.history ?? []).slice(-(c.sustain ?? FAMILIES[c.family]?.sustain ?? 1)).filter((v) => v !== null);
+    const vals = (c.history ?? []).slice(-holdOf(c)).filter((v) => v !== null);
     if (!span || !vals.length) return 1;
     return (vals.reduce((a, b) => a + b, 0) / vals.length - c.start) / span;
   }

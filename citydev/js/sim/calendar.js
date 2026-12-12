@@ -5,7 +5,7 @@ export const DAY_MIN = 1440;
 export const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export const SEASONS = ['Spring', 'Summer', 'Fall', 'Winter'];
 export const GAME_SECONDS_PER_SECOND = 6; // at 1×: one game day takes 4 real hours
-export const MAX_SPEED = 100;
+export const MAX_SPEED = 500; // the slider's top speed (a weekday in about 30 seconds)
 export const START_MINUTE = 5 * 60; // the game opens at 05:00 on day one
 
 export function dateOf(minute) {

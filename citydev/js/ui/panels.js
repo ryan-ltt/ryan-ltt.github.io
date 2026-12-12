@@ -218,6 +218,12 @@ const MODE_SHARE = {
   drive: ['Drive', '#8a7a66'], passenger: ['Car passenger', '#b8aa94'], transit: ['Transit', '#da291c'],
   walk: ['Walk', '#3c8f86'], bike: ['Bike', '#e0a03c'], other: ['Other', '#c9bfae'],
 };
+// The simulation's own trips to work (travel.js MODES order), from the last weekday measured.
+const SIM_MODES = {
+  car: ['Drive', '#8a7a66'], transit: ['Transit', '#da291c'], walk: ['Walk', '#3c8f86'], bike: ['Bike', '#e0a03c'],
+  lift: ['A lift (no other way)', '#c9bfae'],
+};
+const SIM_ORDER = ['walk', 'bike', 'car', 'lift', 'transit'];
 const PURPOSE_LABEL = {
   shopping: 'Shopping', errands: 'Errands', healthcare: 'Healthcare', leisure: 'Leisure', worship: 'Worship',
 };
@@ -238,6 +244,10 @@ export function showZone(panel, zones, i, subtitle, cityTotals, onClose) {
   const total = zones.jobsTotal[i];
   const density = (n) => fmt(Math.round(n / HEX_KM2 / 100) * 100);
   const modes = Object.keys(MODE_SHARE).map((m) => [m, P[m][i]]);
+  // Now: the last weekday's trips to work from here (feedback after M6), else the 2016 census before one is measured.
+  const W = zones.workModes;
+  const simAll = W ? SIM_ORDER.reduce((a, _, k) => a + W[i * 5 + k], 0) : 0;
+  const simModes = simAll ? ['car', 'transit', 'walk', 'bike', 'lift'].map((m) => [m, (1000 * W[i * 5 + SIM_ORDER.indexOf(m)]) / simAll]) : null;
   const draws = Object.keys(PURPOSE_LABEL).map((p) => [p, zones.attract[p][i] / cityTotals[p]])
     .filter(([, s]) => s >= 0.0005).sort((a, b) => b[1] - a[1]);
   const seats = [['School seats', zones.attract.school[i]], ['Campus seats', zones.attract.campus[i]]].filter(([, n]) => n >= 10);
@@ -263,8 +273,10 @@ export function showZone(panel, zones, i, subtitle, cityTotals, onClose) {
       <dt>Low income</dt><dd>${pct(P.lowIncome[i])}</dd>
       <dt>Employed (15+)</dt><dd>${pct(P.employed[i])}</dd>
     </dl>
-    <div class="section">How residents get to work <span class="soft">(2016 census)</span></div>
-    ${stack(modes, MODE_SHARE)}${legend(modes, MODE_SHARE, pct)}` : ''}
+    ${simModes ? `<div class="section">How residents get to work <span class="soft">(last weekday, ${fmt(Math.round(simAll / 10) * 10)} trips)</span></div>
+    ${stack(simModes, SIM_MODES)}${legend(simModes, SIM_MODES, pct)}`
+    : `<div class="section">How residents get to work <span class="soft">(2016 census, until a weekday is measured)</span></div>
+    ${stack(modes, MODE_SHARE)}${legend(modes, MODE_SHARE, pct)}`}` : ''}
     ${total ? `<div class="section">Jobs by type</div>${stack(jobs, JOB_LABELS)}${legend(jobs, JOB_LABELS, fmt)}` : ''}
     ${draws.length || seats.length ? `<div class="section">Draws visitors for <span class="soft">(share of the city)</span></div>
     <dl class="jobs">${draws.map(([p, s]) => `<dt>${PURPOSE_LABEL[p]}</dt><dd>${s >= 0.01 ? (s * 100).toFixed(1) : (s * 100).toFixed(2)}%</dd>`).join('')}

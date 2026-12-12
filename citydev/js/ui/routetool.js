@@ -3,7 +3,8 @@
 //
 // Click the map to add a point; the route follows the streets through the points in order, each direction on
 // streets it may drive (the worker routes it, busroutes.js). Drag a point to move it, right-click it to remove
-// it, click the route to put a new point there. Stops are suggested at stations, streetcar stops and cross
+// it, click the route to put a new point there, or drag the route itself onto another street (a new point where it
+// is let go: a via point, not a stop; feedback after M6). Stops are suggested at stations, streetcar stops and cross
 // streets, in pairs across a divided road; click a stop to remove it (both platforms), or a small dot (a
 // junction, from zoom 13.5) to add one. The worker applies the player's stop changes each time it routes.
 // Nothing changes in the city until the route is saved.
@@ -50,12 +51,16 @@ export class RouteEditor {
     this.error = '';
     this.history = [];
     this.map.getCanvas().style.cursor = 'crosshair';
+    this.onDown = (e) => this.down(e);
+    this.map.on('mousedown', this.onDown);
     this.renderPanel();
     this.renderMarkers();
     this.request();
   }
 
   close() {
+    if (this.onDown) this.map.off('mousedown', this.onDown);
+    this.onDown = null;
     for (const m of this.markers) m.remove();
     this.markers = [];
     this.draft = null;
@@ -140,6 +145,55 @@ export class RouteEditor {
     });
   }
 
+  // Where a new point on the route goes among the waypoints, for a screen point on it (measured on the outbound
+  // path): the index to insert it at.
+  insertAt(point) {
+    const d = this.draft;
+    let best = 0;
+    let bestPx = Infinity;
+    d.dirs[0].path.forEach((q, i) => {
+      const s = this.map.project(q);
+      const px = Math.hypot(s.x - point.x, s.y - point.y);
+      if (px < bestPx) { bestPx = px; best = i; }
+    });
+    let k = 0;
+    while (k < d.wpAt.length - 2 && d.wpAt[k + 1] <= best) k++;
+    return k + 1;
+  }
+
+  // Pressing on the route: dragging it pulls a new point along (the map doesn't pan), let go where it should pass.
+  down(e) {
+    const d = this.draft;
+    if (!d || e.originalEvent.button !== 0 || d.wpAt.length !== d.waypoints.length) return;
+    const box = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
+    if (!this.map.queryRenderedFeatures(box, { layers: [DRAFT_PATH] }).length) return;
+    e.preventDefault(); // no panning (a press on a stop or junction dot that isn't dragged is still a click on it)
+    const at = this.insertAt(e.point);
+    const start = e.point;
+    let ghost = null;
+    const move = (m) => {
+      if (!ghost && Math.hypot(m.point.x - start.x, m.point.y - start.y) < 5) return;
+      if (!ghost) {
+        const el = document.createElement('div');
+        el.className = 'waypoint';
+        el.style.borderColor = d.colour;
+        ghost = new maplibregl.Marker({ element: el }).setLngLat(m.lngLat).addTo(this.map);
+      }
+      ghost.setLngLat(m.lngLat);
+    };
+    const up = (u) => {
+      this.map.off('mousemove', move);
+      if (!ghost) return; // not dragged: a click (a new point there, as before); a drag fires no click
+      ghost.remove();
+      this.snapshot();
+      d.waypoints.splice(at, 0, [u.lngLat.lng, u.lngLat.lat]);
+      this.renderMarkers();
+      this.request();
+    };
+    this.map.on('mousemove', move);
+    this.map.once('mouseup', up);
+  }
+
   // A map click while editing.
   click(e) {
     const box = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
@@ -165,19 +219,8 @@ export class RouteEditor {
     const d = this.draft;
     const p = [e.lngLat.lng, e.lngLat.lat];
     this.snapshot();
-    if (pick(DRAFT_PATH) && d.wpAt.length === d.waypoints.length) {
-      // On the route: a new point between the two it falls between (measured on the outbound path).
-      let best = 0;
-      let bestPx = Infinity;
-      d.dirs[0].path.forEach((q, i) => {
-        const s = this.map.project(q);
-        const px = Math.hypot(s.x - e.point.x, s.y - e.point.y);
-        if (px < bestPx) { bestPx = px; best = i; }
-      });
-      let k = 0;
-      while (k < d.wpAt.length - 2 && d.wpAt[k + 1] <= best) k++;
-      d.waypoints.splice(k + 1, 0, p);
-    } else d.waypoints.push(p);
+    if (pick(DRAFT_PATH) && d.wpAt.length === d.waypoints.length) d.waypoints.splice(this.insertAt(e.point), 0, p); // between the two it falls between
+    else d.waypoints.push(p);
     this.renderMarkers();
     this.request();
   }
@@ -216,7 +259,7 @@ export class RouteEditor {
         </div>
       </div>
       <div class="pal-hint"><span class="error" data-error hidden></span>Click the map to add points; the route follows
-        the streets. Drag a point to move it, right-click to remove it, click the route to add one there. Click a stop
+        the streets. Drag a point to move it, right-click to remove it, click the route to add one there or drag the route onto another street. Click a stop
         to remove it; zoom in for dots where one can be added.</div>
       <div class="popover" data-timetable hidden>
         <div class="section">Every how many minutes</div>
