@@ -12,20 +12,48 @@ const MODES = {
     stops: [0, '#f4f0fa', 500, '#ddd3ef', 2000, '#b3a2db', 6000, '#8169bd', 20000, '#4d3a8c'],
     dot: null,
   },
+  value: {
+    label: 'Land value',
+    stops: [0, '#f5f1e8', 50e6, '#e9dcc0', 200e6, '#cdb27a', 600e6, '#a07b3c', 2000e6, '#5e4420'],
+    dot: null,
+    state: 'value',
+  },
+  valueChange: {
+    label: 'Value change',
+    stops: [-0.2, '#b5523b', -0.05, '#f0d2c4', 0, '#f6f2ea', 0.05, '#cfe6c9', 0.3, '#2f7a45'],
+    dot: null,
+    state: 'change',
+  },
+  stranded: {
+    label: 'Stranded',
+    stops: [0, '#f6f2ee', 50, '#f0cfc8', 200, '#df8f82', 500, '#bf4f45', 1200, '#7d1f22'],
+    dot: null,
+    state: 'stranded',
+  },
+  growth: { // residents and jobs gained since the start (property `growth`), with new buildings gold (stage 9)
+    label: 'Growth',
+    stops: [0, '#f4f1ea', 200, '#f6e3a6', 1000, '#ebc25a', 3000, '#cf912b', 8000, '#8a5a14'],
+    dot: null,
+  },
   jobs: {
     label: 'Jobs',
     stops: [0, '#eef4f1', 300, '#c6e2d6', 2000, '#7fbfaa', 10000, '#3c8f86', 40000, '#1f5866'],
     dot: '#174450',
   },
 };
-export const DENSITY_MODES = [null, 'residents', 'jobs', 'present'];
+export const DENSITY_MODES = [null, 'residents', 'jobs', 'present', 'value', 'valueChange', 'stranded', 'growth'];
 // For the overlay list and the legend: {label, title, colours (low to high), max (the top stop)}.
-const TITLES = { residents: 'Residents per zone', jobs: 'Jobs per zone', present: 'People here now, per zone' };
+const TITLES = { residents: 'Residents per zone', jobs: 'Jobs per zone', present: 'People here now, per zone',
+  value: 'Land value per zone', valueChange: 'Land value since you took over',
+  stranded: 'Stranded trips (a lift, for want of any other way), a weekday',
+  growth: 'Residents and jobs gained since you took over; new buildings in gold' };
+const ENDS = { value: ['$0', '$2B+'], valueChange: ['−20%', '+30%'], growth: ['0', '+8,000'] };
 export const densityInfo = (mode) => ({
   label: MODES[mode].label,
   title: TITLES[mode],
   colours: MODES[mode].stops.filter((_, i) => i % 2),
   max: MODES[mode].stops.at(-2),
+  ends: ENDS[mode] ?? ['0', `${MODES[mode].stops.at(-2).toLocaleString('en-CA')}+`],
 });
 const DOTS_FROM_ZOOM = 13.5;
 
@@ -41,7 +69,8 @@ function hexGeoJSON(zones) {
     features: zones.lon.map((lon, i) => ({
       type: 'Feature',
       id: i,
-      properties: { zone: i, residents: zones.residents[i], jobs: zones.jobsTotal[i] },
+      properties: { zone: i, residents: zones.residents[i], jobs: zones.jobsTotal[i],
+        growth: zones.start ? Math.max(0, Math.round(zones.residents[i] + zones.jobsTotal[i] - zones.start[i])) : 0 },
       geometry: { type: 'Polygon', coordinates: [corners.map(([dx, dy]) => [lon + dx, zones.lat[i] + dy])] },
     })),
   };
@@ -110,7 +139,8 @@ export async function setDensity(map, mode) {
   map.setLayoutProperty('zones-fill', 'visibility', mode ? 'visible' : 'none');
   map.setLayoutProperty('zones-selected', 'visibility', mode ? 'visible' : 'none');
   if (mode) {
-    const value = mode === 'present' ? ['coalesce', ['feature-state', 'present'], 0] : ['get', mode];
+    const state = mode === 'present' ? 'present' : MODES[mode].state;
+    const value = state ? ['coalesce', ['feature-state', state], 0] : ['get', mode];
     map.setPaintProperty('zones-fill', 'fill-color', ['interpolate', ['linear'], value, ...MODES[mode].stops]);
     await loadBuildings(map);
   }
@@ -134,6 +164,22 @@ export function selectZone(map, index) {
 export function zoneAt(map, point) {
   const hit = map.queryRenderedFeatures(point, { layers: ['zones-fill'] });
   return hit.length ? hit[0].properties.zone : null;
+}
+
+// Residents and jobs changed (developments): redraw the zones' figures.
+export function refreshZones(map, zones) {
+  map.getSource('zones')?.setData(hexGeoJSON(zones));
+}
+
+// Land value and its change in each zone (landvalue.js).
+export function setLandValue(map, lv) {
+  if (!lv.v) return;
+  for (let i = 0; i < lv.nz; i++) map.setFeatureState({ source: 'zones', id: i }, { value: lv.v[i], change: lv.change(i) });
+}
+
+// Stranded trips by the zone of who took them (contracts.js, each weekday).
+export function setStranded(map, counts) {
+  if (counts) for (let i = 0; i < counts.length; i++) map.setFeatureState({ source: 'zones', id: i }, { stranded: counts[i] });
 }
 
 // People in each zone right now (from the simulation, hourly).

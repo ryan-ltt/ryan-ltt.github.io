@@ -1,0 +1,57 @@
+{
+  "id": "etobicoke-lakeshore",
+  "title": "Etobicoke Lakeshore",
+  "lead": "city",
+  "areas": {
+    "shores": ["Humber Bay Shores"],
+    "lakeshore": ["Humber Bay Shores", "Mimico-Queensway"],
+    "downtown": ["Yonge-Bay Corridor", "Wellington Place", "Bay-Cloverhill", "St Lawrence-East Bayfront-The Islands"]
+  },
+  "home": "shores",
+  "cast": { "ward": "Etobicoke-Lakeshore", "place": "Humber Bay Shores", "developer": "Harbourline Homes",
+    "residents": "Humber Bay Shores Condo Owners' Association" },
+  "trigger": { "any": [ { "arcDone": ["liberty-village"] }, { "gateway": { "side": "Mississauga", "min": 100000 } } ] },
+  "first": "canyon",
+  "steps": {
+    "canyon": {
+      "title": "Tower canyon",
+      "contracts": [
+        { "family": "connect", "area": "shores", "use": "homes", "homes": 2400, "name": "Park Lawn",
+          "firm": "Harbourline Homes", "site": { "lon": -79.481, "lat": 43.626 } },
+        { "family": "relief", "line": "501", "issuer": "community", "title": "The 501 Queen is full by Humber Bay",
+          "target": "round(now * 0.6, 100)" }
+      ],
+      "next": { "strong": "gateway", "met": "gateway", "poor": "gateway" }
+    },
+    "gateway": {
+      "title": "The gateway",
+      "contracts": [
+        { "family": "gateway", "side": "Mississauga", "title": "Fewer cars in on the Gardiner and the QEW" }
+      ],
+      "next": { "strong": "go", "met": "go", "poor": "go" }
+    },
+    "go": {
+      "title": "The new GO stop",
+      "contracts": [
+        { "family": "commute", "from": "lakeshore", "to": "downtown", "issuer": "metrolinx", "maxMin": 30,
+          "title": "Humber Bay Shores and Mimico to downtown in half an hour" }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Etobicoke Lakeshore", "site": { "lon": -79.479, "lat": 43.624 }, "skyline": "Park Lawn",
+    "standing": { "city": 15 }, "strongStanding": { "city": 25 } },
+  "messages": {
+    "start": { "who": "chair", "text": "Thirty towers, one streetcar and the Gardiner. Every morning we pick which one to be stuck in." },
+    "canyon.start": { "who": "developer", "text": "Park Lawn: 2,400 more homes on the old cookie factory. Our buyers will want a train, not a traffic report." },
+    "canyon.strong": { "who": "chair", "text": "The streetcar has room, and the new towers ride it. Our elevators are the slowest part of the commute now." },
+    "canyon.poor": { "who": "chair", "text": "The 501 passes us full, and the new towers just made it worse." },
+    "gateway.start": { "who": "mayor", "text": "Ninety thousand cars a day come in from Mississauga on the Gardiner and the QEW. Give some of them a better way." },
+    "gateway.strong": { "who": "mayor", "text": "The Gardiner moved this morning. People are asking what happened." },
+    "gateway.poor": { "who": "councillor", "text": "The Gardiner is still a parking lot, and it runs right past my ward." },
+    "go.start": { "who": "director", "text": "The Lakeshore West trains pass Humber Bay Shores without stopping. A stop at Park Lawn would do it. So might something else." },
+    "go.strong": { "who": "director", "text": "Downtown in under half an hour from the lakeshore. Ridership is ahead of every forecast." },
+    "go.poor": { "who": "chair", "text": "Still forty minutes to downtown, and we can see it from our balconies." },
+    "finale": { "who": "councillor", "text": "Etobicoke's lakeshore isn't a wall of towers by a highway any more. It's a neighbourhood." }
+  }
+}

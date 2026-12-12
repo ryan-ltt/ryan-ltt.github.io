@@ -1,0 +1,108 @@
+{
+  "template": "towers",
+  "find": "towers",
+  "title": "Towers at {place}",
+  "lead": "developers",
+  "home": "home",
+  "cast": {
+    "place": "{place}",
+    "ward": "{nb}",
+    "residents": "{nb} residents' association"
+  },
+  "first": "first",
+  "steps": {
+    "first": {
+      "title": "The first tower",
+      "contracts": [
+        {
+          "family": "partner",
+          "area": "home",
+          "line": "$line"
+        }
+      ],
+      "next": {
+        "strong": "second",
+        "met": "relief",
+        "poor": "relief"
+      }
+    },
+    "second": {
+      "title": "Another tower",
+      "contracts": [
+        {
+          "family": "partner",
+          "area": "home",
+          "line": "$line"
+        }
+      ],
+      "next": {
+        "strong": "relief",
+        "met": "relief",
+        "poor": "relief"
+      }
+    },
+    "relief": {
+      "title": "Room on {lineName}",
+      "contracts": [
+        {
+          "family": "relief",
+          "line": "$line"
+        }
+      ],
+      "next": {
+        "strong": null,
+        "met": null,
+        "poor": null
+      }
+    }
+  },
+  "finale": {
+    "landmark": "{place}",
+    "site": "$site",
+    "skyline": "{place} Towers",
+    "standing": {
+      "developers": 10
+    },
+    "strongStanding": {
+      "developers": 20
+    }
+  },
+  "messages": {
+    "start": {
+      "who": "developer",
+      "text": "Land by {place} station has gone up faster than anywhere in the city. We'd like to build."
+    },
+    "first.start": {
+      "who": "developer",
+      "text": "One tower by the station. If people move in and ride, we'll build more."
+    },
+    "first.strong": {
+      "who": "developer",
+      "text": "Sold out. We've optioned the lot next door."
+    },
+    "first.poor": {
+      "who": "developer",
+      "text": "Half sold. We're holding off on the next one."
+    },
+    "second.start": {
+      "who": "developer",
+      "text": "Another tower, same deal."
+    },
+    "relief.start": {
+      "who": "director",
+      "text": "{lineName} is full by the time it reaches {place}. The towers did that."
+    },
+    "relief.strong": {
+      "who": "director",
+      "text": "Crowded, but everyone gets on. {place} can take more."
+    },
+    "relief.poor": {
+      "who": "councillor",
+      "text": "People wait for two trains at {place}. The new neighbours are not happy."
+    },
+    "finale": {
+      "who": "councillor",
+      "text": "{place} has a skyline now, and a station that can carry it."
+    }
+  }
+}

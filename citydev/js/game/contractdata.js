@@ -6,6 +6,7 @@ export const ISSUERS = {
   metrolinx: { label: 'Metrolinx', short: 'Metrolinx', weight: 1.3 },
   employers: { label: 'Employers & institutions', short: 'Employers', weight: 1.15 },
   community: { label: 'Community groups', short: 'Community', weight: 0.7 },
+  developers: { label: 'Developers', short: 'Developers', weight: 1.2 },
 };
 
 export const FAMILIES = {
@@ -13,6 +14,48 @@ export const FAMILIES = {
   commute: { label: 'Commute flow', unit: 90000, deadline: 3, sustain: 3 }, // per extra commuter on transit
   share: { label: 'Destination access', unit: 15000, deadline: 3, sustain: 3 }, // per extra transit trip a day
   relief: { label: 'Crowding relief', unit: 1800, deadline: 2, sustain: 3 }, // per person fewer left behind
+  connect: { label: 'Connect a development', unit: 40000, deadline: 12, sustain: 4 }, // per person riding at the target
+  civic: { label: 'Park and school', unit: 40000, deadline: 12, sustain: 4 }, // per pupil's seat
+  partner: { label: 'Build on the line', unit: 20000, deadline: 16, sustain: 4 }, // per home suggested
+  gateway: { label: 'Gateway', unit: 10000, deadline: 4, sustain: 3 }, // per person fewer driving in a weekday
+  weekend: { label: 'Weekend destination', unit: 15000, deadline: 3, sustain: 3 }, // per extra transit trip a day
+  event: { label: 'Big event', unit: 300, deadline: 1, sustain: 0 }, // per fan, paid in full if met
+  jobs: { label: 'Job-centre access', unit: 300, deadline: 3, sustain: 3 }, // per resident brought within reach
+};
+
+// Development contracts (SPEC §6.4, M6 stage 4), from the Developers, offered where land value is high or rising.
+// connect (developer-led): the developer picks the site and design; taken, it is announced and built (untaken, it
+// isn't). Judged on the transit share of its people's weekday trips (residents', or workers' for workplaces) once
+// it is open, with `afterOpen` weekly checks to get there. partner (build on the line): you pick the site within
+// `radiusM` of the named stations and its design, pay `share` of the cost as work starts, and earn `share` of
+// its rent (`rentYield` of the cost a year × occupancy) from opening; the target is `fullBy` occupancy, which
+// takes good transit. Its deadline restarts when the site is picked.
+export const DEVS = {
+  firms: ['Harbourline Homes', 'Ravine Capital', 'Kestrel Urban'], // fictional
+  perBoard: 1, // of each kind
+  connect: {
+    minScore: 0.45, // zones with at least this land value access score, weighted by score × (1 + 10 × its rise)
+    homes: [300, 2000], jobs: [500, 3000], // a size in between, at random
+    above: 0.1, // target: the neighbourhood's transit share + this, to the next 5%
+    afterOpen: 4, // weekly checks after opening to reach the target
+    perHome: 2.2,
+  },
+  // The community's park and school on a developer's lot (a conflicting pair, SPEC §7.12).
+  civic: {
+    seats: [400, 800], // pupils, at random
+    above: 0.2, // target: the neighbourhood's school and leisure trips on foot, by bike or transit + this, to the next 5%
+    // (a new school draws its nearest pupils, so it starts above its neighbourhood: 65% against about 50% in a test)
+    target: [0.5, 0.9],
+    afterOpen: 4,
+  },
+  partner: {
+    radiusM: 500,
+    stations: 3, // a station and the nearest on its line within…
+    alongM: 2500, // …this far
+    homes: [300, 1500], // suggested, at random
+    share: 0.3, rentYield: 0.05, fullBy: 0.8,
+    fillChecks: 8, // weekly checks after the build to reach `fullBy`
+  },
 };
 
 // Rapid-transit contracts (SPEC §12.3 stage 5): rail-sized commute flows and line relief from Metrolinx, judged on
@@ -51,7 +94,7 @@ export const RAIL = {
 };
 
 export const TUNING = {
-  boardSize: 6, // offers on the board at once
+  boardSize: 7, // offers on the board at once
   perFamily: 2, // at most this many of a family on the board
   slots: 3, // active contracts at once (SPEC §7.6)
   offerChecks: 2, // an offer expires after this many weekly checks untaken
@@ -63,6 +106,27 @@ export const TUNING = {
   commute: { minPeople: 400, minCarShare: 0.35, minKm: 3, amFrom: 5, amTo: 9, share: 0.2, minGap: 100 },
   share: { minTrips: 20000, below: 0.35 },
   relief: { minLeft: 3000, keep: 0.5 },
+  // Gateways (M6 stage 6): road crossings by side of the city; a side with this many people driving in a weekday
+  // gets offers to cut that by `cut`.
+  gateway: {
+    minCars: 20000, cut: 0.05,
+    sides: [ // the first whose test a crossing passes
+      { name: 'the Pickering boundary', test: (lon) => lon >= -79.2 },
+      { name: 'the Mississauga boundary', test: (lon, lat) => lon < -79.54 && lat < 43.725 },
+      { name: 'the Brampton and Vaughan boundary', test: (lon) => lon < -79.54 },
+      { name: 'Steeles Avenue', test: () => true },
+    ],
+  },
+  // Job centres: the zones with the most jobs within radiusM (at least minJobs, apartM from a bigger one), their core
+  // the zones within coreM; offered where under `below` of the city's residents are within maxMin clock minutes
+  // (access.js bins of binMin), target + max(minGain, gain × now) to the next 10,000.
+  jobs: { radiusM: 1000, minJobs: 12000, apartM: 3000, coreM: 500, maxMin: 45, binMin: 5, below: 0.3, gain: 0.15, minGain: 50000 },
+  // Weekend destinations: places of these kinds with the zones within radiusM, at least minTrips a weekend day
+  // into them and under `below` by transit; target + max(minGain, gain × all trips there).
+  weekend: {
+    kinds: ['park', 'beach', 'mall', 'stadium', 'attraction', 'zoo', 'theme_park', 'nature_reserve'],
+    radiusM: 600, minTrips: 5000, below: 0.35, gain: 0.06, minGain: 300,
+  },
 };
 
 // Standing with each issuer, 0–100 (SPEC §7.2, M4 stage 5).
@@ -100,7 +164,53 @@ export const NEGOTIATE = {
 
 // Conflicting pairs (SPEC §7.12): an employer's express commute from an area, against the community's wish for
 // local stops (coverage) there.
-export const CONFLICT = { chance: 0.5, expressFactor: 1.2 }; // chance a board top-up adds a pair; tighter time limit
+// Arcs (SPEC §7.15, M6 stage 7, js/game/arcs.js).
+// Organic infill (SPEC §6.6, M6 stage 9): small buildings without a contract where land value rises near
+// frequent transit. Scenery that adds a few people, never the main loop.
+export const INFILL = {
+  perWeek: 3, // at most, citywide
+  minRise: 0.03, // a zone's land value at least this much above the start
+  frequentM: 400, // and a frequent stop this close
+  minPeople: 300, // residents and jobs: built-up places only
+  quietDays: 28, // never in a zone with a development begun, or open less than this
+  spreadM: 180, // a spot this far from the zone's centre at most
+  spacingM: 80, // and this far from any other development
+  jobsShare: 0.3, // a zone with jobs above this share of its residents gets main-street buildings
+  apartment: { homes: [30, 90] },
+  mainstreet: { homes: [10, 40], jobs: [10, 30] },
+  announceDays: 3,
+  buildDays: [10, 20],
+};
+
+export const ARCS = {
+  maxActive: 3, // arcs running at once (one per home area)
+  strong: 1.2, // a step is strong when its result closes this much of the gap from start to target
+  offerChecks: 3, // weekly checks an arc's offer stays on the board
+  dormantChecks: 8, // an arc whose first offer expired unanswered can start again after this many
+  waitChecks: 4, // a step whose contracts can't be made yet counts as met after this many
+  inbox: 60, // messages kept
+  fromCheck: 2, // the first arc can start at the end of week 2, so it arrives with week 3
+  spacing: 4, // weekly checks (a game year) at least between arcs starting
+  // A typical line's mix of grades, for a named project's envelope or a rail contract given its km.
+  typical: { subway: { tunnel: 0.6, elevated: 0.4 }, lrt: { tunnel: 0.3, surface: 0.7 } },
+  // A finale's skyline: towers over homes and shops, built by developers at the district's site.
+  skyline: { strong: { towers: 4, budget: 1.0e9 }, recovered: { towers: 2, budget: 0.4e9 } },
+  // Templated arcs (stage 9), once the ten launch arcs are finished: where each template's finder looks.
+  template: {
+    downtownKm: 3, // employment districts and malls are found outside downtown (it is one already)
+    stationM: 1000, // an employment district's biggest workplace within this of a rapid station
+    employJobs: 10000, employRise: 0.02, // an employment district: jobs in the neighbourhood, land value risen since the start
+    towerRise: 0.03, // a tower cluster: the station's land value risen since the start
+    mallStationM: 1000, // a mall this near a rapid station redevelops with a partnership, else on its own site
+    mallCoverage: 80, // malls are found where fewer than this % of residents are near frequent service
+    corridorM: 300, corridorKm: [4, 15], // a corridor's neighbourhoods: zones this near the line; its LRT's km
+    industrialRatio: 3, industrialJobs: 1000, // industrial land: zones with this many jobs, and per resident, and
+    // land cheaper per person (jobs + residents) than the city's median zone (offices are dear; warehouses aren't)
+  },
+};
+
+export const CONFLICT = { chance: 0.5, expressFactor: 1.2, civic: 0.5 }; // chance a board top-up adds a pair; tighter
+// time limit; chance the pair is towers against a park and school (else express against local stops)
 
 // Political motions (SPEC §7.6): a neighbourhood badly served for long enough gets a council motion, a coverage
 // mandate that takes no slot and can't be refused or negotiated.
@@ -114,4 +224,24 @@ export const MOTION = {
   payShare: 0.5, // of a normal offer's pay
   cooldown: 3, // checks between motions
   fail: { city: -12, community: -6 },
+};
+
+// Big events (SPEC §5.5, §7.6, M6 stage 6): from weekly check `fromCheck`, a `chance` each check (none held, after
+// `cooldown` checks) of an event at a venue `ahead` days on; fans × 0.8–1 of the venue's, in the evening (weekends:
+// half in the afternoon) for `hours`. A City order: no slot, can't be refused; target the usual weekend transit
+// share of trips to the venue's area + `vsUsual` (fans come from all over, so they start lower: tested 24.5% at
+// Rogers Centre against 35% usual), to the next 5%, within `target`; paid perFan × fans if met, `fail` if not.
+export const EVENTS = {
+  fromCheck: 1, chance: 0.5, cooldown: 1, ahead: [7, 13],
+  evening: 19 * 60, afternoon: 13 * 60, hours: 3,
+  vsUsual: -0.05, target: [0.2, 0.7], perFan: 300,
+  fail: { city: -5, community: -3 },
+  venues: { // capacities, rounded
+    'Rogers Centre': { fans: 40000, what: ['a baseball game', 'a concert'] },
+    'Rogers Stadium': { fans: 50000, what: ['a stadium concert'] },
+    'BMO Field': { fans: 30000, what: ['a soccer match', 'a football game'] },
+    'Scotiabank Arena': { fans: 19000, what: ['a hockey game', 'a basketball game', 'a concert'] },
+    'Sobeys Stadium': { fans: 12000, what: ['a tennis final'] },
+    'Coca-Cola Coliseum': { fans: 8000, what: ['a hockey game'] },
+  },
 };

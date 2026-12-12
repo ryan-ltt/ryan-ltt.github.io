@@ -14,6 +14,10 @@
 //                open pieces are among `lines`); takes effect at once, see setPlayerLines)
 //               {type: 'works', sites: [[lon, lat, metres, factor]…]}  (construction sites: simulated roads within
 //                that distance keep that share of their capacity, from the next car assignment; roads.js)
+//               {type: 'events', events}  (big events: [{day, lon, lat, zone, start, end, fans}], trips.js; a day's
+//                fans are planned the evening before)
+//               {type: 'settings', dest}  (how people weigh where to go, 'time' or 'logsum', or 'distance' as
+//                before them (tests): from the next day planned; travel.js destCost)
 // Messages out: {type: 'ready', anchor, ...}
 //               {type: 'frame', minute, span, people: {n, pos, modes}, trains: {n, pos, lines, loads},
 //                travelling, onTransit}  (2×/s while running; one last one on pause). For people `pos` holds
@@ -30,7 +34,9 @@
 //                past the monthly fare cap; lines: {lineId: {boardings, leftBehind}}, real people)
 //               {type: 'fares', applied}  (a waiting fare policy took effect at midnight)
 //               {type: 'trips', day, kind, k, n, from, to, mode, purpose, hour, min}  (at each midnight, after the
-//                ledger: every trip finished that day, k real people each; triplog.js)
+//                ledger: every trip finished that day, k real people each; triplog.js; devs: [id, trips,
+//                by transit] of developments' people (a park and school: [id, visits, not by car or lift]); gates: [gateway, people entering by car or lift, by transit];
+//                events: [event day, fans' trips, by transit] for event days today and yesterday, agents)
 //               {type: 'stop', id, waiting, boardings, lines}  (people waiting now, boarded today, line ids)
 //               {type: 'route', req, dirs: [{path, lengthM, stops, edges, ends}] (outbound, inbound), wpAt, choices,
 //                count, removed, added, runMin} or {type: 'route', req, error}  (runMin: weekday minutes end to
@@ -43,9 +49,11 @@
 
 import { buildPopulation, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
-import { attachRoads, buildNetwork, DETOUR, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, pointAt, roadRunMinutes, SERVICE_PERIODS,
-  servicePeriodOf, setPlayerLines, stopsNear, Trains, WALK_M_PER_MIN, WEIGHT } from './transit.js';
-import { chooseTrip, KNOBS, MODES, setUpTravel, transitFrom } from './travel.js';
+import { accessJob, accessJobSteps } from './access.js';
+import { develop, makeGrowth } from './growth.js';
+import { attachRoads, buildNetwork, computePaths, DETOUR, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
+  servicePeriodOf, setPlayerLines, stopsNear, Trains, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
+import { chooseTrip, destCost, KNOBS, MODES, setUpTravel, transitFrom } from './travel.js';
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
 import { mulberry32 } from './rng.js';
 import { buildBusGraph, placeName, roadAlong, routeStops, routeThrough, streetPath, waypointMetres } from './busroutes.js';
@@ -76,6 +84,7 @@ const LIFT = MODES.indexOf('lift');
 const data = (f) => fetch(new URL(`../../data/toronto/${f}`, import.meta.url)).then((r) => r.json());
 
 let city;
+let events = []; // big events (the game's event mandates): planning puts fans' trips in their day
 let net;
 let draft = null; // a copy of the network with the route being drawn, for projections (built on first use)
 let railData = null;
@@ -87,6 +96,8 @@ let streetsData = null;
 let travel;
 let trains;
 let paths = null; // transit path costs for the current service period
+let zoneJob = null; // midday transit costs between zones, for choosing where to go (travel.js destCost)
+let destMethod = 'time'; // how people weigh where to go: 'time' or 'logsum' (Settings)
 let transitOcc = null; // the current service period: {start, end, kind, period}
 let transitJob = null; // path costs being built: a job with {occ, version, urgent}
 let rng;
@@ -105,6 +116,18 @@ const deferred = new Map(); // agent -> trips due while still travelling
 let lastHour = -1;
 let today = -1;
 const tripLog = new TripLog(); // the day's finished trips, for contracts
+// Developments' people today (contracts: transit share): building -> dev id, and dev id -> [trips, by transit].
+// A resident's trips count for their home; a trip to work for the workplace.
+const devOfB = new Map();
+// Parks and schools (growth.js 'school'): judged on their visitors, not their people. Their doors (a trip's end
+// point, as Float32 lon,lat) -> development id.
+const visitOf = new Map();
+const doorKey = (lon, lat) => `${Math.fround(lon)},${Math.fround(lat)}`;
+const devTrips = new Map();
+const eventTrips = new Map(); // event day -> [fans' trips, by transit] (agents; trips home can end after midnight)
+let gateIn = null; // people entering the city today by gateway crossed: [car or lift, transit] each (contracts)
+const TRANSIT_MODE = MODES.indexOf('transit');
+const WORK_PURPOSE = 1; // trips.js PURPOSES
 let pendingFares = null; // a fare policy waiting for midnight (SPEC §8.1)
 let lastMinute = START_MINUTE; // for vehicle-hours
 let modesToday = new Float64Array(MODES.length);
@@ -123,6 +146,10 @@ let flows = null;
 let occurrence = null; // {start, end, key, period, kind}
 let roadJob = null; // a job with {occ}
 let bikeJobState = null;
+let walking = null; // how much walking counts, by zone (transit.js walkWeights)
+let growth = null; // developments' buildings and who has moved in (growth.js)
+const pendingDevs = new Map(); // development id → its latest totals, applied before the next day is planned
+let accessState = null; // transit access by zone, for land value (access.js), when asked: {job, deadline}
 let bootMinute = START_MINUTE;
 let busGraph = null; // streets buses may use, for the route tool
 let railStops = []; // rail stations and streetcar stops, where bus routes get a shared stop
@@ -157,7 +184,9 @@ async function boot() {
   const [zones, buildings, gateways, rail, streets, bikeshare, signals] = await Promise.all(
     ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json'].map(data));
   city = buildPopulation(zones, buildings, gateways, SEED);
-  net = buildNetwork(rail, city.kx, city.ky);
+  city.events = events;
+  walking = walkWeights(city);
+  net = buildNetwork(rail, city.kx, city.ky, walking.at);
   railData = rail;
   streetsData = streets;
   roads = buildRoads(streets, city, gateways.gateways);
@@ -183,6 +212,12 @@ async function boot() {
   transitJob = null;
   travel = setUpTravel(city, net, bikeshare);
   travel.Z = roads.Z;
+  // Where to go, from the first day: midday transit between zones, rebuilt each midday after (usePaths).
+  const steps = zoneTransitJob(net, computePaths(net, kindOf(minute), 2), city.zx, city.zy);
+  let r = steps.next();
+  while (!r.done) r = steps.next();
+  travel.transitZone = r.value;
+  setDestMethod(destMethod);
   bootMinute = minute;
   bikeJobState = job(bikeJob(streets, city), city.nz + 16);
   // Car times for the period the game opens in, at once; later periods are built in the background.
@@ -194,13 +229,15 @@ async function boot() {
   trains = new Trains(net, K);
   rng = mulberry32(SEED * 9973);
   const A = city.agents;
-  where = new Int16Array(A.n);
-  travelling = new Uint8Array(A.n);
+  growth = makeGrowth(city);
+  applyDevs(); // developments already under way (sent before the city was ready)
+  where = new Int16Array(A.home.length).fill(-1); // agent arrays have room for people moving in later
+  travelling = new Uint8Array(A.home.length);
   for (let i = 0; i < A.n; i++) where[i] = A.zone[i];
   today = Math.floor(minute / DAY_MIN);
   money = newMoney();
   lastMinute = minute;
-  travel.counts = new TripCounts(A.n);
+  travel.counts = new TripCounts(A.home.length);
   if (pendingFares) { travel.fares = pendingFares; pendingFares = null; }
   plan(today);
   // Trips that would already have started today are skipped: everyone begins the game at home.
@@ -228,6 +265,33 @@ async function boot() {
   setInterval(stats, STATS_MS);
 }
 
+// Move people into developments (growth.js): between days' plans, so no plan holds stale building arrays. Tells
+// the game how each zone's residents and jobs changed.
+function applyDevs() {
+  if (!pendingDevs.size) return;
+  const A = city.agents;
+  const zones = new Map();
+  for (const d of pendingDevs.values()) {
+    const r = develop(growth, city, d);
+    for (const [z, [res, jobs]] of r.zones) {
+      const v = zones.get(z) ?? [0, 0];
+      v[0] += res;
+      v[1] += jobs;
+      zones.set(z, v);
+    }
+    if (where) {
+      for (const i of r.moved) if (!travelling[i] && where[i] >= 0) where[i] = A.zone[i];
+      for (const i of r.added) where[i] = A.zone[i];
+    }
+  }
+  pendingDevs.clear();
+  for (const [id, s] of growth.devs) {
+    if (s.use === 'school') visitOf.set(doorKey(city.blon[s.b], city.blat[s.b]), id);
+    else devOfB.set(s.b, id);
+  }
+  if (zones.size) postMessage({ type: 'developed', zones: [...zones].map(([z, [r, j]]) => [z, r, j]), agents: A.n });
+}
+
 function plan(day) {
   if (batches.some((b) => b.day === day)) return;
   batches.push({ day, trips: planDay(city, day, SEED), next: 0 });
@@ -236,7 +300,10 @@ function plan(day) {
 // Tomorrow's plan, a slice a tick, due by midnight; finished at once if midnight comes first.
 function planSlice(day, now) {
   if (batches.some((b) => b.day === day)) return;
-  if (!planning || planning.day !== day) planning = job(planDaySteps(city, day, SEED), Math.ceil(city.agents.n / 2048) + 16, { day });
+  if (!planning || planning.day !== day) {
+    applyDevs();
+    planning = job(planDaySteps(city, day, SEED), Math.ceil(city.agents.n / 2048) + 16, { day });
+  }
   if (runJob(planning, day * DAY_MIN - 30, now)) {
     batches.push({ day, trips: planning.result, next: 0 });
     planning = null;
@@ -317,6 +384,7 @@ function finishRoadJob(now) {
 
 function useRoadJob() {
   travel.carSkim = roadJob.result.skim;
+  if (roadJob.occ.period === 1) travel.carMidday = roadJob.result.skim; // for choosing where to go
   travel.ratio = roadJob.result.ratio;
   roadJob = null;
 }
@@ -343,6 +411,11 @@ function roadTick() {
     travel.bikeSkim = bikeJobState.result;
     bikeJobState = null;
   }
+  if (accessState && runJob(accessState.job, accessState.deadline)) {
+    const r = accessState.job.result;
+    accessState = null;
+    postMessage({ type: 'access', ...r }, [r.frequentM.buffer, r.rapidM.buffer, r.reach.buffer, r.centres.buffer]);
+  }
 }
 
 // ---------------------------------------------------------------- transit
@@ -362,19 +435,38 @@ function startTransitJob(occ, urgent = false) {
 // The next period's costs are built during this one; after an edit, this period's first.
 function transitTick() {
   if (minute >= transitOcc.end) {
+    trains.endPeriod(transitOcc.kind, transitOcc.period);
     transitOcc = transitAt(minute);
     const j = transitJob;
     if (!j || j.occ.start !== transitOcc.start || j.version !== net.version) startTransitJob(transitOcc);
     runJob(transitJob, 0, true);
-    paths = transitJob.result;
+    usePaths(transitJob.result);
     transitJob = null;
   }
   if (!transitJob) startTransitJob(transitAt(transitOcc.end));
   const j = transitJob;
   if (runJob(j, transitOcc.end - 5) && j.occ.start === transitOcc.start) {
-    paths = j.result;
+    usePaths(j.result);
     transitJob = null;
   }
+  if (zoneJob && runJob(zoneJob, transitOcc.end)) {
+    travel.transitZone = zoneJob.result;
+    zoneJob = null;
+  }
+}
+
+// This period's path costs; at midday, the zone costs for choosing where to go are rebuilt from them.
+function usePaths(p) {
+  paths = p;
+  if (p.period === 2) zoneJob = job(zoneTransitJob(net, p, city.zx, city.zy), Math.ceil(city.nz / 64) + 2);
+}
+
+// How people weigh where to go (SPEC §5.1; Settings → Simulation): from the next day planned.
+function setDestMethod(method) {
+  destMethod = method === 'logsum' || method === 'distance' ? method : 'time';
+  if (!city || !travel) return;
+  city.destCost = destMethod === 'distance' ? null : (i, o, d, m) => destCost(travel, destMethod, i, o, d, m);
+  city.destMinPerKm = KNOBS.destMinPerKm[destMethod];
 }
 
 // The player's lines changed: new services start running (with vehicles already along them), retired ones
@@ -395,13 +487,15 @@ const PROJECT_CAP = 240; // generalized minutes past which there's no transit pa
 // weight], …] at each end), in order (from × to): a cost or -1 for none.
 function pairCosts(n, search, p) {
   const out = [];
-  const walkCost = (m) => (WEIGHT.walk * DETOUR * m) / WALK_M_PER_MIN;
+  const walkCost = (x, y) => (n.walkAt(x, y) * DETOUR) / WALK_M_PER_MIN; // a metre's walk there
   for (const [fx, fy] of p.from) {
     const A = stopsNear(n, fx * n.kx, fy * n.ky);
-    const cur = A.length ? search.run(A.map(([s, m]) => [s, walkCost(m)])) : null;
+    const wa = walkCost(fx * n.kx, fy * n.ky);
+    const cur = A.length ? search.run(A.map(([s, m]) => [s, wa * m])) : null;
     for (const [tx, ty] of p.to) {
       let best = Infinity;
-      if (cur) for (const [b, mb] of stopsNear(n, tx * n.kx, ty * n.ky)) best = Math.min(best, cur[b] + walkCost(mb) - WEIGHT.transfer);
+      const wb = walkCost(tx * n.kx, ty * n.ky);
+      if (cur) for (const [b, mb] of stopsNear(n, tx * n.kx, ty * n.ky)) best = Math.min(best, cur[b] + wb * mb - WEIGHT.transfer);
       out.push(best < PROJECT_CAP ? Math.round(best * 10) / 10 : -1);
     }
   }
@@ -413,14 +507,14 @@ function pairCosts(n, search, p) {
 function project(m) {
   const t0 = performance.now();
   if (!draft) {
-    draft = buildNetwork(railData, city.kx, city.ky);
+    draft = buildNetwork(railData, city.kx, city.ky, walking.at);
     draft.streets = net.streets;
     draft.signals = net.signals;
     draft.roadRatio = roadRatio;
     attachRoads(draft, streetcarRoads(streetsData));
   }
   setPlayerLines(draft, m.lines);
-  const now = pathSearch(net, 'weekday', 1);
+  const now = pathSearch(net, 'weekday', 1, null); // the draft knows no crowding: compare like with like
   const then = pathSearch(draft, 'weekday', 1);
   const out = m.pairs.map((p) => ({ id: p.id, before: pairCosts(net, now, p), after: pairCosts(draft, then, p) }));
   postMessage({ type: 'project', req: m.req, out, theta: KNOBS.theta, ms: Math.round(performance.now() - t0) });
@@ -515,8 +609,14 @@ function startTrip(b, j, time) {
   if (choice.fare !== undefined) { money.fares += choice.fare * K; money.trips += K; travel.counts.add(agent); }
   if (choice.mode === CAR) flows.add(choice.o, choice.d, K);
   else if (choice.mode === LIFT) flows.add(choice.o, choice.d, K * KNOBS.liftVehicles);
+  if (t.fromGate[j] >= 0) {
+    gateIn ??= new Float64Array(2 * city.gateways.length);
+    const v = travel.via[agent] >= 0 ? travel.via[agent] : t.fromGate[j];
+    if (choice.mode === CAR || choice.mode === LIFT) gateIn[2 * v] += K;
+    else if (choice.mode === TRANSIT_MODE) gateIn[2 * v + 1] += K;
+  }
   nextLeg({ agent, purpose: t.purpose[j], mode: choice.mode, toZone: t.toZone[j], legs: choice.legs, leg: -1,
-    tx: t.tx[j], ty: t.ty[j], t0: time, t1: time, readyAt: time, start: time,
+    tx: t.tx[j], ty: t.ty[j], t0: time, t1: time, readyAt: time, start: time, eventDay: t.event?.[j] ? b.day : -1,
     from: t.fromGate[j] >= 0 ? -1 : t.fromZone[j], to: t.toGate[j] >= 0 ? -1 : t.toZone[j] }, time);
 }
 
@@ -573,6 +673,31 @@ function giveUp(trip, time) {
 function finish(trip, time) {
   const agent = trip.agent;
   tripLog.add(trip.from, trip.to, trip.mode, trip.purpose, trip.start, time - trip.start);
+  if (devOfB.size) {
+    const A = city.agents;
+    const id = devOfB.get(A.home[agent]) ?? (trip.purpose === WORK_PURPOSE ? devOfB.get(A.anchor[agent]) : undefined);
+    if (id !== undefined) {
+      const v = devTrips.get(id) ?? [0, 0];
+      v[0]++;
+      if (trip.mode === TRANSIT_MODE) v[1]++;
+      devTrips.set(id, v);
+    }
+  }
+  if (trip.eventDay >= 0) {
+    const v = eventTrips.get(trip.eventDay) ?? [0, 0];
+    v[0]++;
+    if (trip.mode === TRANSIT_MODE) v[1]++;
+    eventTrips.set(trip.eventDay, v);
+  }
+  if (visitOf.size && trip.purpose !== 0) { // a visit to a park and school: [visits, on foot, by bike or transit]
+    const id = visitOf.get(doorKey(trip.tx, trip.ty));
+    if (id !== undefined) {
+      const v = devTrips.get(id) ?? [0, 0];
+      v[0]++;
+      if (trip.mode === WALK || trip.mode === BIKE || trip.mode === TRANSIT_MODE) v[1]++;
+      devTrips.set(id, v);
+    }
+  }
   travelling[agent] = 0;
   where[agent] = trip.toZone;
   const next = deferred.get(agent);
@@ -843,7 +968,14 @@ function postLedger(day) {
 // The day's finished trips (triplog.js), K people each.
 function postTrips(day) {
   const t = tripLog.take();
-  postMessage({ type: 'trips', day, kind: kindOf(day * DAY_MIN), k: K, ...t },
+  const devs = [...devTrips].map(([id, [all, transit]]) => [id, all, transit]);
+  devTrips.clear();
+  const gates = [];
+  if (gateIn) for (let g = 0; 2 * g < gateIn.length; g++) if (gateIn[2 * g] || gateIn[2 * g + 1]) gates.push([g, gateIn[2 * g], gateIn[2 * g + 1]]);
+  gateIn = null;
+  const events = [...eventTrips].map(([d, [all, transit]]) => [d, all, transit]);
+  for (const d of eventTrips.keys()) if (d < day - 1) eventTrips.delete(d);
+  postMessage({ type: 'trips', day, kind: kindOf(day * DAY_MIN), k: K, ...t, devs, gates, events },
     [t.from.buffer, t.to.buffer, t.mode.buffer, t.purpose.buffer, t.hour.buffer, t.min.buffer]);
 }
 
@@ -857,6 +989,10 @@ onmessage = (e) => {
   const m = e.data;
   if (m.type === 'speed') speed = m.value;
   if (m.type === 'pause') paused = m.value;
+  if (m.type === 'settings') setDestMethod(m.dest);
+  // Developments' totals (game/developments.js); people move in before the next day is planned.
+  if (m.type === 'events') { events = m.events; if (city) city.events = events; }
+  if (m.type === 'develop') for (const d of m.devs) pendingDevs.set(d.id, d);
   if (m.type === 'lines' && city) setLines(m.lines, m.suspend ?? []);
   if (m.type === 'works') {
     works = m.sites;
@@ -879,6 +1015,11 @@ onmessage = (e) => {
     }
   }
   if (m.type === 'project' && city) project(m);
+  // Transit access by zone (land value): light (well under a second in all), so it runs at once in short slices
+  // a tick, whatever the game speed.
+  if (m.type === 'access' && city && !accessState) {
+    accessState = { job: job(accessJob(net, city, city.zones.jobsTotal, walking.zone, m.centres ?? []), accessJobSteps(city), { urgent: true }), deadline: minute };
+  }
   if (m.type === 'place' && busGraph) postMessage({ type: 'place', req: m.req, name: placeName(busGraph, m.lon, m.lat, m.bearing) });
   if (m.type === 'route' && busGraph) {
     const r = routeThrough(busGraph, m.waypoints);

@@ -1,23 +1,25 @@
 // How each trip is made (SPEC §5.3): the mode, then the legs the agent will follow.
 //
 // Each available mode gets a generalized cost in minutes, and a logit picks one:
-// - Transit: the network's generalized cost (walk and wait count double, 5 min per transfer, see transit.js) plus
-//   the walk to one of the nearest stops at each end, plus the fare in minutes of the traveller's time.
+// - Transit: the network's generalized cost (see transit.js WEIGHT: waits 2×, walks 1.5× or 1× in dense areas,
+//   trains 0.75×, 5 min per transfer) plus the walk to one of the nearest stops at each end, plus the fare in
+//   minutes of the traveller's time.
 // - Car (agents with a car): the congested zone-to-zone time for this period (roads.js), getting to and from the
 //   car, parking search, and running cost and parking charges in minutes.
 // - Lift (anyone): the same drive, plus waiting to be picked up; a lift or a taxi.
 // - Bike (own bike, or bike share with docks near both ends): perceived minutes on the street network by comfort
 //   (roads.js), more in fall and much more in winter.
 // - Walk: straight-line distance with a detour factor.
-// Mode constants (ASC) for walk, bike and lift are calibrated so residents' work trips match the 2016 census
-// shares; transit has none, so its share comes from the network alone (no buses yet, so it starts low).
+// Mode constants (ASC) for walk, bike, lift and transit (car is the reference, 0) are fitted so work trips from
+// homes near rail or a streetcar, with a transit option, match those zones' 2016 census shares; the rest fall where
+// the network leaves them (no buses at the start: pipeline/calibrate_modes.mjs).
 //
 // A tour keeps its vehicle: whoever drives or cycles out drives or cycles home, and whoever leaves the car at
 // home cannot drive later in the tour. Rail in-commuters arrive on their line; road ones drive.
 //
 // Legs: {move: true, mode, fx, fy, tx, ty, min} (lon/lat) or the transit legs from transit.legsBetween.
 
-import { DETOUR, WALK_M_PER_MIN, WEIGHT, headway, inCityShare, legsBetween, pathCost, stopsNear } from './transit.js';
+import { DETOUR, NO_ZONE_PATH, WALK_M_PER_MIN, WEIGHT, headway, inCityShare, legsBetween, pathCost, stopsNear } from './transit.js';
 import { NO_ROUTE } from './roads.js';
 import { DEFAULT_FARES, localFare } from './fares.js';
 
@@ -26,8 +28,9 @@ const M = Object.fromEntries(MODES.map((m, i) => [m, i]));
 
 export const KNOBS = {
   theta: 0.1, // logit scale, per generalized minute
-  // Minutes, calibrated to the 2016 census commute shares on work trips where transit is an option (SPEC §11.3).
-  asc: { walk: 18.2, bike: 44.5, car: 0, lift: 89.6, transit: 0 },
+  // Minutes, fitted by pipeline/calibrate_modes.mjs to the 2016 census commute shares of homes near rail or a
+  // streetcar, on their work trips with a transit option (SPEC §11.3).
+  asc: { walk: -4.2, bike: 23.5, car: 0, lift: 150, transit: -6.3 },
   walkMaxM: 4000,
   bikeMaxM: 8000,
   bikeMPerMin: 250,
@@ -44,6 +47,14 @@ export const KNOBS = {
   valueOfTime: { normal: 22, low: 10 }, // dollars an hour
   fare: { goBase: 3.7, goPerKm: 0.085, upPearson: 12.35 }, // Metrolinx's; the local fare is the player's (fares.js)
   liftVehicles: 0.6, // vehicles on the road per lift trip
+  // Crossing the city boundary (gatewayOptions): road and rail gateways within nearKm of the one an agent was
+  // given (where outside they live or work) are open to them; getting there outside the city at outsideKmh on a
+  // 1.3 detour, plus stationMin to park or catch a bus to a station; asc: added to transit across the boundary,
+  // fitted so the first weekdays match the split before this choice existed (SPEC §11.3).
+  gate: { nearKm: 10, outsideKmh: 40, stationMin: 8, asc: 30 },
+  // Choosing where to go by cost (destCost): minutes standing for each km of the planner's distance decay, by
+  // method, set so non-work trips are as long as with straight-line distance (SPEC §11.1).
+  destMinPerKm: { time: 1.5, logsum: 2.5 },
 };
 const K = KNOBS;
 const WITH_NONE = 0;
@@ -77,12 +88,74 @@ export function setUpTravel(city, net, bikeshare) {
     if (!docks.has(key)) docks.set(key, []);
     docks.get(key).push([s.lon * net.kx, s.lat * net.ky]);
   }
-  const n = city.agents.n;
+  // Per gateway, the gateways its people may cross at: [gateway, minutes outside the city to get there]; the
+  // nearest road gateway, and every rail gateway with a stop, within nearKm.
+  const G = city.gateways;
+  const gateVia = G.map((g) => {
+    const near = [];
+    let road = -1;
+    let roadKm = Infinity;
+    G.forEach((v, k) => {
+      const km = Math.hypot((v.lon - g.lon) * net.kx, (v.lat - g.lat) * net.ky) / 1000;
+      if (v.mode === 'road' && v.capIn + v.capOut > 0 && km < roadKm) { road = k; roadKm = km; }
+      if (v.mode === 'rail' && gateStop[k] >= 0 && km <= K.gate.nearKm) near.push([k, km]);
+    });
+    if (road >= 0 && roadKm <= K.gate.nearKm) near.push([road, roadKm]);
+    return near.map(([k, km]) => [k, ((DETOUR * km) / K.gate.outsideKmh) * 60]);
+  });
+  const n = city.agents.home.length; // room for people moving into developments
   return {
-    city, net, gateStop, density, docks, carSkim: null, bikeSkim: null, Z: 0,
+    city, net, gateStop, gateVia, density, docks, carSkim: null, bikeSkim: null, Z: 0,
+    via: new Int16Array(n).fill(-1), // the gateway an agent crossed at, out of the city or into it, to come back by
     out: new Uint8Array(n), // 1 while the agent is away from home
     with: new Uint8Array(n), // vehicle the agent has with them while out
   };
+}
+
+// How costly a trip from zone o to zone d looks to agent i when choosing where to go (SPEC §5.1), in minutes,
+// from zone tables (midday car times, T.carMidday; midday transit, T.transitZone): by `method`
+// - 'time': the quickest way they have: walking (up to walkMaxM), transit, or driving if they own a car (a lift
+//   counts with its mode constant, as a last resort);
+// - 'logsum': every mode's generalized cost as in mode choice (constants, money, parking, seasons), combined
+//   as the logit's expected best (−ln Σ e^(−θc) / θ).
+// null when the tables aren't built yet (the planner then goes by distance).
+export function destCost(T, method, i, o, d, metres) {
+  const { city } = T;
+  const nz = city.nz;
+  if (!T.transitZone || o < 0 || d < 0 || o >= nz || d >= nz) return null;
+  const A = city.agents;
+  const car = T.carMidday ?? T.carSkim;
+  const drive = car ? car[o * T.Z + d] : NO_ROUTE;
+  const driveMin = drive === NO_ROUTE ? 6 + ((1.3 * metres) / 1000 / 25) * 60 : drive;
+  const tz = T.transitZone[o * nz + d];
+  const transitMin = tz === NO_ZONE_PATH ? Infinity : tz;
+  const walkMin = metres < K.walkMaxM ? (DETOUR * metres) / WALK_M_PER_MIN : Infinity;
+  if (method === 'time') {
+    let t = Math.min(walkMin, transitMin, driveMin + K.liftWaitMin + K.asc.lift); // a lift: the last resort
+    if (A.car[i]) t = Math.min(t, driveMin + K.carAccessMin);
+    return t;
+  }
+  const vot = (A.lowIncome[i] ? K.valueOfTime.low : K.valueOfTime.normal) / 60;
+  const costs = [driveMin + K.liftWaitMin + K.asc.lift];
+  if (walkMin < Infinity) costs.push(walkMin + K.asc.walk);
+  if (transitMin < Infinity) {
+    const fare = localFare(T.fares ?? DEFAULT_FARES, A, i, metres, 'weekday', 12);
+    costs.push(transitMin + fare / vot + K.asc.transit);
+  }
+  const dens = T.density[d];
+  if (A.car[i]) {
+    costs.push(driveMin + K.carAccessMin + dens * K.parkingSearchMin
+      + (K.carDollarsPerKm * (DETOUR * metres) / 1000 + dens * K.parkingOther) / vot + K.asc.car);
+  }
+  if (A.bike[i] && metres < K.bikeMaxM) {
+    const sk = T.bikeSkim ? T.bikeSkim[o * nz + d] : 0;
+    if (sk !== NO_ROUTE) costs.push((sk || ((DETOUR * metres) / K.bikeMPerMin) * 1.5) + 4 + K.bikeSeason[city.season ?? 0] + K.asc.bike);
+  }
+  let best = Infinity;
+  for (const c of costs) best = Math.min(best, c);
+  let sum = 0;
+  for (const c of costs) sum += Math.exp(-K.theta * (c - best));
+  return best - Math.log(sum) / K.theta;
 }
 
 function dockNear(T, x, y) {
@@ -104,12 +177,14 @@ function bestTransit(T, paths, fx, fy, tx, ty, fromStop, toStop) {
   if (!A.length) return null;
   const B = near(tx * net.kx, ty * net.ky, toStop);
   if (!B.length) return null;
+  const wa = (net.walkAt(fx * net.kx, fy * net.ky) * DETOUR) / WALK_M_PER_MIN;
+  const wb = (net.walkAt(tx * net.kx, ty * net.ky) * DETOUR) / WALK_M_PER_MIN;
   let best = null;
   for (const [a, ma] of A) {
-    const ca = (WEIGHT.walk * DETOUR * ma) / WALK_M_PER_MIN;
+    const ca = wa * ma;
     for (const [b, mb] of B) {
       if (a === b) continue;
-      const c = ca + pathCost(paths, a, b) + (WEIGHT.walk * DETOUR * mb) / WALK_M_PER_MIN - WEIGHT.transfer;
+      const c = ca + pathCost(paths, a, b) + wb * mb - WEIGHT.transfer;
       if (c < Infinity && (!best || c < best.cost)) best = { cost: c, a, b, ma, mb };
     }
   }
@@ -162,8 +237,8 @@ export function chooseTrip(T, paths, trips, j, rng) {
   let r = rng() * total;
   let k = 0;
   while (k < options.length - 1 && (r -= w[k]) > 0) k++;
-  const [mode, , min, tr] = options[k];
-  return e.done(mode === 'transit' ? transitTrip(T, paths, tr, trips, j) : e.move(mode, min));
+  const [mode, , min, tr, make] = options[k];
+  return e.done(make ? make() : mode === 'transit' ? transitTrip(T, paths, tr, trips, j) : e.move(mode, min));
 }
 
 // Each mode's chance for trip j, without choosing (for calibration): {walk: p, …}, or null if the mode is forced.
@@ -210,11 +285,17 @@ function evaluate(T, paths, trips, j) {
 
   const gate = fromGate >= 0 ? fromGate : toGate;
   const forced = (choice) => ({ forced: choice, done, move });
-  if (gate >= 0) { // entering or leaving the city: by their gateway's mode
-    const stop = T.gateStop[gate];
-    if (stop < 0) return forced(move(A.car[i] ? 'car' : 'lift', driveMin + K.carAccessMin));
-    const t = bestTransit(T, paths, fx, fy, tx, ty, fromGate >= 0 ? stop : -1, toGate >= 0 ? stop : -1);
-    return forced(t ? transitTrip(T, paths, t, trips, j) : move('lift', driveMin + K.carAccessMin));
+  if (gate >= 0) { // entering or leaving the city: by road or rail at a gateway near theirs
+    // The first crossing of the day is chosen; the way back is the way they came.
+    const first = A.home[i] < 0 ? fromGate >= 0 : toGate >= 0;
+    const back = !first && T.via[i] >= 0 ? T.via[i] : -1;
+    const options = gatewayOptions(T, paths, trips, j, i, gate, back, vot);
+    if (back >= 0 || options.length < 2) {
+      if (options.length) return forced(options[0][4]());
+      T.via[i] = back >= 0 ? back : gate;
+      return forced(move('lift', driveMin + K.carAccessMin));
+    }
+    return { options, done, move };
   }
   // A vehicle taken out comes home.
   if (!atHome && T.with[i] === WITH_CAR) return forced(move('car', driveMin + K.carAccessMin));
@@ -251,6 +332,57 @@ function evaluate(T, paths, trips, j) {
     if (t.legs && runningNow(T, t.legs)) options.push(['transit', t.cost + fareOf(T, t.legs, i, metres) / vot + K.asc.transit, 0, t]);
   }
   return { options, done, move };
+}
+
+// The ways across the city boundary for trip j, whose outside end is gateway g (only gateway `only` when given):
+// options as in evaluate, each with a maker that also notes the gateway used.
+function gatewayOptions(T, paths, trips, j, i, g, only, vot) {
+  const { city } = T;
+  const A = city.agents;
+  const G = city.gateways;
+  const nz = city.nz;
+  const fromGate = trips.fromGate[j] >= 0;
+  const fx = trips.fx[j]; const fy = trips.fy[j]; const tx = trips.tx[j]; const ty = trips.ty[j];
+  const inner = fromGate ? trips.toZone[j] : trips.fromZone[j]; // the zone in the city (−1: crossing through)
+  const metres = Math.hypot((tx - fx) * T.net.kx, (ty - fy) * T.net.ky);
+  const options = [];
+  for (const [v, outside] of T.gateVia[g]) {
+    if (only >= 0 && v !== only) continue;
+    const note = (choice) => { T.via[i] = v; return choice; };
+    if (G[v].mode === 'road') {
+      const o = fromGate ? nz + v : trips.fromZone[j];
+      const d = fromGate ? trips.toZone[j] : nz + v;
+      const sk = T.carSkim && o >= 0 && d >= 0 ? T.carSkim[o * T.Z + d] : NO_ROUTE;
+      const drive = outside + (sk === NO_ROUTE ? 6 + ((1.3 * metres) / 1000 / 25) * 60 : sk);
+      const mode = A.car[i] ? 'car' : 'lift';
+      const min = drive + (A.car[i] ? K.carAccessMin : K.liftWaitMin);
+      let cost = min + K.asc[mode];
+      if (A.car[i]) {
+        const dens = fromGate && inner >= 0 && inner < nz ? T.density[inner] : 0; // parking in the city
+        const park = dens * (trips.purpose[j] === 1 ? K.parkingWork : trips.purpose[j] === 0 ? 0 : K.parkingOther);
+        cost += dens * K.parkingSearchMin + (K.carDollarsPerKm * (DETOUR * metres) / 1000 + park) / vot;
+      }
+      options.push([mode, cost, min, null, () => note({ mode: M[mode], o, d, legs: [{ move: true, mode: M[mode], fx, fy, tx, ty, min }] })]);
+    } else {
+      const stop = T.gateStop[v];
+      const t = bestTransit(T, paths, fx, fy, tx, ty, fromGate ? stop : -1, fromGate ? -1 : stop);
+      if (!t) continue;
+      t.legs = legsBetween(T.net, paths, t.a, t.b);
+      if (!t.legs || !runningNow(T, t.legs)) continue;
+      const reach = outside + K.gate.stationMin; // outside the city, to or from the station
+      const cost = reach + t.cost + fareOf(T, t.legs, i, metres) / vot + K.asc.transit + K.gate.asc;
+      options.push(['transit', cost, 0, t, () => {
+        const c = transitTrip(T, paths, t, trips, j);
+        if (c.mode !== M.transit) return c;
+        const st = T.net.stops[stop];
+        const leg = fromGate ? { move: true, mode: M.car, fx, fy, tx: st.lon, ty: st.lat, min: reach }
+          : { move: true, mode: M.car, fx: st.lon, fy: st.lat, tx, ty, min: reach };
+        if (fromGate) c.legs.unshift(leg); else c.legs.push(leg);
+        return note(c);
+      }]);
+    }
+  }
+  return options;
 }
 
 function transitTrip(T, paths, t, trips, j) {

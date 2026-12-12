@@ -1,0 +1,120 @@
+{
+  "template": "campus",
+  "find": "campus",
+  "title": "{place} expands",
+  "lead": "employers",
+  "home": "home",
+  "cast": {
+    "place": "{place}",
+    "ward": "{nb}",
+    "employer": "Vice-president, facilities, {place}",
+    "residents": "{nb} residents' association"
+  },
+  "first": "wing",
+  "steps": {
+    "wing": {
+      "title": "A new building",
+      "contracts": [
+        {
+          "family": "connect",
+          "area": "home",
+          "use": "offices",
+          "jobs": 2000,
+          "name": "{place} new wing", "title": "{place}: a new wing",
+          "firm": "{place}",
+          "issuer": "employers",
+          "site": "$site"
+        }
+      ],
+      "next": {
+        "strong": "share",
+        "met": "share",
+        "poor": "share"
+      }
+    },
+    "share": {
+      "title": "By transit, not by car",
+      "contracts": [
+        {
+          "family": "share",
+          "area": "home",
+          "title": "Transit to {place}"
+        }
+      ],
+      "next": {
+        "strong": "commute",
+        "met": "commute",
+        "poor": "commute"
+      }
+    },
+    "commute": {
+      "title": "From {from}",
+      "contracts": [
+        {
+          "family": "commute",
+          "from": "from",
+          "to": "home",
+          "title": "{from} to {place}"
+        }
+      ],
+      "next": {
+        "strong": null,
+        "met": null,
+        "poor": null
+      }
+    }
+  },
+  "finale": {
+    "landmark": "{place}",
+    "site": "$site",
+    "skyline": "{place} Commons",
+    "standing": {
+      "employers": 10
+    },
+    "strongStanding": {
+      "employers": 20
+    }
+  },
+  "messages": {
+    "start": {
+      "who": "executive",
+      "text": "{place} is growing: two thousand more staff and students in a new building. We have nowhere to park them."
+    },
+    "wing.start": {
+      "who": "executive",
+      "text": "The new wing opens soon. Fill it without filling the streets."
+    },
+    "wing.strong": {
+      "who": "executive",
+      "text": "Full on the first day, and the parking garage half empty."
+    },
+    "wing.poor": {
+      "who": "executive",
+      "text": "We hired, but they won't come in. The trip is too long."
+    },
+    "share.start": {
+      "who": "executive",
+      "text": "Most people still drive to {place}. Change that and we won't need another garage."
+    },
+    "share.strong": {
+      "who": "executive",
+      "text": "We sold the garage plans for scrap. More of our people take transit than drive now."
+    },
+    "share.poor": {
+      "who": "councillor",
+      "text": "The neighbours called again about cars parked on their lawns."
+    },
+    "commute.start": {
+      "who": "executive",
+      "text": "More of our people come from {from} than anywhere else. Give them a way in."
+    },
+    "commute.strong": {
+      "who": "chair",
+      "text": "Half my street works at {place}. Most of us take transit now."
+    },
+    "finale": {
+      "who": "executive",
+      "text": "{place} grew, and the traffic didn't. Thank you."
+    }
+  }
+}

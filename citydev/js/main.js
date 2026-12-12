@@ -2,12 +2,16 @@
 
 import { loadBasemapStyle } from './map/basemap.js';
 import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, STATION_LAYERS } from './map/layers.js';
-import { addZones, DENSITY_MODES, densityInfo, selectZone, setDensity, setPresence, zoneAt } from './map/zones.js';
+import { addZones, DENSITY_MODES, densityInfo, refreshZones, selectZone, setDensity, setLandValue, setPresence, setStranded, zoneAt } from './map/zones.js';
+import { DEV, Developments, stageText, USES } from './game/developments.js';
+import { LAND, LandValue } from './game/landvalue.js';
 import { Movers } from './map/movers.js';
 import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { formatClock, MAX_SPEED } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
-  updateStopLive } from './ui/panels.js';
+  updateStopLive, esc, showDesign, showDevelopment } from './ui/panels.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, setDevGrowth, setDevView, setHiddenDevs } from './map/developments.js';
+import { design, FORMS, formsFor } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
 import { ECONOMY, Finance, money } from './game/finance.js';
@@ -17,7 +21,10 @@ import { FaresPanel } from './ui/fares.js';
 import { busChip, RouteEditor, showBusRoute } from './ui/routetool.js';
 import { setUpLegend } from './ui/legend.js';
 import { CallLabels } from './map/calllabels.js';
+import { Arcs, loadArcs, loadTemplates } from './game/arcs.js';
+import { addDistricts, drawDistricts } from './map/districts.js';
 import { Contracts } from './game/contracts.js';
+import { renderArcs } from './ui/arcs.js';
 import { renderContracts, showContract } from './ui/contracts.js';
 import { renderGuide } from './ui/guide.js';
 import { ISSUERS } from './game/contractdata.js';
@@ -31,7 +38,8 @@ import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks } from './map/railplans.js';
 import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStanding, workDay, WORKS } from './game/projects.js';
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
-import { RAIL } from './game/contractdata.js';
+import { ARCS, DEVS, RAIL } from './game/contractdata.js';
+import { infillWeek } from './game/infill.js';
 import { asBuiltTrack, cityLine, headwaysOf, NEW_LINE_HEADWAYS, newLine, railDefs, RailService, tphOf, trackLimit, TRAINS,
   trainScale, trainsNeeded } from './game/railservice.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
@@ -62,6 +70,8 @@ async function boot() {
     loadJSON('data/toronto/zones.json'),
     loadJSON('data/toronto/track.json'), // the track under the subway and LRT lines (SPEC §12.3 stage 1b)
   ]);
+  // Each zone's residents and jobs as the game began, before any development's people move in (the growth overlay).
+  zones.start = Float64Array.from(zones.residents, (r, i) => r + zones.jobsTotal[i]);
 
   const map = new maplibregl.Map({
     container: 'map',
@@ -96,12 +106,28 @@ async function boot() {
   addBoundary(map, boundary);
   addZones(map, zones);
   addBuildings3D(map);
+  addDevelopments(map);
+  addDistricts(map);
   addRail(map, rail);
   addBusLayers(map, LINE_LAYERS[0]);
   addPlanLayers(map, 'station-connectors-outline');
   addContractLayers(map);
   const network = new Network(); // the player's bus routes, autosaved
   const finance = new Finance(rail, (id) => network.get(id)); // cash and the bus fleet, autosaved
+  // Land value (SPEC §6.4, M6 stage 1): each zone's worth follows its transit access, measured weekly by the worker.
+  const landValue = new LandValue(zones);
+  window.citydev.landValue = landValue;
+  let builtStations = []; // [lon, lat] of stations you built (new lines, extensions, infill), for value capture
+  // Developments (M6 stage 2): new homes and workplaces filling with people; until contracts make them (stage 4),
+  // citydev.developments.add({name, lon, lat, use, homes, jobs, buildDays}) places one for testing.
+  const developments = new Developments(zones, {
+    fit: fitStreet,
+    rapidM: (z) => landValue.access?.rapidM[z] ?? Infinity,
+    today: () => today,
+  });
+  developments.onChange = () => drawDevelopments(map, developments.list);
+  developments.onChange();
+  window.citydev.developments = developments;
 
   const linesById = Object.fromEntries(rail.lines.map((l) => [l.id, l]));
   const stationsById = Object.fromEntries(rail.stations.map((s) => [s.id, s]));
@@ -112,8 +138,10 @@ async function boot() {
   let selected = null;
   let lastStats = null;
   let openStop = null; // the stop or station whose panel is open (live numbers asked for each second)
+  let devPick = null; // a partnership's site and design being chosen (below): {c, seed, lon, lat, site, use, form, towers, budget, update}
   const clear = () => {
     if (building()) return; // the route or plan being edited keeps the panel
+    if (devPick) endDevPick();
     selected = null;
     openStop = null;
     highlightLine(map, null);
@@ -185,13 +213,170 @@ async function boot() {
     if (building()) return;
     clear();
     selectZone(map, i);
+    zones.stranded = contracts.stranded;
     showZone(panel, zones, i, zoneName(i), cityTotals, clear);
+    devSection(i);
+    landSection(i);
+  };
+  // The zone panel's Developments section: each one's state and how full it is.
+  const devSection = (i) => {
+    const here = developments.list.filter((d) => d.zone === i);
+    if (!here.length) return;
+    const el = document.createElement('div');
+    const what = (d) => [d.seats && `${d.seats.toLocaleString('en-CA')} pupils`, d.homes && `${d.homes.toLocaleString('en-CA')} homes`, d.jobs && `${d.jobs.toLocaleString('en-CA')} jobs`].filter(Boolean).join(', ');
+    const state = (d) => stageText(d).replace(/^\w/, (c) => c.toLowerCase());
+    el.innerHTML = `<div class="section">Developments</div><dl>${here.map((d) => `<dt><a href="#" data-dev="${d.id}">${esc(d.name)}</a></dt>
+      <dd>${USES[d.use].label}: ${what(d)} · ${state(d)}</dd>`).join('')}</dl>
+      <p class="note">Developments fill faster with good transit: full in about a year at the best access, four
+      years with none.${here.some((d) => d.infill) ? ' Infill comes on its own, without a contract, where land value rises near frequent service.' : ''}</p>`;
+    el.querySelectorAll('[data-dev]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); selectDev(a.dataset.dev); }; });
+    panel.insertBefore(el, panel.querySelector(':scope > .actions'));
+  };
+  // A development's panel, and the camera flying to its site (3D, a low angle across its street).
+  const selectDev = (id) => {
+    const d = developments.get(id);
+    if (building() || !d) return;
+    clear();
+    selected = id;
+    showDevelopment(panel, d, {
+      useLabel: USES[d.use].label, formLabel: FORMS[d.brief.form].label, stage: stageText(d),
+      contract: d.infill ? 'Infill: no contract' : d.source ?? 'None (placed for testing)', money,
+      partner: d.partner ? `${Math.round(d.partner.share * 100)}% · ${money(d.partner.rent)} rent so far` : null,
+      onContract: d.contract && findContract(d.contract) ? () => { setTab('contracts'); openContractDetail(d.contract); } : null,
+    }, () => goToDev(d), clear);
+  };
+  // ---------------- a partnership's site and design (M6 stage 4): click inside the contract's area, then shape
+  // it in the side panel (use, form, towers, budget) with the massing previewed on the map; "Build it" pays your
+  // share and starts work.
+  const PICK_USES = [['homes', 'Homes'], ['mixed', 'Homes over shops']];
+  const endDevPick = () => {
+    devPick = null;
+    map.getCanvas().style.cursor = '';
+    drawDevelopments(map, developments.list);
+    showContractAreas(map);
+  };
+  const cancelDevPick = () => {
+    const id = devPick?.c.id;
+    endDevPick();
+    if (id) openContractDetail(id, false);
+  };
+  const pickHint = () => {
+    const c = devPick.c;
+    devPick.site = null;
+    drawDevelopments(map, developments.list);
+    panel.innerHTML = `<button class="close back">Back</button><h2>${esc(c.title)}</h2><div class="kind">Pick the site</div>
+      <p class="note">Click inside the purple area, within ${DEVS.partner.radiusM} m of ${esc(c.stations.join(', '))}. The lot
+      faces the nearest street. Towers suit a station best; the better the transit, the faster it fills.</p>`;
+    panel.hidden = false;
+    panel.querySelector('.close').onclick = cancelDevPick;
+  };
+  const startDevPick = (c) => {
+    clear();
+    devPick = { c, seed: `${c.key}:${c.id}`, use: 'homes', budget: c.budget };
+    showContractAreas(map, [[c.zones, 'area']]);
+    map.getCanvas().style.cursor = 'crosshair';
+    const b = new maplibregl.LngLatBounds();
+    for (const z of c.zones) b.extend([zones.lon[z], zones.lat[z]]);
+    map.fitBounds(b, { padding: { top: 110, bottom: 80, left: fitLeft(), right: 80 }, maxZoom: 15.5, duration: 900 });
+    pickHint();
+  };
+  const designView = () => {
+    const p = devPick;
+    const m = design({ use: p.use, form: p.form, towers: p.form === 'towers' ? p.towers ?? undefined : undefined, budget: p.budget, seed: p.seed });
+    if (p.form === 'towers') p.towers = m.towers;
+    const share = m.cost * DEVS.partner.share;
+    const step = 1e7;
+    const SETTING = { station: 'By a rapid-transit station', arterial: 'On a main street', local: 'On a local street' };
+    return { title: p.c.title, note: SETTING[p.site.setting], uses: PICK_USES, use: p.use,
+      forms: formsFor(p.use, p.site.setting).map((f) => [f, FORMS[f].label]), form: p.form, towers: p.form === 'towers' ? p.towers : null,
+      budget: p.budget, range: [Math.max(step, Math.round(p.c.budget / 2 / step) * step), Math.round((p.c.budget * 2) / step) * step, step],
+      stats: { height: Math.round(m.height), storeys: Math.max(1, Math.round(m.height / 3.3)), homes: m.homes, jobs: m.jobs, cost: m.cost, share,
+        buildDays: Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(m.height / 5)), rentYear: share * DEVS.partner.rentYield },
+      money, canAfford: share <= finance.available, m };
+  };
+  const preview = (m) => drawDevelopments(map, [...developments.list,
+    { id: 'preview', name: '', frame: devPick.site.frame, massing: m, state: 'open', openDays: 0, occupancy: 0 }]);
+  const renderDesign = () => {
+    const p = devPick;
+    const v = designView();
+    preview(v.m);
+    p.update = showDesign(panel, v, {
+      use: (u) => { p.use = u; p.form = formsFor(u, p.site.setting)[0]; p.towers = null; renderDesign(); },
+      form: (f) => { p.form = f; p.towers = null; renderDesign(); },
+      towers: (n) => { p.towers = n; renderDesign(); },
+      budget: (b) => { p.budget = b; const w = designView(); preview(w.m); p.update(w); },
+      place: placeDev, move: pickHint, cancel: cancelDevPick,
+    });
+  };
+  const pickClick = async (e) => {
+    const p = devPick;
+    const { lng, lat } = e.lngLat;
+    if (!p.c.zones.includes(developments.zoneOf(lng, lat))) {
+      toasts.show({ text: 'Pick a spot inside the purple area, near the stations.', tone: 'warn' });
+      return;
+    }
+    const site = await developments.site(lng, lat);
+    if (devPick !== p) return;
+    Object.assign(p, { lon: lng, lat, site, form: formsFor(p.use, site.setting)[0], towers: null });
+    renderDesign();
+  };
+  const placeDev = async () => {
+    const p = devPick;
+    const v = designView();
+    if (!finance.invest(v.stats.share)) { toasts.show({ text: 'Not enough money for your share.', tone: 'warn' }); return; }
+    const c = p.c;
+    const near = c.stations[c.points.reduce((best, [x, y], i) => {
+      const dd = Math.hypot((x - p.lon) * zones.hex.kx, (y - p.lat) * zones.hex.ky);
+      return dd < best[1] ? [i, dd] : best;
+    }, [0, Infinity])[0]]; // named for the station nearest it
+    const d = await developments.add({ name: `${near} ${p.use === 'mixed' ? 'Square' : 'Place'}`, lon: p.lon, lat: p.lat,
+      use: p.use, form: p.form, towers: p.form === 'towers' ? p.towers : undefined, budget: p.budget, seed: p.seed,
+      announceDays: 0, source: c.title, contract: c.id, partner: { share: DEVS.partner.share } });
+    contracts.devStarted(c, d);
+    contracts.note(`Work started on ${d.name}: your ${Math.round(DEVS.partner.share * 100)}% share, ${money(v.stats.share)}.`, 'developers', 0, { dev: d.id });
+    showMoney();
+    endDevPick();
+    selectDev(d.id);
+    goToDev(d);
+  };
+  const goToDev = (d) => {
+    if (!is3D) setView(true);
+    const f = d.frame;
+    const along = (Math.atan2(f.ux, f.uy) * 180) / Math.PI; // the street's bearing
+    const facing = (Math.atan2(f.vx, f.vy) * 180) / Math.PI; // from the street to the site
+    const zoom = d.massing.height > 60 ? 16.5 : 17.2;
+    map.flyTo({ center: [d.lon, d.lat], zoom, pitch: 60, bearing: facing + (along - facing > 0 ? 30 : -30), duration: 2400 });
+  };
+  window.citydev.goToDev = (id) => goToDev(developments.get(id));
+  // The zone panel's Land value section.
+  const landSection = (i) => {
+    if (!landValue.v || !landValue.access) return;
+    const s = landValue.scores(i);
+    const a = landValue.access;
+    const m = (x) => (x === Infinity || x > 1999 ? 'over 2 km' : `${Math.round(x / 10) * 10} m`);
+    const ch = landValue.change(i);
+    const el = document.createElement('div');
+    el.innerHTML = `<div class="section">Land value</div><dl>
+      <dt>Worth</dt><dd>${money(landValue.v[i])} <small class="${ch > 0.005 ? 'pos' : ch < -0.005 ? 'neg' : ''}">${ch >= 0 ? '+' : '−'}${Math.abs(Math.round(ch * 1000) / 10)}% since you took over</small></dd>
+      <dt>Transit access</dt><dd>${Math.round(s.total * 100)} of 100</dd>
+      <dt>Frequent stop</dt><dd>${m(a.frequentM[i])}</dd>
+      <dt>Subway, LRT or GO</dt><dd>${m(a.rapidM[i])}</dd>
+      <dt>Jobs within ~45 min</dt><dd>${Math.round(a.reach[i]).toLocaleString('en-CA')} (${Math.round((a.reach[i] / landValue.totalJobs) * 100)}% of the city's)</dd>
+    </dl><p class="note">Land value follows transit access and settles over about a year. Near stations you built,
+      ${Math.round(LAND.captureRate * 100)}% of the gain comes back to you each year as value capture.</p>`;
+    panel.insertBefore(el, panel.querySelector(':scope > .actions'));
   };
 
 
   // ---------------- the player's bus routes (M3): listed in the dock, drawn under the rail, edited in place
   let sim = null;
   let contracts = null; // set up below
+  // The Arcs tab's elements and subtab (drawArcs, below).
+  const arcsList = document.getElementById('arcs-list');
+  const arcsTabs = document.getElementById('arcs-tabs');
+  const arcsBadge = document.getElementById('arcs-badge');
+  let arcsSub = 'stories';
+  let arcsFresh = 0; // messages new when the inbox was opened (highlighted while it stays open)
   let projectionSaved = false; // the route last drawn was saved (its commute projections stay)
   let openContract = null; // the contract whose details are open
   let closedLines = () => ({ lines: [], suspend: [] }); // rail lines the player runs (set with the projects)
@@ -682,6 +867,7 @@ async function boot() {
       lines.push(...railDefs(id, s.name, s.colour, s.run, tphOf(s.native, s.custom ?? (s.native ? null : s.headways), s.cap, s.scale), ranges));
     }
     finance.newStationsYear = upkeep;
+    builtStations = extra.map((d) => [d.lon, d.lat]);
     planCtx.stations = [...ctxStations, ...extra.filter((d) => !ctxStations.some((c) => c.id === d.id))];
     return { lines, suspend };
   };
@@ -860,6 +1046,33 @@ async function boot() {
     showMoney();
   };
   window.citydev.projectDay = projectDay;
+  // Stations under construction (they lift land values a little ahead of opening).
+  const plannedStations = () => railPlans().filter((p) => p.project && !p.project.built).flatMap((p) => {
+    const to = openedTo(p);
+    return evalOf(p).stations.filter((s) => !s.terminal && s.m > to + 0.5).map((s) => [s.lon, s.lat]);
+  });
+  // Each midnight: land values move toward their targets, value capture is paid; a fresh measurement weekly.
+  const landDay = () => {
+    // Developments: construction moves on, open ones fill by their transit access, and people move in tonight.
+    const dv = developments.day((z) => (landValue.access ? landValue.scores(z).total : 0));
+    // News of the big ones; infill rises quietly.
+    for (const d of dv.started) if (!d.infill) contracts.note(`Work started on ${d.name}.`, null, 0, { dev: d.id });
+    for (const d of dv.opened) if (!d.infill) contracts.note(`${d.name} is finished: people start moving in.`, null, 0, { dev: d.id, tone: 'good' });
+    for (const d of dv.full) if (!d.infill) contracts.note(`${d.name} is full.`, null, 0, { dev: d.id });
+    drawDevelopments(map, developments.list);
+    if (selected && developments.get(selected)) selectDev(selected);
+    if (dv.changed.length) sim.postMessage({ type: 'develop', devs: dv.changed.map((d) => developments.target(d)) });
+    if (dv.opened.length) { landValue.refreshWorth(); refreshZones(map, zones); }
+    landValue.day();
+    finance.capture(landValue.capture(builtStations).yearly / 28);
+    finance.rent(developments.rentDay(DEVS.partner.rentYield));
+    if (density === 'value' || density === 'valueChange') setLandValue(map, landValue);
+    if (today % 7 === 1) {
+      sim.postMessage({ type: 'access', centres: contracts.centresForAccess() });
+      infillWeek(developments, landValue, (z) => zones.neighbourhoods[zones.neighbourhood[z]]); // drawn as they're added
+    }
+  };
+  window.citydev.landDay = landDay;
   listPlans();
   syncWorks();
   // ---------------- dock (SPEC §9.1): a tab opens its page beside the tabs; the open tab closes it (L, O, F).
@@ -867,7 +1080,7 @@ async function boot() {
   // Close when no tab is open); they show whenever the details panel isn't hidden.
   const dock = document.getElementById('dock');
   const tabs = [...document.querySelectorAll('#dock-tabs [data-tab]')];
-  const TAB_LABEL = { contracts: 'Contracts', lines: 'Lines', build: 'Build', overlays: 'Overlays', finance: 'Finance' };
+  const TAB_LABEL = { contracts: 'Contracts', arcs: 'Arcs', lines: 'Lines', build: 'Build', overlays: 'Overlays', finance: 'Finance', settings: 'Settings' };
   let tab = null;
   const syncDock = () => {
     const detail = !panel.hidden;
@@ -886,6 +1099,7 @@ async function boot() {
     if (name === 'agency') drawAgency();
     if (name === 'lines') lineTable.update(lastStats?.lines);
     if (name === 'contracts') { contractsSeen = true; drawContracts(); }
+    if (name === 'arcs') drawArcs();
     syncDock();
     if (!dock.hidden) dock.scrollTop = 0;
   };
@@ -896,6 +1110,28 @@ async function boot() {
   tabs.forEach((t) => { t.onclick = () => toggleTab(t.dataset.tab); });
   listRoutes();
   document.getElementById('tool-bus').onclick = newRoute;
+
+  // ---------------- the Settings tab: choices about the game itself, kept in this browser
+  const SETTINGS_KEY = 'citydev.settings.v1';
+  const settings = { dest: 'time', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+  const DEST_METHODS = [
+    ['time', 'By their quickest way there', 'Each place is weighed by the fastest way that person can get there: walking, transit, or driving if they have a car. Lighter on the computer.'],
+    ['logsum', 'By every way there', 'Each place is weighed by all the ways to get there, as people weigh them when choosing how to travel: fares, parking, comfort and habits. More exact; more work while each day is planned.'],
+  ];
+  const destEl = document.getElementById('settings-dest');
+  const drawSettings = () => {
+    destEl.innerHTML = DEST_METHODS.map(([id, label, note]) => `<button class="tool-card" data-dest="${id}" aria-pressed="${settings.dest === id}">
+      <b>${label}</b><span>${note}</span></button>`).join('') + '<div class="set-label">Takes effect from the next day planned (each evening at 6 pm).</div>';
+  };
+  destEl.onclick = (e) => {
+    const b = e.target.closest('[data-dest]');
+    if (!b || b.dataset.dest === settings.dest) return;
+    settings.dest = b.dataset.dest;
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    sim?.postMessage({ type: 'settings', dest: settings.dest });
+    drawSettings();
+  };
+  drawSettings();
 
   // ---------------- the Agency tab (A): the in-house team
   const agencyEl = document.getElementById('agency-team');
@@ -958,13 +1194,65 @@ async function boot() {
   }, () => finance.days.at(-1)?.capped ?? null);
 
   // ---------------- contracts (SPEC §7, M4 stage 4): the Contracts tab (C), details in the dock, areas on the map
-  contracts = new Contracts({ zones, rail, network, finance, onChange: () => { drawContracts(); showMoney(); } });
+  const [gatewaysJson, destinations, arcDefs, arcTemplates] = await Promise.all([loadJSON('data/toronto/gateways.json'),
+    loadJSON('data/toronto/destinations.json'), loadArcs(loadJSON), loadTemplates(loadJSON)]);
+  contracts = new Contracts({ zones, rail, network, finance, landValue, developments, gateways: gatewaysJson.gateways, destinations, onChange: () => { drawContracts(); showMoney(); } });
+  // Arcs (stage 7): neighbourhood stories, moved on at each weekly check.
+  contracts.arcs = new Arcs(contracts, arcDefs, arcTemplates);
+  window.citydev.arcs = contracts.arcs;
+  drawDistricts(map, contracts.arcs.districts);
+  // An arc's finale: its district's skyline, towers over homes and shops (bigger for a strong finish), announced
+  // and built like any development, and its name on the map.
+  contracts.arcs.onFinale = (district, def, F) => {
+    drawDistricts(map, contracts.arcs.districts);
+    const S = ARCS.skyline[district.grade];
+    developments.add({ name: F.skyline ?? `${district.landmark} Centre`, lon: district.lon, lat: district.lat,
+      use: district.use, form: 'towers', towers: S.towers, budget: S.budget, source: `${def.title} (finale)` }).then((d) => {
+      d.landmark = true;
+      district.dev = d.id;
+      developments.save();
+      contracts.arcs.save();
+      developments.onChange?.();
+      const what = d.homes ? `${d.homes.toLocaleString('en-CA')} homes${d.jobs ? ' over shops' : ''}` : `${d.jobs.toLocaleString('en-CA')} jobs`;
+      contracts.note(`${district.landmark}: ${d.massing.towers} towers announced, ${what}. Click to see before and after.`, def.lead, 0, { dev: d.id, before: district.arc });
+    });
+  };
+  // A gateway contract's crossings on the map: the zones within 1.5 km of each.
+  const gatewayZones = (gates) => {
+    const out = [];
+    for (const g of gates) {
+      const { lon, lat } = gatewaysJson.gateways[g];
+      for (let i = 0; i < zones.lon.length; i++) {
+        if (Math.hypot((zones.lon[i] - lon) * zones.hex.kx, (zones.lat[i] - lat) * zones.hex.ky) <= 1500) out.push(i);
+      }
+    }
+    return out;
+  };
+  // A developer's project taken: it is announced and built (a partnership waits for you to pick its site).
+  // Big events booked or over: the worker plans their fans' trips.
+  contracts.onEvents = () => sim.postMessage({ type: 'events', events: contracts.eventsForSim() });
+  contracts.onDevTaken = (c) => {
+    if (c.family !== 'connect' && c.family !== 'civic') return;
+    const s = c.site;
+    developments.add({ name: s.name, lon: s.lon, lat: s.lat, use: s.use, homes: s.homes, jobs: s.jobs, seats: s.seats, source: c.title, contract: c.id })
+      .then((d) => {
+        contracts.devStarted(c, d);
+        contracts.note(`${s.firm ?? 'The city and the school board'} announced ${d.name}: work starts in ${d.announceDays} days.`, c.issuer, 0, { dev: d.id });
+      });
+  };
   window.citydev.contracts = contracts;
   // Contract news as toasts (stage 6); a click opens the contract, or the board.
   const toasts = new Toasts(document.getElementById('toasts'));
   contracts.onNews = (e) => {
     const extra = e.issuer && e.delta ? `${ISSUERS[e.issuer].short} ${e.delta > 0 ? '+' : '−'}${Math.abs(Math.round(e.delta * 10) / 10)}` : '';
-    const onClick = e.id ? () => { setTab('contracts'); openContractDetail(e.id); }
+    if (e.speaker) { // a character's message (an arc): who said it; a click opens the story
+      toasts.show({ text: `“${e.text}”`, tone: 'info', extra: e.speaker, onClick: () => { if (!panel.hidden) clear(); arcsSub = 'stories'; if (tab !== 'arcs') setTab('arcs'); else drawArcs(); } });
+      drawArcs();
+      return;
+    }
+    const onClick = e.before ? () => startBeforeAfter(e.before)
+      : e.dev ? () => { selectDev(e.dev); goToDev(developments.get(e.dev)); }
+      : e.id ? () => { setTab('contracts'); openContractDetail(e.id); }
       : e.board ? () => { if (!panel.hidden) clear(); contractsSub = 'board'; if (tab !== 'contracts') setTab('contracts'); else drawContracts(); } : null;
     toasts.show({ text: e.text, tone: e.tone, extra, onClick });
   };
@@ -1079,7 +1367,119 @@ async function boot() {
       b.setAttribute('aria-pressed', String(b.dataset.sub === contractsSub));
     });
     drawGuide();
+    drawArcs();
     if (openContract !== null && !panel.hidden) openContractDetail(openContract, false);
+  }
+  // ---------------- the Arcs tab (S): the stories, and the characters' inbox
+  function drawArcs() {
+    const A = contracts?.arcs;
+    if (!A) return;
+    if (tab === 'arcs' && arcsSub === 'inbox') { arcsFresh = Math.max(arcsFresh, A.unread); A.markRead(); } else arcsFresh = 0;
+    arcsBadge.hidden = !A.unread;
+    arcsBadge.textContent = A.unread;
+    const running = A.active.length;
+    document.getElementById('arcs-meta').textContent = running ? `${running} running` : '';
+    arcsTabs.querySelectorAll('[data-sub]').forEach((b) => {
+      b.textContent = b.dataset.sub === 'inbox' ? `Inbox${A.unread ? ` · ${A.unread} new` : ''}` : 'Stories';
+      b.setAttribute('aria-pressed', String(b.dataset.sub === arcsSub));
+    });
+    if (tab !== 'arcs') return;
+    const html = (() => { const d = document.createElement('div'); renderArcs(d, A, arcsSub, arcsFresh); return d.innerHTML; })();
+    if (arcsList.drawnHtml !== html) { arcsList.innerHTML = html; arcsList.drawnHtml = html; }
+  }
+  arcsTabs.onclick = (e) => {
+    const b = e.target.closest('[data-sub]');
+    if (!b) return;
+    arcsSub = b.dataset.sub;
+    drawArcs();
+  };
+  // A story's contract opens over the tab (Back returns here); "Show on the map" outlines its home area; a message
+  // opens its story.
+  arcsList.onclick = (e) => {
+    const a = e.target.closest('[data-contract]');
+    if (a) { e.preventDefault(); openContractDetail(+a.dataset.contract); return; }
+    const dv = e.target.closest('[data-dev]');
+    if (dv) { e.preventDefault(); selectDev(dv.dataset.dev); goToDev(developments.get(dv.dataset.dev)); return; }
+    const bf = e.target.closest('[data-before]');
+    if (bf) { startBeforeAfter(bf.dataset.before); return; }
+    const m = e.target.closest('[data-map]');
+    if (m) { showArcArea(m.dataset.map); return; }
+    const msg = e.target.closest('.arc-inbox [data-arc]');
+    if (msg) { arcsSub = 'stories'; drawArcs(); arcsList.querySelector(`.arc-card[data-arc="${msg.dataset.arc}"]`)?.scrollIntoView({ block: 'nearest' }); }
+  };
+  // ---------------- before / after (stage 9): a district's neighbourhood the day its arc began, left of a line
+  // you drag across the map, and today to its right. Developments begun since that day are left out on the
+  // before side (and the old buildings on their lots come back); each one switches as the line passes it.
+  const ba = { on: null, x: 0, sig: '', el: null, was3D: false };
+  const baUpdate = () => {
+    if (!ba.on) return;
+    if (building()) { endBeforeAfter(); return; }
+    const ids = developments.list.filter((d) => (d.day ?? 0) >= ba.on.since && map.project([d.lon, d.lat]).x < ba.x).map((d) => d.id);
+    const sig = ids.join(',');
+    if (sig === ba.sig) return;
+    ba.sig = sig;
+    setHiddenDevs(ids);
+    drawDevelopments(map, developments.list);
+  };
+  const endBeforeAfter = () => {
+    if (!ba.on) return;
+    map.off('move', baUpdate);
+    ba.el.remove();
+    ba.on = null;
+    ba.sig = '';
+    setHiddenDevs([]);
+    drawDevelopments(map, developments.list);
+    const pal = document.getElementById('palette');
+    if (pal.querySelector('[data-ba-done]')) { pal.innerHTML = ''; pal.hidden = true; }
+    if (!ba.was3D && is3D) setView(false);
+  };
+  const startBeforeAfter = (arc) => {
+    const d = contracts.arcs.districts.find((x) => x.arc === arc);
+    if (!d || building()) return;
+    endBeforeAfter();
+    if (!panel.hidden) clear();
+    if (tab) toggleTab(tab); // the whole map, so the line can cross it
+    ba.was3D = is3D;
+    if (!is3D) setView(true);
+    const box = map.getContainer();
+    ba.x = box.clientWidth / 2;
+    ba.el = document.createElement('div');
+    ba.el.className = 'ba-divider';
+    ba.el.innerHTML = `<span class="ba-tag before">Before · ${formatClock(d.since * 1440).replace(/ ·.*$/, '')}</span>
+      <span class="ba-tag after">Today</span><i class="ba-handle"></i>`;
+    box.appendChild(ba.el);
+    const place = () => { ba.el.style.left = `${ba.x}px`; };
+    place();
+    ba.el.onpointerdown = (e) => {
+      e.preventDefault();
+      ba.el.setPointerCapture(e.pointerId);
+      ba.el.onpointermove = (m) => {
+        const r = box.getBoundingClientRect();
+        ba.x = Math.max(0, Math.min(r.width, m.clientX - r.left));
+        place();
+        baUpdate();
+      };
+    };
+    ba.el.onpointerup = () => { ba.el.onpointermove = null; };
+    ba.on = d;
+    const pal = document.getElementById('palette');
+    pal.innerHTML = `<div class="ba-bar"><div><b>${esc(d.landmark)}: before and after</b>
+      <div class="soft">Drag the line across the map. Left of it, the neighbourhood when the story began; right of it, today.</div></div>
+      <button class="primary" data-ba-done>Done</button></div>`;
+    pal.hidden = false;
+    pal.querySelector('[data-ba-done]').onclick = endBeforeAfter;
+    map.on('move', baUpdate);
+    map.flyTo({ center: [d.lon, d.lat], zoom: 15.2, pitch: 55, bearing: 0, duration: 1500 });
+    baUpdate();
+  };
+  window.citydev.beforeAfter = startBeforeAfter;
+  function showArcArea(id) {
+    const A = contracts.arcs;
+    const zs = A.zonesOf(A.home(id));
+    showContractAreas(map, [[zs, 'area']], null);
+    const b = new maplibregl.LngLatBounds();
+    for (const z of zs) b.extend([zones.lon[z], zones.lat[z]]);
+    if (!b.isEmpty()) map.fitBounds(b, { padding: { top: 110, bottom: 80, left: fitLeft(), right: 80 }, maxZoom: 14.5, duration: 900 });
   }
   contractsTabs.onclick = (e) => {
     const b = e.target.closest('[data-sub]');
@@ -1093,12 +1493,23 @@ async function boot() {
     openContract = id;
     showContract(panel, contracts, c, {
       rail: railInfo(c),
-      onAttach: (pid) => { contracts.attach(id, pid, planProgress(pid) ?? 0); openContractDetail(id, false); },
+      onAttach: (pid) => {
+        if (contracts.attach(id, pid, planProgress(pid) ?? 0) && c.arc) { // an arc's characters react to the line's grade
+          const km = evalOf(plans.get(pid))?.km;
+          const all = km ? km.surface + km.elevated + km.tunnel : 0;
+          if (all) contracts.arcs.lineGrade(c, km.tunnel / all);
+        }
+        openContractDetail(id, false);
+      },
       onDetach: () => { contracts.detach(id); openContractDetail(id, false); },
       onTake: () => { if (contracts.take(id)) { contractsSub = 'held'; drawContracts(); openContractDetail(id, false); } },
       onAbandon: () => { contracts.abandon(id); contractsSub = 'done'; drawContracts(); openContractDetail(id, false); },
       onNegotiate: (lever) => { contracts.negotiate(id, lever); openContractDetail(id, false); },
       onClose: clear,
+      onArc: c.arc ? () => { clear(); arcsSub = 'stories'; setTab('arcs'); showArcArea(c.arc); } : null,
+      // Its development: open it, or (a partnership held without one) pick the site.
+      dev: c.dev && developments.get(c.dev) ? { label: 'Show the development', onClick: () => { selectDev(c.dev); goToDev(developments.get(c.dev)); } }
+        : c.family === 'partner' && c.status === 'active' ? { label: 'Pick the site', primary: true, onClick: () => startDevPick(c) } : null,
     });
     if (!fly) return;
     const nb = contracts.nb;
@@ -1108,7 +1519,9 @@ async function boot() {
       else if (network.get(c.line)) { setBusRoutes(map, network.routes, { selected: c.line }); network.get(c.line).dirs.forEach((d) => d.path.forEach((x) => b.extend(x))); }
     } else {
       const zonesOf = (set) => set.flatMap((n) => nb[n].zones);
-      const areas = c.family === 'commute' ? [[zonesOf(c.fromSet ?? [c.from]), 'from'], [zonesOf(c.toSet ?? [c.to]), 'to']] : [[nb[c.area].zones, 'area']];
+      const areas = c.family === 'commute' ? [[zonesOf(c.fromSet ?? [c.from]), 'from'], [zonesOf(c.toSet ?? [c.to]), 'to']]
+        : c.family === 'partner' || c.family === 'weekend' ? [[c.zones, 'area']] : c.family === 'connect' || c.family === 'civic' ? [[[c.site.zone], 'area']]
+        : c.family === 'gateway' ? [[gatewayZones(c.gates), 'area']] : c.family === 'jobs' || c.family === 'event' ? [[c.family === 'jobs' ? c.core : c.zones, 'to']] : [[nb[c.area].zones, 'area']];
       showContractAreas(map, areas, c.family === 'commute' ? [[nb[c.from].x, nb[c.from].y], [nb[c.to].x, nb[c.to].y]] : null);
       for (const [zs] of areas) for (const z of zs) b.extend([zones.lon[z], zones.lat[z]]);
     }
@@ -1116,7 +1529,7 @@ async function boot() {
   }
   // Standing badges in the top bar (SPEC §7.2): the four issuers; a click opens Contracts → Standing.
   const standingEl = document.getElementById('standing');
-  const SHORT = { city: 'City', metrolinx: 'Metrolinx', employers: 'Employers', community: 'Community' };
+  const SHORT = { city: 'City', metrolinx: 'Metrolinx', employers: 'Employers', community: 'Community', developers: 'Developers' };
   function drawStanding() {
     const html = Object.keys(SHORT).map((k) => {
       const v = Math.round(contracts.standing[k]);
@@ -1141,11 +1554,12 @@ async function boot() {
   // its part to the legend, above the map key.
   const densityRows = document.getElementById('density-options');
   densityRows.innerHTML = DENSITY_MODES.filter(Boolean).map((m) => `<button class="overlay-row" data-density="${m}"
-    aria-pressed="false"><i class="ov-swatch" style="background:${gradient(densityInfo(m).colours)}"></i><span>${densityInfo(m).label}</span></button>`).join('');
+    aria-pressed="false"><i class="ov-swatch" style="background:${gradient(densityInfo(m).colours)}"></i><span>${densityInfo(m).label}</span>${m === 'growth' ? '<kbd>G</kbd>' : ''}</button>`).join('');
   let density = null;
   const setDensityMode = (mode) => {
     density = mode;
     setDensity(map, mode);
+    setDevGrowth(map, mode === 'growth');
     if (!mode) clear();
     densityRows.querySelectorAll('[data-density]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.density === mode)));
     document.getElementById('density-legend').hidden = !mode;
@@ -1153,7 +1567,10 @@ async function boot() {
     const d = densityInfo(mode);
     document.getElementById('density-title').textContent = d.title;
     document.getElementById('density-scale').style.background = gradient(d.colours);
-    document.getElementById('density-max').textContent = `${d.max.toLocaleString('en-CA')}+`;
+    document.getElementById('density-min').textContent = d.ends[0];
+    document.getElementById('density-max').textContent = d.ends[1];
+    if (mode === 'value' || mode === 'valueChange') setLandValue(map, landValue);
+    if (mode === 'stranded') setStranded(map, contracts.stranded);
   };
   densityRows.onclick = (e) => {
     const b = e.target.closest('[data-density]');
@@ -1193,6 +1610,8 @@ async function boot() {
     const box = [[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]];
     const st = map.queryRenderedFeatures(box, { layers: STATION_LAYERS });
     if (st.length) return { station: st[0].properties.id };
+    const dev = map.queryRenderedFeatures(box, { layers: DEV_LAYERS });
+    if (dev.length) return { dev: dev[0].properties.dev };
     const ln = map.queryRenderedFeatures(box, { layers: [...LINE_LAYERS].reverse() });
     if (ln.length) return { line: ln[0].properties.line };
     const stop = map.queryRenderedFeatures(box, { layers: [BUS_STOP_LAYER] });
@@ -1204,6 +1623,7 @@ async function boot() {
     return null;
   };
   map.on('click', (e) => {
+    if (devPick) return pickClick(e);
     if (editor.active) return editor.click(e);
     if (railEditor.active) return railEditor.click(e);
     if (changeEditor.active) return changeEditor.click(e);
@@ -1213,12 +1633,14 @@ async function boot() {
       return zone === null ? clear() : selectZoneAt(zone);
     }
     if (h.station) selectStation(h.station);
+    else if (h.dev) selectDev(h.dev);
     else if (h.busStop) selectStop(h.busStop);
     else if (h.bus) selectBus(h.bus);
     else if (h.plan) selectPlan(h.plan);
     else selectLine(h.line);
   });
   map.on('mousemove', (e) => {
+    if (devPick) { map.getCanvas().style.cursor = 'crosshair'; return; }
     if (editor.active) return editor.hover(e);
     if (railEditor.active) return railEditor.hover(e);
     if (changeEditor.active) return changeEditor.hover(e);
@@ -1230,18 +1652,21 @@ async function boot() {
       if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : changeEditor).undo(); }
       return;
     }
+    if (e.key === 'Escape' && ba.on) { endBeforeAfter(); return; }
     if (e.key === 'Escape') clear();
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'b' || e.key === 'B') newRoute();
     if (e.key === 'v' || e.key === 'V') setView(!is3D);
     if (e.key === 'l' || e.key === 'L') toggleTab('lines');
     if (e.key === 'c' || e.key === 'C') toggleTab('contracts');
+    if (e.key === 's' || e.key === 'S') toggleTab('arcs');
     if (e.key === 'o' || e.key === 'O') toggleTab('overlays');
     if (e.key === 'f' || e.key === 'F') toggleTab('finance');
     if (e.key === 'a' || e.key === 'A') toggleTab('agency');
     if (e.key === 'n' || e.key === 'N') toggleCalls();
     if (e.key === 'd' || e.key === 'D') cycleDensity();
     if (e.key === 't' || e.key === 'T') toggleTraffic();
+    if (e.key === 'g' || e.key === 'G') setDensityMode(density === 'growth' ? null : 'growth');
   });
 
   // ---------------- 2D / 3D
@@ -1252,6 +1677,7 @@ async function boot() {
     viewBtn.title = three ? 'Flat view (V). Right-drag to tilt and turn' : '3D view with buildings (V)';
     map.setLayoutProperty('buildings-3d', 'visibility', three ? 'visible' : 'none');
     map.setLayoutProperty('building', 'visibility', three ? 'none' : 'visible');
+    setDevView(map, three);
     if (three) {
       // A sky past the horizon once the camera tilts low, hazing the far ground into it.
       map.setSky({ 'sky-color': '#cfe0ea', 'horizon-color': '#f4efe6', 'fog-color': '#f4efe6', 'sky-horizon-blend': 0.6,
@@ -1276,6 +1702,8 @@ async function boot() {
   const btnPause = document.getElementById('btn-pause');
   status.textContent = 'Settling 2.8 million people into their homes…';
   sim = new Worker(new URL('./sim/worker.js', import.meta.url), { type: 'module' });
+  // People already in developments move back in before the first day is planned.
+  sim.postMessage({ type: 'develop', devs: developments.list.filter((d) => d.state === 'open').map((d) => developments.target(d)) });
   // The fare policy from the start. A change left waiting for midnight is in effect after a reload (the game
   // clock isn't saved, so the night has passed).
   if (finance.pendingFares) {
@@ -1283,6 +1711,7 @@ async function boot() {
     finance.fares = finance.pendingFares; finance.pendingFares = null; finance.save(); faresPanel.refresh();
   }
   sim.postMessage({ type: 'fares', policy: finance.fares, now: true });
+  sim.postMessage({ type: 'settings', dest: settings.dest });
   window.citydev.sim = sim; // console: citydev.sim.postMessage({ type: 'speed', value: 2000 }) to test ahead
   let simInfo = null;
   let movers = null;
@@ -1324,6 +1753,8 @@ async function boot() {
       setSpeed();
       applyNetwork(); // the saved routes start running, lines closed for works run in pieces
       syncWorks();
+      sim.postMessage({ type: 'access', centres: contracts.centresForAccess() }); // land value, job centres
+      sim.postMessage({ type: 'events', events: contracts.eventsForSim() });
       sendView();
     } else if (m.type === 'frame' && simInfo) {
       clock.textContent = formatClock(m.minute);
@@ -1331,7 +1762,8 @@ async function boot() {
       movers.update(m);
       if (m.calls?.length) callLabels.show(m.calls);
       const n = (x) => Math.round(x).toLocaleString('en-CA');
-      status.textContent = `${n(m.travelling)} people on the move · ${n(m.onTransit)} on transit · ${m.trains.n} trains running`;
+      const ev = contracts?.nextEvent(today);
+      status.textContent = `${ev ? `Event: ${ev} · ` : ''}${n(m.travelling)} people on the move · ${n(m.onTransit)} on transit · ${m.trains.n} trains running`;
     } else if (m.type === 'stats') {
       lastStats = m;
       liveMoney = m.money;
@@ -1351,12 +1783,26 @@ async function boot() {
       finance.book(m);
       today = m.day + 1;
       projectDay();
+      landDay();
       showMoney();
       faresPanel.refresh();
     } else if (m.type === 'project') {
       if (m.req === projectReq && editor.active) { contracts.applyProjection(m.out, m.theta); drawContracts(); }
+    } else if (m.type === 'developed') {
+      // People moved into developments: zones' residents and jobs (real people) changed.
+      for (const [z, r, j] of m.zones) {
+        zones.residents[z] += r;
+        zones.jobsTotal[z] += j;
+      }
+      landValue.refreshWorth();
+      refreshZones(map, zones);
+    } else if (m.type === 'access') {
+      landValue.setAccess(m, plannedStations());
+      contracts.setReach(m.centres);
+      if (density === 'value' || density === 'valueChange') setLandValue(map, landValue);
     } else if (m.type === 'trips') {
       contracts.onTrips(m);
+      if (density === 'stranded') setStranded(map, contracts.stranded);
     } else if (m.type === 'fares') {
       contracts.fareChanged(finance.fares, m.applied);
       finance.fares = m.applied;

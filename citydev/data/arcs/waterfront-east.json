@@ -1,0 +1,56 @@
+{
+  "id": "waterfront-east",
+  "title": "Waterfront East",
+  "lead": "city",
+  "areas": {
+    "quay": ["St Lawrence-East Bayfront-The Islands"],
+    "portlands": ["South Riverdale"]
+  },
+  "home": "quay",
+  "cast": { "ward": "Spadina-Fort York", "place": "Queens Quay East", "developer": "Kestrel Urban",
+    "residents": "East Bayfront Residents" },
+  "trigger": { "any": [ { "arcDone": ["port-lands"] }, { "standing": { "city": 60 } } ] },
+  "first": "link",
+  "steps": {
+    "link": {
+      "title": "The missing link",
+      "contracts": [
+        { "family": "jobs", "area": "quay", "near": { "lon": -79.365, "lat": 43.644, "km": 0.8 },
+          "name": "Queens Quay East", "issuer": "city", "title": "The missing link: reach Queens Quay East" }
+      ],
+      "next": { "strong": "quayside", "met": "quayside", "poor": "quayside" }
+    },
+    "quayside": {
+      "title": "Quayside",
+      "contracts": [
+        { "family": "connect", "area": "quay", "use": "mixed", "homes": 3000, "jobs": 2000, "name": "Quayside",
+          "firm": "Kestrel Urban", "site": { "lon": -79.364, "lat": 43.644 },
+          "target": "min(0.9, ceil(now + 0.3, 0.05))", "difficulty": 4 }
+      ],
+      "next": { "strong": "weekend", "met": "weekend", "poor": "weekend" }
+    },
+    "weekend": {
+      "title": "The weekend test",
+      "contracts": [
+        { "family": "weekend", "place": "Cherry Beach", "issuer": "city", "title": "Weekends on the eastern waterfront" },
+        { "family": "event", "venue": "Scotiabank Arena" }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Waterfront East", "site": { "lon": -79.362, "lat": 43.644 }, "skyline": "Quayside",
+    "standing": { "city": 15 }, "strongStanding": { "city": 25 } },
+  "messages": {
+    "start": { "who": "councillor", "text": "The streetcar tracks on Queens Quay stop at Bay Street. The neighbourhood doesn't. Can we fix that?" },
+    "link.start": { "who": "mayor", "text": "The eastern waterfront has waited thirty years for transit. The City would like it to wait less." },
+    "link.strong": { "who": "councillor", "text": "I walked from Union to Sugar Beach and the streetcar beat me. That has never happened before." },
+    "link.poor": { "who": "chair", "text": "We were promised a link. We got a sign that says one is coming." },
+    "quayside.start": { "who": "developer", "text": "Quayside: 3,000 homes, offices, no parking to speak of. It only works if transit does." },
+    "quayside.strong": { "who": "developer", "text": "Most of Quayside doesn't own a car. The bankers were sure that couldn't happen." },
+    "quayside.poor": { "who": "developer", "text": "We've had to add a parking garage. Nobody is happy about it." },
+    "weekend.start": { "who": "mayor", "text": "Summer on the waterfront: beaches, a big game, everyone at once. Let's see if it holds." },
+    "weekend.strong": { "who": "mayor", "text": "Thirty thousand people on the waterfront and the trains kept up. Frame that." },
+    "weekend.poor": { "who": "councillor", "text": "The beach was lovely. The two-hour wait to leave it was not." },
+    "finale": { "who": "mayor", "text": "The eastern waterfront is part of the city now, not a postcard of it." }
+  }
+}

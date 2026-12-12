@@ -1,0 +1,117 @@
+{
+  "template": "industrial",
+  "find": "industrial",
+  "title": "{place}: homes on the old lots",
+  "lead": "developers",
+  "home": "home",
+  "cast": {
+    "place": "{place}",
+    "ward": "{place}",
+    "residents": "{place} residents' association"
+  },
+  "first": "homes",
+  "steps": {
+    "homes": {
+      "title": "Warehouses into homes",
+      "contracts": [
+        {
+          "family": "connect",
+          "area": "home",
+          "use": "homes",
+          "homes": 1500,
+          "name": "{place} Yards",
+          "site": "$site"
+        }
+      ],
+      "next": {
+        "strong": "feeder",
+        "met": "feeder",
+        "poor": "feeder"
+      }
+    },
+    "feeder": {
+      "title": "A way to {dest}",
+      "contracts": [
+        {
+          "family": "commute",
+          "from": "home",
+          "to": "dest",
+          "title": "{place} to {dest}"
+        }
+      ],
+      "next": {
+        "strong": "coverage",
+        "met": "coverage",
+        "poor": "coverage"
+      }
+    },
+    "coverage": {
+      "title": "Buses on every street",
+      "contracts": [
+        {
+          "family": "coverage",
+          "area": "home",
+          "title": "Frequent service in {place}"
+        }
+      ],
+      "next": {
+        "strong": null,
+        "met": null,
+        "poor": null
+      }
+    }
+  },
+  "finale": {
+    "landmark": "{place}",
+    "site": "$site",
+    "skyline": "{place} Yards",
+    "standing": {
+      "developers": 10
+    },
+    "strongStanding": {
+      "developers": 20
+    }
+  },
+  "messages": {
+    "start": {
+      "who": "developer",
+      "text": "{place} is warehouses and parking lots, and the cheapest land in reach of the city. We'd like to build homes."
+    },
+    "homes.start": {
+      "who": "developer",
+      "text": "Fifteen hundred homes where the trucks used to load. People will need a way out."
+    },
+    "homes.strong": {
+      "who": "developer",
+      "text": "Sold out. The warehouse next door wants to sell too."
+    },
+    "homes.poor": {
+      "who": "developer",
+      "text": "Slow. Buyers don't want to live where the trucks go."
+    },
+    "feeder.start": {
+      "who": "chair",
+      "text": "We moved in, and most of us work in {dest}. Get us there."
+    },
+    "feeder.strong": {
+      "who": "chair",
+      "text": "Twenty minutes to {dest}. Nobody here drives to work any more."
+    },
+    "feeder.poor": {
+      "who": "chair",
+      "text": "We drive. There's no other way out of here."
+    },
+    "coverage.start": {
+      "who": "councillor",
+      "text": "{place} has new streets and old bus routes. Fix that."
+    },
+    "coverage.strong": {
+      "who": "chair",
+      "text": "A bus on every street. It feels like a neighbourhood now."
+    },
+    "finale": {
+      "who": "councillor",
+      "text": "{place} was warehouses. Now people live there."
+    }
+  }
+}

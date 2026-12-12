@@ -288,6 +288,9 @@ kbd {
 .tool-card:hover { background: #f5efe5; }
 .tool-card b { display: flex; align-items: center; font-weight: 800; }
 .tool-card span { color: var(--ink-soft); font-size: 12px; line-height: 1.35; }
+.set-label { margin: 2px 2px 8px; color: var(--ink-soft); font-size: 12px; line-height: 1.35; }
+#settings-dest { display: flex; flex-direction: column; gap: 6px; }
+#settings-dest .tool-card[aria-pressed="true"] { border-color: var(--ink); background: #efe6d8; }
 .overlay-row {
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px 6px;
   border: 0; border-radius: 9px; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer;
@@ -502,6 +505,7 @@ kbd {
 .ct-tag.mandate { background: #ece2f6; color: #6b3fa0; }
 .ct-tag.conflict { background: #fbe6d6; color: #a8541c; }
 .ct-tag.good { background: #e1f0e3; color: #2f6b3a; }
+.ct-tag.arc { background: #f6e7c4; color: #7a5410; }
 .ct-card.mandate { border-color: #cdb8e6; }
 .ct-levers { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 4px 0 8px; }
 .ct-levers button { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; text-align: left; cursor: pointer;
@@ -509,6 +513,14 @@ kbd {
 .ct-levers button:hover:not(:disabled) { border-color: #c9bfae; background: #fff; }
 .ct-levers button:disabled { opacity: 0.45; cursor: default; }
 .ct-levers small { color: var(--ink-soft); font-size: 11px; }
+/* The partnership design palette (M6 stage 4) */
+.dz-opts { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.dz-opts button { padding: 5px 10px; border: 1px solid #e3d9c9; border-radius: 9px; background: #fffdf9; font: inherit;
+  font-size: 12px; color: var(--ink); cursor: pointer; }
+.dz-opts button:hover { border-color: #c9bfae; background: #fff; }
+.dz-opts button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.dz-range { width: 100%; margin: 2px 0 6px; }
+#info .section .dz-budget { float: right; text-transform: none; letter-spacing: 0; }
 .ct-answer.accept { color: #2f6b3a; } .ct-answer.half { color: #a8641c; } .ct-answer.decline { color: #b5483b; }
 #info dd small { display: block; font-weight: 400; color: var(--ink-soft); font-size: 11px; }
 #info .section small { font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--ink-soft); margin-left: 6px; }
@@ -631,3 +643,45 @@ button.toast { cursor: pointer; }
 .ct-tag.rail { background: #dfe9f3; color: #2c5f86; }
 .ct-attach { display: flex; gap: 6px; margin: 6px 0; }
 .ct-attach select { flex: 1; min-width: 0; font: inherit; padding: 3px 4px; border: 1px solid #e0d6c8; border-radius: 6px; background: #fffaf2; }
+
+/* The Arcs tab (M6 stage 7): stories as timelines, and the characters' inbox. */
+.arc-card { border: 1px solid var(--line, #e6ddd0); border-radius: 10px; padding: 10px 12px; margin: 0 0 10px; background: #fffdf9; }
+.arc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.arc-head h3 { margin: 0; font-size: 15px; }
+.arc-quote { display: flex; gap: 8px; margin: 8px 0; padding: 0; font-size: 12.5px; color: var(--ink); }
+.arc-quote cite { display: block; font-style: normal; font-size: 11px; color: var(--ink-soft); margin-top: 2px; }
+.arc-steps { list-style: none; margin: 6px 0 4px; padding: 0 0 0 10px; border-left: 2px solid #eadfcd; }
+.arc-steps > li { margin: 0 0 8px; padding-left: 6px; font-size: 12.5px; }
+.arc-steps > li.now { font-weight: 700; }
+.arc-steps ul { margin: 3px 0 0; padding-left: 16px; font-weight: 400; }
+.arc-step { display: flex; gap: 6px; align-items: baseline; }
+.arc-grade { padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #f1ebe1; color: var(--ink-soft); }
+.arc-grade.strong { background: #e1f0e3; color: #2f6b3a; }
+.arc-grade.met { background: #e7eef6; color: #2c5f86; }
+.arc-grade.poor { background: #fbe6d6; color: #a8541c; }
+.arc-grade.now { background: #f6e7c4; color: #7a5410; }
+.arc-face { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-style: normal;
+  font-size: 10.5px; font-weight: 800; color: #fff; background: #8a7a66; }
+.arc-face.city { background: #6b3fa0; } .arc-face.metrolinx { background: #2c5f86; } .arc-face.employers { background: #0c8599; }
+.arc-face.community { background: #2f8a4a; } .arc-face.developers { background: #b06a12; }
+.arc-inbox { list-style: none; margin: 0; padding: 0; }
+.arc-inbox li { display: flex; gap: 8px; padding: 8px 4px; border-bottom: 1px solid #f0e8dc; cursor: pointer; font-size: 12.5px; }
+.arc-inbox li.unread { background: #fff7e6; }
+.arc-inbox p { margin: 2px 0; }
+.arc-card .soft, .arc-inbox .soft { color: var(--ink-soft); }
+.arc-from .soft, .arc-inbox .soft { font-size: 11px; }
+.arc-card.district { background: #fffaf0; }
+.arc-card.district.strong { border-color: #e9c15a; }
+.arc-card details summary { cursor: pointer; font-size: 12px; font-weight: 700; color: var(--ink-soft); margin: 4px 0; }
+
+/* before / after (stage 9): a line dragged across the map; the palette holds its controls */
+.ba-divider { position: absolute; top: 0; bottom: 0; width: 28px; margin-left: -14px; z-index: 2; cursor: ew-resize; touch-action: none; }
+.ba-divider::before { content: ''; position: absolute; top: 0; bottom: 0; left: 13px; width: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(60, 45, 25, 0.35); }
+.ba-handle { position: absolute; top: 50%; left: 2px; width: 24px; height: 24px; margin-top: -12px; border-radius: 50%;
+  background: #fff; box-shadow: var(--shadow); }
+.ba-handle::before { content: '‹ ›'; position: absolute; inset: 0; display: grid; place-items: center; font: 700 12px/1 system-ui, sans-serif; color: var(--ink-soft); }
+.ba-tag { position: absolute; top: 96px; white-space: nowrap; padding: 3px 8px; border-radius: 4px; background: var(--card); box-shadow: var(--shadow);
+  font-size: 12px; font-weight: 700; color: var(--ink); }
+.ba-tag.before { right: 20px; }
+.ba-tag.after { left: 20px; }
+.ba-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }

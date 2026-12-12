@@ -1,0 +1,67 @@
+{
+  "id": "scarborough-centre",
+  "title": "Scarborough Centre",
+  "lead": "metrolinx",
+  "areas": {
+    "centre": ["Bendale-Glen Andrew"],
+    "central": ["Woburn North", "Dorset Park", "Bendale South", "Golfdale-Cedarbrae-Woburn"],
+    "downtown": ["Yonge-Bay Corridor", "St Lawrence-East Bayfront-The Islands", "Bay-Cloverhill"]
+  },
+  "home": "centre",
+  "cast": { "ward": "Scarborough Centre", "place": "Scarborough Centre", "employer": "Head of human resources, Lakeport Financial",
+    "residents": "Scarborough Centre Residents' Alliance" },
+  "trigger": { "any": [ { "arcDone": ["golden-mile"] }, { "carCommute": { "from": "centre", "to": "downtown", "min": 500 } } ] },
+  "first": "commute",
+  "steps": {
+    "commute": {
+      "title": "The long commute",
+      "contracts": [
+        { "family": "commute", "from": "centre", "to": "downtown", "issuer": "employers", "maxMin": 60,
+          "title": "Scarborough Centre to the Financial District in an hour" }
+      ],
+      "next": { "strong": "buses", "met": "buses", "poor": "buses" }
+    },
+    "buses": {
+      "title": "The bus network",
+      "contracts": [
+        { "family": "coverage", "area": "central", "title": "Frequent buses across central Scarborough" },
+        { "family": "commute", "from": "central", "to": "centre", "issuer": "community", "maxMin": 25,
+          "title": "Feeder buses to Scarborough Centre" }
+      ],
+      "next": { "strong": "subway", "met": "subway", "poor": "motion" }
+    },
+    "motion": {
+      "title": "Council steps in",
+      "standing": { "metrolinx": -5 },
+      "contracts": [
+        { "family": "coverage", "area": "central", "issuer": "city", "mandate": true, "pay": 0.5, "deadline": 6,
+          "title": "Council motion: buses for central Scarborough" }
+      ],
+      "next": { "strong": "subway", "met": "subway", "poor": "subway" }
+    },
+    "subway": {
+      "title": "The subway question",
+      "contracts": [
+        { "family": "commute", "from": "centre", "to": "downtown", "order": true, "project": "Scarborough Subway Extension",
+          "mode": "subway", "km": 8 }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Scarborough Centre", "site": { "lon": -79.257, "lat": 43.775 }, "skyline": "Scarborough Centre",
+    "standing": { "metrolinx": 15 }, "strongStanding": { "metrolinx": 25 }, "opens": ["sheppard-east"] },
+  "messages": {
+    "start": { "who": "councillor", "text": "Scarborough Centre was meant to be a downtown of its own. Right now it's a mall with a very long bus ride attached." },
+    "commute.start": { "who": "executive", "text": "Half our staff drive in from Scarborough Centre, and it takes them over an hour. Get them here on transit in an hour and we'll fund it." },
+    "commute.strong": { "who": "executive", "text": "Our Scarborough people are on the train now, and on time. We noticed." },
+    "commute.poor": { "who": "executive", "text": "They're still driving. Some of them have stopped coming in at all." },
+    "buses.start": { "who": "chair", "text": "The centre needs the neighbourhoods around it. Frequent buses, please, not every twenty minutes." },
+    "buses.strong": { "who": "chair", "text": "A bus every few minutes, to the centre and back. It feels like a city now." },
+    "buses.poor": { "who": "councillor", "text": "Scarborough has been a transit desert for decades. Council has run out of patience." },
+    "motion.start": { "who": "councillor", "text": "Council has voted. Central Scarborough gets its buses, and Metrolinx gets the bill for waiting." },
+    "subway.start": { "who": "aide", "text": "The minister has ordered the Scarborough Subway Extension. A subway, an LRT or a busway: whatever meets the target. Under budget, you keep the rest." },
+    "subway.strong": { "who": "councillor", "text": "Scarborough waited forty years for this. It was worth it." },
+    "subway.poor": { "who": "aide", "text": "The minister would like to know where the money went, and where the riders are." },
+    "finale": { "who": "director", "text": "Scarborough Centre is a real centre now: a skyline, jobs, and trains to everywhere." }
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "template": "employment",
+  "find": "employment",
+  "title": "{place} grows",
+  "lead": "employers",
+  "home": "home",
+  "cast": {
+    "place": "{place}",
+    "ward": "{place}",
+    "employer": "Head of operations, a {place} employer",
+    "residents": "{place} Business Association"
+  },
+  "first": "access",
+  "steps": {
+    "access": {
+      "title": "Hiring from across the city",
+      "contracts": [
+        {
+          "family": "jobs",
+          "area": "home",
+          "name": "{place}"
+        }
+      ],
+      "next": {
+        "strong": "offices",
+        "met": "offices",
+        "poor": "offices"
+      }
+    },
+    "offices": {
+      "title": "Offices by {station}",
+      "contracts": [
+        {
+          "family": "connect",
+          "area": "home",
+          "use": "offices",
+          "jobs": 3000,
+          "name": "{place} Exchange",
+          "site": "$site"
+        }
+      ],
+      "next": {
+        "strong": "relief",
+        "met": "relief",
+        "poor": "relief"
+      }
+    },
+    "relief": {
+      "title": "Room on {lineName}",
+      "contracts": [
+        {
+          "family": "relief",
+          "line": "$line"
+        }
+      ],
+      "next": {
+        "strong": null,
+        "met": null,
+        "poor": null
+      }
+    }
+  },
+  "finale": {
+    "landmark": "{place}",
+    "site": "$site",
+    "skyline": "{place} Exchange",
+    "standing": {
+      "employers": 10
+    },
+    "strongStanding": {
+      "employers": 20
+    }
+  },
+  "messages": {
+    "start": {
+      "who": "executive",
+      "text": "We're growing faster than we can hire. Half the people we interview can't get here by transit."
+    },
+    "access.start": {
+      "who": "executive",
+      "text": "Get more of the city within reach of {place} and we'll fill the jobs we have."
+    },
+    "access.strong": {
+      "who": "executive",
+      "text": "Applications doubled. Some came from the far side of the city."
+    },
+    "access.poor": {
+      "who": "executive",
+      "text": "We still hire from the next street over. The rest drive or say no."
+    },
+    "offices.start": {
+      "who": "executive",
+      "text": "Three thousand more jobs, a short walk from {station}. Fill the building and the rest of the block follows."
+    },
+    "offices.strong": {
+      "who": "executive",
+      "text": "Fully let before the lobby was finished."
+    },
+    "offices.poor": {
+      "who": "executive",
+      "text": "Floors sit empty. Tenants asked how their staff would get here."
+    },
+    "relief.start": {
+      "who": "director",
+      "text": "{lineName} is full at {station} every morning now. The new jobs did that."
+    },
+    "relief.strong": {
+      "who": "director",
+      "text": "Rush hour at {station} is crowded, not crushed. That's a good day for us."
+    },
+    "relief.poor": {
+      "who": "councillor",
+      "text": "People let two trains go by at {station}. They've started driving again."
+    },
+    "finale": {
+      "who": "councillor",
+      "text": "{place} used to be somewhere you drove through. Now it's where people work."
+    }
+  }
+}

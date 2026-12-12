@@ -2,7 +2,7 @@
 // cards with a now-vs-target meter; your standing with each issuer; and a contract's details (in the dock's
 // details panel) with its terms, negotiation and Take or Abandon.
 
-import { FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from '../game/contractdata.js';
+import { EVENTS, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from '../game/contractdata.js';
 import { money } from '../game/finance.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -13,7 +13,7 @@ const familyLabel = (c) => (c.rail ? `Rapid transit · ${c.family === 'relief' ?
 
 const STATUS = {
   offered: (c) => (c.guided ? `${checks(c.deadline)} once taken` : `Expires in ${checks(c.expiresIn)}`),
-  active: (c) => `${checks(c.checksLeft)} to reach the target`,
+  active: (c) => (c.family === 'event' ? `On ${c.when}` : `${checks(c.checksLeft)} to reach the target`),
   sustaining: (c) => (c.warned ? 'Below target: one more week to recover' : `Sustaining: ${checks(c.sustainLeft)} left`),
   completed: () => 'Completed',
   failed: (c) => `Failed: ${c.why}`,
@@ -39,8 +39,10 @@ function meter(C, c) {
 // A card: who and what, the title and pay, the meter, now vs target and where it stands.
 function tags(C, c) {
   const t = [];
+  if (c.arc) t.push(`<span class="ct-tag arc" title="A step in the ${esc(c.arcTitle)} story">${esc(c.arcTitle)}</span>`);
   if (c.order) t.push('<span class="ct-tag mandate">Provincial order · no slot</span>');
-  else if (c.mandate) t.push('<span class="ct-tag mandate">Council motion · no slot</span>');
+  else if (c.family === 'event') t.push('<span class="ct-tag mandate">City order · no slot</span>');
+  else if (c.mandate) t.push(`<span class="ct-tag mandate">${c.arc ? 'Mandate' : 'Council motion'} · no slot</span>`);
   if (c.grant && !c.order) t.push(`<span class="ct-tag rail">${money(c.grant)} capital grant</span>`);
   if (c.attached) t.push('<span class="ct-tag good">Project attached</span>');
   if (c.guided) t.push('<span class="ct-tag guided">Guided · no slot · no penalty</span>');
@@ -131,7 +133,7 @@ function grantSection(c, rail) {
 }
 
 // A contract's details, in the dock's details panel.
-export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onClose, rail, onAttach, onDetach }) {
+export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onClose, rail, onAttach, onDetach, dev, onArc }) {
   const p = c.pay;
   const rival = c.status === 'offered' && C.board.find((o) => o.id === c.conflictWith);
   const left = NEGOTIATE.counters - (c.counters ?? 0);
@@ -143,10 +145,15 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
     <h2>${esc(c.title)}</h2>
     <div class="kind">${STATUS[c.status](c)}</div>
     ${tags(C, c)}
-    ${c.order ? `<p class="note">The Province ordered this project, with its funding attached. It takes no slot and can't be
+    ${c.arc ? `<p class="note">A step in the <a href="#" data-act="arc">${esc(c.arcTitle)}</a> story: how it goes decides what comes next.</p>` : ''}
+    ${c.order ? `<p class="note">${c.project ? `The Province's ${esc(c.project)} proposal: it is judged on the result, so the mode and
+      route are yours, and any line that meets the target counts. ` : ''}The Province ordered this project, with its funding attached. It takes no slot and can't be
       refused or abandoned; missing the deadline keeps the money but costs Metrolinx standing ${RAIL.order.fail.metrolinx} and City
       ${RAIL.order.fail.city}.</p>` : ''}
-    ${c.mandate && !c.order ? `<p class="note">Council passed this motion. It takes no slot and can't be refused or abandoned;
+    ${c.family === 'event' ? `<p class="note">The City expects you to carry the crowd. It takes no slot and can't be refused;
+      it is judged on the event day (fans' trips home that end after midnight count too), paid in full if met, and
+      missing it costs City standing ${EVENTS.fail.city} and Community ${EVENTS.fail.community}.</p>` : ''}
+    ${c.mandate && !c.order && c.family !== 'event' ? `<p class="note">Council passed this motion. It takes no slot and can't be refused or abandoned;
       failing it costs City standing ${MOTION.fail.city} and Community ${MOTION.fail.community}.</p>` : ''}
     ${rival ? `<p class="note">Taking this withdraws "${esc(rival.title)}" from ${ISSUERS[rival.issuer].label}, and costs
       ${-STANDING.conflictLost} standing with them.</p>` : ''}
@@ -154,13 +161,18 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
     <p class="ct-target">${esc(C.targetText(c))}.</p>
     ${meter(C, c)}
     <dl>
-      <dt>When the offer came</dt><dd>${C.valueText(c, c.start)}</dd>
+      ${c.family === 'event' ? '' : `<dt>When the offer came</dt><dd>${C.valueText(c, c.start)}</dd>`}
       ${c.family === 'commute' ? `<dt>Commuters on that trip</dt><dd>${Math.round(c.commuters).toLocaleString('en-CA')}</dd>` : ''}
       ${c.family === 'share' ? `<dt>Weekday trips there</dt><dd>${Math.round(c.trips).toLocaleString('en-CA')}</dd>` : ''}
+      ${c.family === 'weekend' ? `<dt>Weekend trips there a day</dt><dd>${Math.round(c.trips).toLocaleString('en-CA')}</dd>` : ''}
       ${c.history?.length ? `<dt>Weekly results</dt><dd>${c.history.map((x) => C.valueText(c, x)).join(' · ')}</dd>` : ''}
     </dl>
     <div class="section">Terms</div>
-    <dl>
+    ${c.family === 'event' ? `<dl>
+      <dt>Event</dt><dd>${esc(c.when)}</dd>
+      <dt>Fans</dt><dd>about ${Math.round(c.fans).toLocaleString('en-CA')}${c.fansCounted ? ` (${Math.round(c.fansCounted).toLocaleString('en-CA')} trips counted)` : ''}</dd>
+      <dt class="total">Paid if met</dt><dd class="total">${money(p.total)}</dd>
+    </dl>` : `<dl>
       <dt>Reach the target within</dt><dd>${weeksYears(c.deadline)}</dd>
       <dt>Then keep it for</dt><dd>${weeksYears(c.sustain)}</dd>
       <dt>Advance, on taking</dt><dd>${money(p.advance)}</dd>
@@ -173,9 +185,9 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
       ${c.clawback ? `<dt>Clawed back</dt><dd class="neg">${money(-c.clawback)}</dd>` : ''}
     </dl>
     <p class="note" title="Pay = gap × unit value × issuer weight (SPEC §7.10)">Pay: ${Math.round(c.gap).toLocaleString('en-CA')}
-      ${c.family === 'coverage' ? 'residents' : c.family === 'share' ? 'trips a day' : 'people'} to gain ×
+      ${c.family === 'coverage' ? (c.sites ? 'people' : 'residents') : c.family === 'share' || c.family === 'weekend' ? 'trips a day' : c.family === 'gateway' ? 'people a day fewer driving in' : c.family === 'jobs' ? 'residents brought within reach' : c.family === 'partner' ? 'homes' : c.family === 'connect' ? 'people riding at the target' : c.family === 'civic' ? 'pupils\' seats' : 'people'} to gain ×
       ${money(c.unit ?? FAMILIES[c.family].unit)} × ${(c.issuerWeight ?? ISSUERS[c.issuer].weight).toFixed(2)} (${ISSUERS[c.issuer].label},
-      with your standing)${c.order ? ` × ${RAIL.order.payShare}` : c.mandate ? ` × ${MOTION.payShare}` : ''}.</p>
+      with your standing)${c.order ? ` × ${RAIL.order.payShare}` : c.mandate ? ` × ${MOTION.payShare}` : ''}.</p>`}
     ${c.grant ? grantSection(c, rail) : ''}
     ${negotiable ? `<div class="section">Negotiate <small>${left} of ${NEGOTIATE.counters} counters left · standing ${Math.round(C.standing[c.issuer])}</small></div>
       ${c.answer ? `<p class="note ct-answer ${c.answer.answer}">${ISSUERS[c.issuer].label}: ${said[c.answer.answer]} on
@@ -183,13 +195,16 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
       <div class="ct-levers">${Object.entries(NEGOTIATE.levers).map(([k, L]) => `<button data-lever="${k}"${left > 0 ? '' : ' disabled'}
         title="${L.detail}"><b>${L.label}</b><small>${L.detail}</small></button>`).join('')}</div>` : ''}
     <div class="actions">
+      ${dev ? `<button data-act="dev"${dev.primary ? ' class="primary"' : ''}>${esc(dev.label)}</button>` : ''}
       ${c.status === 'offered' ? `<button data-act="take" class="primary"${C.slotsFree > 0 ? '' : ' disabled title="All your contract slots are in use"'}>Take · ${money(p.advance)} now</button>` : ''}
       ${(c.status === 'active' || c.status === 'sustaining') && !c.mandate ? '<button data-act="abandon" class="danger">Abandon</button>' : ''}
     </div>
     ${c.status === 'offered' && C.slotsFree <= 0 ? `<p class="note">All ${C.slots} contract slots are in use.</p>` : ''}`;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
+  panel.querySelector('[data-act="arc"]')?.addEventListener('click', (e) => { e.preventDefault(); onArc?.(); });
   panel.querySelector('[data-act="take"]')?.addEventListener('click', onTake);
+  panel.querySelector('[data-act="dev"]')?.addEventListener('click', () => dev.onClick());
   panel.querySelector('[data-act="attach"]')?.addEventListener('click', () => onAttach(panel.querySelector('[data-attach]').value));
   panel.querySelector('[data-act="detach"]')?.addEventListener('click', onDetach);
   panel.querySelectorAll('[data-lever]').forEach((b) => { b.onclick = () => onNegotiate(b.dataset.lever); });

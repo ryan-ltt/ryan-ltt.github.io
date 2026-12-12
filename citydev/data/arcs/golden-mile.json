@@ -1,0 +1,64 @@
+{
+  "id": "golden-mile",
+  "title": "Golden Mile",
+  "lead": "developers",
+  "areas": {
+    "golden": ["Clairlea-Birchmount", "Wexford/Maryvale"],
+    "north": ["Wexford/Maryvale"],
+    "south": ["Clairlea-Birchmount"]
+  },
+  "home": "golden",
+  "cast": { "ward": "Scarborough Southwest", "place": "the Golden Mile", "developer": "Kestrel Urban",
+    "employer": "Director of operations, Birchmount Health", "residents": "Golden Mile Community Council" },
+  "trigger": { "yearMin": 2, "ridership": { "line": "L5", "min": 150000 }, "landValueRise": { "area": "golden", "pct": 5 } },
+  "first": "plaza",
+  "steps": {
+    "plaza": {
+      "title": "The first plaza redevelops",
+      "contracts": [ { "family": "partner", "area": "golden", "line": "L5" } ],
+      "next": { "strong": "plazas", "met": "plazas", "poor": "plazas" }
+    },
+    "plazas": {
+      "title": "The second and third plazas",
+      "contracts": [
+        { "family": "partner", "area": "golden", "line": "L5" },
+        { "family": "partner", "area": "golden", "line": "L5" }
+      ],
+      "next": { "strong": "offices", "met": "links", "poor": "links" }
+    },
+    "offices": {
+      "title": "Offices join",
+      "contracts": [
+        { "family": "connect", "area": "golden", "use": "offices", "jobs": 4000, "name": "Golden Mile Commons",
+          "firm": "Kestrel Urban", "site": { "lon": -79.285, "lat": 43.727 } },
+        { "family": "jobs", "area": "golden", "near": { "lon": -79.285, "lat": 43.727, "km": 1 },
+          "name": "the Golden Mile", "issuer": "employers" }
+      ],
+      "next": { "strong": "links", "met": "links", "poor": "links" }
+    },
+    "links": {
+      "title": "The north–south links",
+      "contracts": [
+        { "family": "coverage", "area": "north", "title": "Pharmacy and Warden buses to Line 5" },
+        { "family": "coverage", "area": "south", "title": "Victoria Park and Warden buses to Line 2" }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Golden Mile", "site": { "lon": -79.287, "lat": 43.726 }, "skyline": "Golden Mile",
+    "standing": { "developers": 15 }, "strongStanding": { "developers": 25 }, "opens": ["scarborough-centre"] },
+  "messages": {
+    "start": { "who": "developer", "text": "Line 5 runs right past a mile of parking lots. We'd like to put homes on them, if people will ride it." },
+    "plaza.start": { "who": "developer", "text": "First plaza: we tear down the strip mall and build next to the station. Fill it and there's more where that came from." },
+    "plaza.strong": { "who": "developer", "text": "Full in months. Two more plaza owners called us this week." },
+    "plaza.poor": { "who": "developer", "text": "Half empty. People here still drive to the plaza that's no longer there." },
+    "plazas.start": { "who": "developer", "text": "Two more plazas, two more stops on Line 5. Same deal." },
+    "plazas.strong": { "who": "executive", "text": "Our clinic is moving in next door. Offices next, if our staff can get here." },
+    "plazas.poor": { "who": "developer", "text": "We're slowing down. The next plazas can wait until the trains fill up." },
+    "offices.start": { "who": "executive", "text": "Four thousand jobs on the Golden Mile. Help us hire from all over Scarborough." },
+    "links.start": { "who": "chair", "text": "Line 5 is lovely if you live on Eglinton. The rest of us need a bus that goes to it." },
+    "links.strong": { "who": "chair", "text": "I can get to Line 5 or Line 2 in ten minutes from my door. I didn't think I'd see it." },
+    "links.poor": { "who": "councillor", "text": "The towers have a train. The streets behind them still have a bus every half hour." },
+    "finale": { "who": "councillor", "text": "The Golden Mile isn't a row of parking lots any more. It's a main street." }
+  }
+}

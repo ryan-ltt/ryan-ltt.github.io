@@ -7,7 +7,7 @@
 // are tuning knobs, not data.
 
 import { cumulative, mulberry32, normal, pick } from './rng.js';
-import { pickWork } from './population.js';
+import { K, pickWork } from './population.js';
 import { dateOf, DAY_MIN } from './calendar.js';
 
 export const PURPOSES = ['home', 'work', 'school', 'campus', 'shopping', 'errands', 'healthcare', 'leisure',
@@ -26,6 +26,8 @@ const DEST = {
   visiting: { decayKm: 6, cats: null },
 };
 const CANDIDATES = 12; // zones sampled per destination choice
+// With city.destCost (travel.js destCost, by the player's choice in Settings), how costly the trip looks puts
+// people off instead of the distance: decayKm × city.destMinPerKm minutes.
 
 // Going in to work, by job category (office has hybrid days), per day of week (Sun..Sat).
 const WORK_DAYS = {
@@ -51,6 +53,12 @@ const TOUR_TIME = {
   leisure: [17.5, 3, 2.0], worship: [10, 1.2, 1.5], visiting: [15, 3, 2.5],
 };
 const SATURDAY_LEISURE = [14, 3.5];
+
+// Big events (SPEC §5.5, M6 stage 6): city.events [{day, lon, lat, zone, start, end (minutes of the day), fans
+// (real people)}]. Fans are drawn from residents and, for `outside` of them, from in-commuters not working that
+// day (so they come through the gateways); a fan skips their usual outings, arrives before the start (within
+// ARRIVE minutes, at least 15 early) and leaves after the end (within LEAVE). A commuter is a fan only if home in time.
+const EVENT = { outside: 0.25, arrive: [15, 75], leave: [0, 30] };
 
 // Placeholder travel time (minutes) until routing: 1.3 x straight line at 22 km/h, plus 6 minutes.
 export const travelMinutes = (meters) => 6 + ((1.3 * meters) / 1000 / 22) * 60;
@@ -85,8 +93,8 @@ export function* planDaySteps(city, day, seed = 1) {
   const mixCum = cumulative(mix.map(([, s]) => s));
 
   const trips = { depart: [], arrive: [], agent: [], fx: [], fy: [], tx: [], ty: [], purpose: [], fromZone: [], toZone: [],
-    fromGate: [], toGate: [] };
-  const add = (i, t0, from, to, purpose) => {
+    fromGate: [], toGate: [], event: [] };
+  const add = (i, t0, from, to, purpose, event = 0) => {
     const dur = travelMinutes(Math.hypot((to[0] - from[0]) * kx, (to[1] - from[1]) * ky));
     trips.depart.push(base + t0);
     trips.arrive.push(base + t0 + dur);
@@ -97,6 +105,7 @@ export function* planDaySteps(city, day, seed = 1) {
     trips.toZone.push(to[2]);
     trips.fromGate.push(from[3] ?? -1);
     trips.toGate.push(to[3] ?? -1);
+    trips.event.push(event);
     return t0 + dur;
   };
   const homeOf = (i) => {
@@ -119,16 +128,19 @@ export function* planDaySteps(city, day, seed = 1) {
   const stay = (h, spread = 0.4) => 60 * h * Math.max(0.3, 1 + spread * normal(rng));
 
   // A destination for a non-work purpose, near `from`.
-  const destination = (purpose, from) => {
+  const destination = (purpose, from, i) => {
     const cum = city.destCum[purpose];
     const fx = from[0] * kx;
     const fy = from[1] * ky;
+    const tau = DEST[purpose].decayKm * city.destMinPerKm;
     let best = -1;
     let total = 0;
     for (let c = 0; c < CANDIDATES; c++) {
       const z = pick(rng, cum);
       if (z < 0) continue;
-      const w = Math.exp(-Math.hypot(zx[z] - fx, zy[z] - fy) / 1000 / DEST[purpose].decayKm);
+      const m = Math.hypot(zx[z] - fx, zy[z] - fy);
+      const cost = city.destCost ? city.destCost(i, from[2], z, m) : null;
+      const w = cost === null ? Math.exp(-m / 1000 / DEST[purpose].decayKm) : Math.exp(-cost / tau);
       total += w;
       if (rng() * total < w) best = z;
     }
@@ -153,7 +165,7 @@ export function* planDaySteps(city, day, seed = 1) {
       const [mean, sd, dwell] = purpose === 'leisure' && kind === 'saturday'
         ? [...SATURDAY_LEISURE, TOUR_TIME.leisure[2]] : TOUR_TIME[purpose];
       const start = Math.max(t + 20, clockMin(mean + (kind === 'sunday' ? 1 : 0), sd, 7, 22));
-      const to = destination(purpose, home);
+      const to = destination(purpose, home, i);
       if (!to) continue;
       const there = add(i, start, home, to, P[purpose]);
       t = add(i, there + stay(dwell), to, home, P.home);
@@ -167,6 +179,33 @@ export function* planDaySteps(city, day, seed = 1) {
     return n;
   };
   const fromMix = () => mix[pick(rng, mixCum)][0];
+
+  // Today's event, if any. Fans (K real people an agent) are drawn as the agents go by, residents and outside
+  // apart: each agent's chance is what is still needed over the agents still to come, over the share of those
+  // asked so far who were free to go, so the count lands near the event's.
+  const ev = (city.events ?? []).find((e) => e.day === day);
+  const fan = { left: [0, 0], need: [0, 0], asked: [0, 0], went: [0, 0] };
+  if (ev) {
+    for (let i = 0; i < A.n; i++) if (A.age[i] > 0) fan.left[A.role[i] === 5 ? 1 : 0]++;
+    fan.need = [(ev.fans / K) * (1 - EVENT.outside), (ev.fans / K) * EVENT.outside];
+  }
+  const isFan = (k) => {
+    const rate = fan.asked[k] ? Math.max(0.2, fan.went[k] / fan.asked[k]) : 1;
+    const p = (fan.need[k] - fan.went[k]) / Math.max(1, fan.left[k]--) / rate;
+    if (rng() >= p) return false;
+    fan.asked[k]++;
+    return true;
+  };
+  const venue = ev ? [ev.lon, ev.lat, ev.zone] : null;
+  // A fan's trips there and back, if they are free from `free` (minutes).
+  const toEvent = (i, home, free) => {
+    const dur = travelMinutes(Math.hypot((venue[0] - home[0]) * kx, (venue[1] - home[1]) * ky));
+    const leave = ev.start - EVENT.arrive[0] - (EVENT.arrive[1] - EVENT.arrive[0]) * rng() - dur;
+    if (leave < free) return false;
+    add(i, leave, home, venue, P.leisure, 1);
+    add(i, ev.end + EVENT.leave[0] + (EVENT.leave[1] - EVENT.leave[0]) * rng(), venue, home, P.home, 1);
+    return true;
+  };
 
   for (let i = 0; i < A.n; i++) {
     if ((i & 2047) === 0) yield;
@@ -186,7 +225,7 @@ export function* planDaySteps(city, day, seed = 1) {
         const done = there + stay(late ? 7 : 8.75, 0.1);
         if (role !== 5 && rng() < STOP_ON_WAY_HOME) {
           const purpose = rng() < 0.55 ? 'shopping' : rng() < 0.6 ? 'errands' : 'leisure';
-          const stop = destination(purpose, work);
+          const stop = destination(purpose, work, i);
           if (stop) {
             const at = add(i, done, work, stop, P[purpose]);
             busyUntil = add(i, at + stay(0.6), stop, home, P.home);
@@ -202,6 +241,7 @@ export function* planDaySteps(city, day, seed = 1) {
       busyUntil = add(i, leaveAgain, place, home, P.home);
       commuted = true;
     }
+    if (ev && isFan(role === 5 ? 1 : 0) && toEvent(i, home, commuted ? busyUntil + 30 : 0)) { fan.went[role === 5 ? 1 : 0]++; continue; }
     if (role === 5) continue; // in-commuters only come in to work
     if (commuted) {
       if (rng() < EVENING_OUT[dow] * (summer ? 1.3 : 1) && busyUntil < 20 * 60) {
@@ -228,7 +268,7 @@ export function* planDaySteps(city, day, seed = 1) {
     depart: new Float64Array(n), arrive: new Float64Array(n), agent: new Int32Array(n),
     fx: new Float32Array(n), fy: new Float32Array(n), tx: new Float32Array(n), ty: new Float32Array(n),
     purpose: new Uint8Array(n), fromZone: new Int16Array(n), toZone: new Int16Array(n),
-    fromGate: new Int16Array(n), toGate: new Int16Array(n),
+    fromGate: new Int16Array(n), toGate: new Int16Array(n), event: new Uint8Array(n),
   };
   for (const f of Object.keys(trips)) {
     const src = trips[f];

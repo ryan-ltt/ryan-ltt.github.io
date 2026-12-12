@@ -1,0 +1,87 @@
+{
+  "id": "downsview",
+  "title": "Downsview reborn",
+  "lead": "developers",
+  "areas": {
+    "site": ["Downsview"],
+    "downtown": ["Yonge-Bay Corridor", "Wellington Place", "Bay-Cloverhill"]
+  },
+  "home": "site",
+  "cast": { "ward": "York Centre", "place": "Downsview", "developer": "Ravine Capital",
+    "employer": "Vice-president, Northfield Aerospace", "residents": "Downsview Residents' Network" },
+  "trigger": { "yearMin": 3, "landValueRise": { "area": "site", "pct": 5 } },
+  "first": "choose",
+  "steps": {
+    "choose": {
+      "title": "Housing or jobs",
+      "contracts": [
+        { "family": "connect", "area": "site", "role": "housing", "use": "homes", "homes": 4000,
+          "name": "Downsview Village", "firm": "Ravine Capital", "site": { "lon": -79.476, "lat": 43.742 } },
+        { "family": "connect", "area": "site", "role": "jobs", "use": "offices", "jobs": 8000,
+          "name": "Downsview Works", "firm": "Northfield Aerospace", "issuer": "employers", "site": { "lon": -79.469, "lat": 43.745 } }
+      ],
+      "next": { "housing": "newtown", "jobs": "hub", "mixed": "both", "poor": "go" }
+    },
+    "newtown": {
+      "title": "A new town",
+      "contracts": [
+        { "family": "coverage", "area": "site", "issuer": "community", "title": "Buses for Downsview Village" },
+        { "family": "commute", "from": "site", "to": "downtown", "issuer": "developers", "maxMin": 45,
+          "title": "Downsview Village to downtown" }
+      ],
+      "next": { "strong": "go", "met": "go", "poor": "go" }
+    },
+    "hub": {
+      "title": "An employment hub",
+      "contracts": [
+        { "family": "jobs", "area": "site", "near": { "lon": -79.469, "lat": 43.745, "km": 1.5 },
+          "name": "Downsview Works", "issuer": "employers" }
+      ],
+      "next": { "strong": "go", "met": "go", "poor": "go" }
+    },
+    "both": {
+      "title": "A balanced district",
+      "contracts": [
+        { "family": "coverage", "area": "site", "issuer": "community", "title": "Buses for Downsview" },
+        { "family": "jobs", "area": "site", "near": { "lon": -79.469, "lat": 43.745, "km": 1.5 },
+          "name": "Downsview Works", "issuer": "employers" }
+      ],
+      "next": { "strong": "go", "met": "go", "poor": "go" }
+    },
+    "go": {
+      "title": "The GO question",
+      "contracts": [
+        { "family": "gateway", "side": "Vaughan", "title": "The GO question: fewer cars in from Vaughan and Brampton" }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Downsview", "site": { "lon": -79.476, "lat": 43.743 }, "skyline": "Downsview Centre",
+    "standing": { "developers": 10 }, "strongStanding": { "developers": 15 },
+    "byBranch": {
+      "housing": { "skyline": "Downsview Village", "use": "homes",
+        "standing": { "developers": 15 }, "strongStanding": { "developers": 25 } },
+      "jobs": { "skyline": "Downsview Works", "use": "offices",
+        "standing": { "employers": 15 }, "strongStanding": { "employers": 25 } },
+      "mixed": { "skyline": "Downsview Common", "use": "mixed",
+        "standing": { "developers": 10, "employers": 10 }, "strongStanding": { "developers": 15, "employers": 15 } }
+    } },
+  "messages": {
+    "start": { "who": "developer", "text": "The runway's closed for good. Six hundred acres in the middle of the city, and everyone wants a piece." },
+    "choose.start": { "who": "councillor", "text": "Two offers on the old airfield: homes or an aerospace campus. Serve them well and they'll build. Serve both, and we get a real district." },
+    "choose.housing": { "who": "developer", "text": "Downsview Village is go. Four thousand homes, and they'll all be heading somewhere every morning." },
+    "choose.jobs": { "who": "executive", "text": "We're bringing eight thousand jobs back to Downsview. They'll be coming in from everywhere." },
+    "choose.mixed": { "who": "councillor", "text": "Homes and jobs on the same site. People might even walk to work. Imagine." },
+    "choose.poor": { "who": "councillor", "text": "Both offers fell through. The airfield will wait a little longer." },
+    "newtown.start": { "who": "chair", "text": "We moved in. Now we'd like a bus, and a way downtown that isn't the 401." },
+    "hub.start": { "who": "executive", "text": "Our staff live all over the city. Get them here." },
+    "both.start": { "who": "councillor", "text": "Homes need buses, offices need workers. Downsview needs both." },
+    "go.start": { "who": "director", "text": "The Barrie line runs right past Downsview, and the 400 is full of cars from Vaughan. Change that." },
+    "go.strong": { "who": "director", "text": "Traffic on the 400 is down, and GO ridership is up. The minister is pleased." },
+    "go.poor": { "who": "director", "text": "The 400 is still a parking lot. The Barrie trains are half empty." },
+    "finale": { "who": "councillor", "text": "Downsview isn't an empty airfield any more. It's a place." },
+    "finale.housing": { "who": "developer", "text": "Downsview Village is a town of its own: twenty thousand people and a skyline." },
+    "finale.jobs": { "who": "executive", "text": "Downsview is an employment hub again, like in the aircraft days, only with trains." },
+    "finale.mixed": { "who": "councillor", "text": "People live at Downsview and work at Downsview. It's the neighbourhood we always talked about." }
+  }
+}

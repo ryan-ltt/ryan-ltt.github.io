@@ -46,6 +46,9 @@ export class Finance {
     this.built = 0; // spent on construction since the last booked day (projects.js)
     this.contracts = 0; // paid by contracts (less clawbacks) since the last booked day
     this.grants = 0; // capital grants toward projects (contracts.js) since the last booked day
+    this.captured = 0; // value capture (landvalue.js) since the last booked day
+    this.rented = 0; // rent from partnership shares (developments.js) since the last booked day
+    this.invested = 0; // your shares of partnership developments' cost since the last booked day
     this.fares = normalizeFares(DEFAULT_FARES); // the fare policy in effect (SPEC §8.1)…
     this.pendingFares = null; // …and one waiting for midnight
     try {
@@ -117,11 +120,17 @@ export class Finance {
     b.built = this.built;
     b.contracts = this.contracts;
     b.grants = this.grants;
+    b.capture = this.captured;
+    b.rent = this.rented;
+    b.invested = this.invested;
     b.capped = m.capped ?? null;
     this.bought = 0;
     this.built = 0;
     this.contracts = 0;
     this.grants = 0;
+    this.captured = 0;
+    this.rented = 0;
+    this.invested = 0;
     this.days.push(b);
     this.cash += b.net;
     this.save();
@@ -142,6 +151,31 @@ export class Finance {
     this.grants += amount;
     this.save();
     console.info(`Capital grant ${money(amount)}: ${why}`);
+  }
+
+  // Value capture (development charges near stations you built): cash at once, booked with the next day.
+  capture(amount) {
+    if (!(amount > 0)) return;
+    this.cash += amount;
+    this.captured += amount;
+    this.save();
+  }
+
+  // Your share of a partnership development's cost, as work starts, if the money (with credit) allows.
+  invest(amount) {
+    if (amount > this.available) return false;
+    this.cash -= amount;
+    this.invested += amount;
+    this.save();
+    return true;
+  }
+
+  // Rent from your share of partnership developments: cash at once, booked with the next day.
+  rent(amount) {
+    if (!(amount > 0)) return;
+    this.cash += amount;
+    this.rented += amount;
+    this.save();
   }
 
   // Buy n buses of a type, if the money (with credit) allows. Returns whether it did.
@@ -183,7 +217,7 @@ export class Finance {
       const d = dateOf(b.day * 1440);
       return d.year === at.year && (which === 'year' || d.season === at.season);
     };
-    const t = { days: 0, fares: 0, subsidy: 0, cost: 0, bought: 0, built: 0, contracts: 0, grants: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
+    const t = { days: 0, fares: 0, subsidy: 0, cost: 0, bought: 0, built: 0, contracts: 0, grants: 0, capture: 0, rent: 0, invested: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
     for (const b of this.days.filter(same)) {
       t.days++;
       for (const k of ['fares', 'subsidy', 'cost', 'net']) t[k] += b[k];
@@ -191,6 +225,9 @@ export class Finance {
       t.built += b.built ?? 0;
       t.contracts += b.contracts ?? 0;
       t.grants += b.grants ?? 0;
+      t.capture += b.capture ?? 0;
+      t.rent += b.rent ?? 0;
+      t.invested += b.invested ?? 0;
       for (const [g] of GROUPS) t.costs[g] += b.costs[g];
     }
     t.label = which === 'year' ? `Year ${at.year}` : `${SEASONS[at.season]}, year ${at.year}`;

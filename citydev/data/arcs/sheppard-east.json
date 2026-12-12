@@ -1,0 +1,106 @@
+{
+  "id": "sheppard-east",
+  "title": "Sheppard East",
+  "lead": "metrolinx",
+  "areas": {
+    "east": ["Tam O'Shanter-Sullivan", "Agincourt South-Malvern West", "L'Amoreaux West", "East L'Amoreaux"],
+    "far": ["Malvern West", "Malvern East", "Morningside Heights"],
+    "donmills": ["Don Valley Village", "Henry Farm", "Banbury-Don Mills"],
+    "downtown": ["Yonge-Bay Corridor", "St Lawrence-East Bayfront-The Islands"],
+    "agincourt": ["Agincourt South-Malvern West"],
+    "malvern": ["Malvern West", "Malvern East"]
+  },
+  "home": "east",
+  "cast": { "ward": "Scarborough North", "place": "Sheppard East", "developer": "Harbourline Homes",
+    "residents": "Malvern Residents' Council" },
+  "trigger": { "any": [ { "arcDone": ["scarborough-centre"] }, { "ridership": { "line": "L4", "min": 60000 } } ] },
+  "first": "stub",
+  "steps": {
+    "stub": {
+      "title": "The stub",
+      "contracts": [
+        { "family": "commute", "from": "east", "to": "donmills", "issuer": "community", "maxMin": 30,
+          "title": "Sheppard East to Don Mills in 30 minutes" }
+      ],
+      "next": { "strong": "choose", "met": "choose", "poor": "choosePoor" }
+    },
+    "choose": {
+      "title": "Subway or LRT",
+      "contracts": [
+        { "family": "commute", "from": "east", "to": "downtown", "rail": true, "mode": "subway", "km": 8, "role": "subway",
+          "title": "Extend Line 4 to Agincourt" },
+        { "family": "commute", "from": "far", "to": "donmills", "rail": true, "mode": "lrt", "km": 12, "role": "lrt",
+          "issuer": "city", "title": "A Sheppard East LRT to Malvern" }
+      ],
+      "next": { "subway": "towers", "lrt": "buses", "mixed": "both", "poor": null }
+    },
+    "choosePoor": {
+      "title": "Subway or LRT",
+      "standing": { "metrolinx": -5 },
+      "contracts": [
+        { "family": "commute", "from": "east", "to": "downtown", "rail": true, "mode": "subway", "km": 8, "role": "subway",
+          "title": "Extend Line 4 to Agincourt" },
+        { "family": "commute", "from": "far", "to": "donmills", "rail": true, "mode": "lrt", "km": 12, "role": "lrt",
+          "issuer": "city", "title": "A Sheppard East LRT to Malvern" }
+      ],
+      "next": { "subway": "towers", "lrt": "buses", "mixed": "both", "poor": null }
+    },
+    "towers": {
+      "title": "Towers at Agincourt",
+      "contracts": [
+        { "family": "connect", "area": "agincourt", "use": "homes", "homes": 3000, "name": "Agincourt Centre",
+          "firm": "Harbourline Homes", "site": { "lon": -79.280, "lat": 43.786 } }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    },
+    "buses": {
+      "title": "Buses to the stops",
+      "contracts": [
+        { "family": "coverage", "area": "malvern", "title": "Frequent buses to the LRT across Malvern" }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    },
+    "both": {
+      "title": "The corridor grows",
+      "contracts": [
+        { "family": "connect", "area": "agincourt", "use": "homes", "homes": 3000, "name": "Agincourt Centre",
+          "firm": "Harbourline Homes", "site": { "lon": -79.280, "lat": 43.786 } },
+        { "family": "coverage", "area": "malvern", "title": "Frequent buses to the LRT across Malvern" }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Sheppard East", "site": { "lon": -79.280, "lat": 43.786 }, "skyline": "Sheppard East",
+    "standing": { "metrolinx": 10 }, "strongStanding": { "metrolinx": 15 },
+    "byBranch": {
+      "subway": { "skyline": "Agincourt Centre", "use": "homes",
+        "standing": { "metrolinx": 15 }, "strongStanding": { "metrolinx": 25 } },
+      "lrt": { "skyline": "Malvern Town Centre", "use": "homes", "site": { "lon": -79.222, "lat": 43.806 },
+        "standing": { "city": 15 }, "strongStanding": { "city": 25 } },
+      "mixed": { "skyline": "Agincourt Centre", "use": "mixed",
+        "standing": { "metrolinx": 10, "city": 10 }, "strongStanding": { "metrolinx": 15, "city": 15 } }
+    } },
+  "messages": {
+    "start": { "who": "chair", "text": "Line 4 stops at Don Mills. East of it, the Sheppard buses are full before they reach us." },
+    "stub.start": { "who": "chair", "text": "Don Mills station is fifteen minutes away by car and forty by bus. Make it thirty and we'll stop complaining. Mostly." },
+    "stub.strong": { "who": "chair", "text": "Half an hour to the subway, door to platform. My neighbours have stopped talking about moving." },
+    "stub.poor": { "who": "councillor", "text": "Still forty minutes just to reach the subway. Scarborough has heard promises before." },
+    "choose.start": { "who": "councillor", "text": "Two offers on the table. Metrolinx will extend the subway to Agincourt; the City will build an LRT out to Malvern. Scarborough deserves a subway. Malvern would take anything." },
+    "choosePoor.start": { "who": "councillor", "text": "After the buses, nobody trusts Metrolinx out here. But there are two offers: a subway to Agincourt, or an LRT to Malvern." },
+    "choose.subway": { "who": "councillor", "text": "A subway to Agincourt. Finally, Scarborough gets what downtown gets." },
+    "choose.lrt": { "who": "chair", "text": "A train every few minutes, all the way to Malvern. We don't care what it's called." },
+    "choose.mixed": { "who": "director", "text": "A subway to Agincourt and an LRT beyond it. Nobody thought both would happen." },
+    "choose.poor": { "who": "councillor", "text": "Neither line got riders. Sheppard East goes back to waiting." },
+    "choosePoor.subway": { "who": "councillor", "text": "A subway to Agincourt. Finally, Scarborough gets what downtown gets." },
+    "choosePoor.lrt": { "who": "chair", "text": "A train every few minutes, all the way to Malvern. We don't care what it's called." },
+    "choosePoor.mixed": { "who": "director", "text": "A subway to Agincourt and an LRT beyond it. Nobody thought both would happen." },
+    "choosePoor.poor": { "who": "councillor", "text": "Neither line got riders. Sheppard East goes back to waiting." },
+    "towers.start": { "who": "developer", "text": "Three thousand homes over the new station at Agincourt. If the trains fill, so will we." },
+    "buses.start": { "who": "chair", "text": "The LRT is lovely. Now we need buses to it from the streets behind Sheppard." },
+    "both.start": { "who": "director", "text": "Towers at Agincourt, buses to the LRT across Malvern. Let's finish this." },
+    "finale": { "who": "director", "text": "Sheppard isn't a stub any more. It goes where people live." },
+    "finale.subway": { "who": "councillor", "text": "Agincourt has a subway and a skyline. Scarborough waited a long time for this." },
+    "finale.lrt": { "who": "chair", "text": "Malvern is twenty minutes from Don Mills now. Our kids take the train to college." },
+    "finale.mixed": { "who": "director", "text": "Subway to Agincourt, LRT to Malvern, and full trains on both." }
+  }
+}

@@ -8,7 +8,7 @@ const MODE_LABEL = {
   regional: 'Regional rail',
 };
 
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 function isLight(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -97,6 +97,81 @@ export function updateStopLive(panel, m) {
   for (const el of panel.querySelectorAll('[data-stop]')) el.textContent = fmt(Math.round(m[el.dataset.stop]));
 }
 
+// A development (M6 stage 3): what it is, where it is in its construction, and what it holds.
+export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract, money, partner, onContract }, onGo, onClose) {
+  const storeys = Math.round(d.massing.height / 3.3);
+  panel.innerHTML = `
+    <button class="close back">Back</button>
+    <h2>${esc(d.name)}</h2>
+    <div class="kind">${esc(useLabel)}${formLabel === useLabel ? '' : ` · ${esc(formLabel)}`}${d.massing.towers > 1 ? ` (${d.massing.towers} towers)` : ''}</div>
+    <dl>
+      <dt>Stage</dt><dd>${esc(stage)}</dd>
+      ${d.seats ? `<dt>Pupils</dt><dd>${fmt(d.seats)}</dd>` : ''}
+      ${d.homes ? `<dt>Homes</dt><dd>${fmt(d.homes)}</dd>` : ''}
+      ${d.jobs ? `<dt>Jobs</dt><dd>${fmt(d.jobs)}</dd>` : ''}
+      <dt>Height</dt><dd>${storeys} storey${storeys > 1 ? 's' : ''} (${Math.round(d.massing.height)} m)</dd>
+      <dt>Floor area</dt><dd>${fmt(Math.round(d.massing.floorM2 / 100) * 100)} m²</dd>
+      <dt>Cost</dt><dd>${money(d.cost)}</dd>
+      <dt>Contract</dt><dd>${onContract ? `<a href="#" data-act="contract">${esc(contract)}</a>` : esc(contract)}</dd>
+      ${partner ? `<dt>Your share</dt><dd>${esc(partner)}</dd>` : ''}
+    </dl>
+    <div class="actions"><button data-act="go" class="primary">Go to the site</button></div>`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+  panel.querySelector('[data-act="go"]').onclick = onGo;
+  panel.querySelector('[data-act="contract"]')?.addEventListener('click', (e) => { e.preventDefault(); onContract(); });
+}
+
+// A partnership development's design (M6 stage 4): use, form and towers as buttons, the budget as a slider, and
+// what that builds. v: {title, note, uses: [[use, label]], use, forms: [[form, label]], form, towers (or null),
+// budget, range: [min, max, step], stats: {height, storeys, homes, jobs, cost, share, buildDays, rentYear},
+// money, canAfford}. on: {use, form, towers, budget (live), place, move, cancel}. Returns update(v) for the stats.
+export function showDesign(panel, v, on) {
+  const stats = (v) => {
+    const t = v.stats;
+    return `<dl>
+      <dt>Height</dt><dd>${t.storeys} storey${t.storeys > 1 ? 's' : ''} (${t.height} m)</dd>
+      ${t.homes ? `<dt>Homes</dt><dd>${fmt(t.homes)}</dd>` : ''}
+      ${t.jobs ? `<dt>Jobs</dt><dd>${fmt(t.jobs)}</dd>` : ''}
+      <dt>Cost</dt><dd>${v.money(t.cost)}</dd>
+      <dt>Your share</dt><dd><b>${v.money(t.share)}</b> as work starts</dd>
+      <dt>Build</dt><dd>${t.buildDays} days</dd>
+      <dt>Your rent when full</dt><dd>${v.money(t.rentYear)} a year</dd>
+    </dl>${v.canAfford ? '' : '<p class="note neg">Not enough money (with credit) for your share.</p>'}`;
+  };
+  const opt = (key, val, label, on2) => `<button data-${key}="${val}" aria-pressed="${on2}">${esc(label)}</button>`;
+  panel.innerHTML = `
+    <button class="close back">Back</button>
+    <h2>${esc(v.title)}</h2>
+    <div class="kind">${esc(v.note)}</div>
+    <div class="section">Use</div>
+    <div class="dz-opts">${v.uses.map(([u, l]) => opt('use', u, l, u === v.use)).join('')}</div>
+    <div class="section">Form</div>
+    <div class="dz-opts">${v.forms.map(([f, l], i) => opt('form', f, `${l}${i === 0 ? ' · suits the site' : ''}`, f === v.form)).join('')}</div>
+    ${v.towers ? `<div class="section">Towers</div>
+    <div class="dz-opts">${[1, 2, 3, 4].map((n) => opt('towers', n, String(n), n === v.towers)).join('')}</div>` : ''}
+    <div class="section">Budget <b class="dz-budget">${v.money(v.budget)}</b></div>
+    <input type="range" class="dz-range" min="${v.range[0]}" max="${v.range[1]}" step="${v.range[2]}" value="${v.budget}" aria-label="Budget">
+    <div class="dz-stats">${stats(v)}</div>
+    <div class="actions">
+      <button data-act="place" class="primary"${v.canAfford ? '' : ' disabled'}>Build it</button>
+      <button data-act="move">Pick another spot</button>
+    </div>`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = on.cancel;
+  panel.querySelectorAll('[data-use]').forEach((b) => { b.onclick = () => on.use(b.dataset.use); });
+  panel.querySelectorAll('[data-form]').forEach((b) => { b.onclick = () => on.form(b.dataset.form); });
+  panel.querySelectorAll('[data-towers]').forEach((b) => { b.onclick = () => on.towers(+b.dataset.towers); });
+  panel.querySelector('.dz-range').oninput = (e) => on.budget(+e.target.value);
+  panel.querySelector('[data-act="place"]').onclick = on.place;
+  panel.querySelector('[data-act="move"]').onclick = on.move;
+  return (w) => {
+    panel.querySelector('.dz-budget').textContent = w.money(w.budget);
+    panel.querySelector('.dz-stats').innerHTML = stats(w);
+    panel.querySelector('[data-act="place"]').disabled = !w.canAfford;
+  };
+}
+
 // A bus stop: its name and the routes (and rail lines) serving it. served: [{id, chip, name}].
 export function showStop(panel, name, served, onPick, onClose) {
   panel.innerHTML = `
@@ -176,6 +251,7 @@ export function showZone(panel, zones, i, subtitle, cityTotals, onClose) {
       <dt>Homes</dt><dd>${fmt(zones.dwellings[i])}</dd>
       <dt>Jobs</dt><dd>${fmt(total)}</dd>
       ${zones.presentNow ? `<dt>Here right now</dt><dd>${fmt(zones.presentNow[i])}</dd>` : ''}
+      ${zones.stranded?.[i] ? `<dt>Stranded trips a day</dt><dd>${fmt(zones.stranded[i])}</dd>` : ''}
       <dt>People per km²</dt><dd>${density(res)}</dd>
       <dt>Jobs per km²</dt><dd>${density(total)}</dd>
     </dl>

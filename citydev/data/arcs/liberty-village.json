@@ -1,0 +1,61 @@
+{
+  "id": "liberty-village",
+  "title": "Liberty Village",
+  "lead": "community",
+  "areas": {
+    "village": ["Fort York-Liberty Village"],
+    "downtown": ["Yonge-Bay Corridor", "Wellington Place", "Bay-Cloverhill", "St Lawrence-East Bayfront-The Islands"]
+  },
+  "home": "village",
+  "cast": { "ward": "Spadina-Fort York", "place": "Liberty Village", "employer": "Head of people, Northbeam Software" },
+  "trigger": { "yearMin": 1, "crowding": { "lines": ["504", "501"], "leftBehind": 10000 } },
+  "first": "crush",
+  "steps": {
+    "crush": {
+      "title": "Crush loads",
+      "contracts": [
+        { "family": "relief", "line": "504", "issuer": "community", "title": "Crush loads on the 504 King",
+          "target": "round(now * 0.5, 100)" },
+        { "family": "relief", "line": "501", "issuer": "community", "title": "Crush loads on the 501 Queen",
+          "target": "round(now * 0.5, 100)" }
+      ],
+      "next": { "strong": "station", "met": "station", "poor": "press" }
+    },
+    "press": {
+      "title": "In the papers",
+      "standing": { "community": -5 },
+      "contracts": [
+        { "family": "relief", "line": "504", "issuer": "city", "mandate": true, "pay": 0.5, "deadline": 4,
+          "title": "Council motion: fix the King streetcar", "target": "round(now * 0.7, 100)" }
+      ],
+      "next": { "strong": "station", "met": "station", "poor": "station" }
+    },
+    "station": {
+      "title": "The station question",
+      "contracts": [
+        { "family": "commute", "from": "village", "to": "downtown", "issuer": "employers", "maxMin": 30,
+          "title": "Liberty Village to downtown jobs", "target": "round(now + max(300, 0.15 * commuters), 20)" }
+      ],
+      "next": { "strong": "lots", "met": "lots", "poor": "lots" }
+    },
+    "lots": {
+      "title": "The last open lots",
+      "contracts": [ { "pair": "civic", "area": "village" } ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Liberty Village", "site": { "lon": -79.4205, "lat": 43.6382 }, "skyline": "Liberty Village Centre", "standing": { "community": 15 }, "strongStanding": { "community": 25 },
+    "opens": ["etobicoke-lakeshore"] },
+  "messages": {
+    "start": { "who": "chair", "text": "Twenty thousand people a day watch full King and Queen cars sail past. We'd like to be on one." },
+    "crush.strong": { "who": "chair", "text": "I got a seat on the 504 this morning. A seat! Don't tell anyone." },
+    "crush.met": { "who": "chair", "text": "Still tight, but the cars stop for us now. Thank you." },
+    "crush.poor": { "who": "councillor", "text": "The residents' association has found a reporter. I'd fix the King car before Thursday's paper." },
+    "press.start": { "who": "councillor", "text": "Council has voted. The King streetcar is now officially your problem." },
+    "station.start": { "who": "executive", "text": "Our people live in Liberty Village and work at King and Bay. Get them there in half an hour and we'll pay for it." },
+    "station.strong": { "who": "executive", "text": "Recruiting got easier the week the trains did. Coincidence? We think not." },
+    "station.poor": { "who": "executive", "text": "Half my staff now cycle in angry. The other half drive in angrier." },
+    "lots.start": { "who": "chair", "text": "Two lots left. A developer wants towers; we want a park and a school. Your call, but we'll remember." },
+    "finale": { "who": "councillor", "text": "Liberty Village works. People are moving here on purpose now." }
+  }
+}

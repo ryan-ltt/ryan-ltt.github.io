@@ -1,0 +1,49 @@
+// Organic infill (SPEC §6.6, M6 stage 9 part 1): each week a few small buildings rise without a contract, in
+// zones whose land value has risen near frequent transit: a low-rise apartment, or where the zone has jobs, a
+// main-street building with shops below and flats above. Weighted by the rise; zones whose value falls get none.
+// They are ordinary developments (developments.js) marked `infill`: they rise and fill like the rest, quietly.
+
+import { INFILL } from './contractdata.js';
+
+const lerp = ([a, b], t) => a + (b - a) * t;
+const round10 = (x) => Math.max(10, Math.round(x / 10) * 10);
+
+// This week's infill: started with D.add, resolved to the new developments. nameOf(zone): its neighbourhood.
+export async function infillWeek(D, L, nameOf, rng = Math.random) {
+  if (!L?.access || !L.v) return [];
+  const z = D.zones;
+  const { kx, ky } = z.hex;
+  const busy = new Set(D.list.filter((d) => d.state !== 'open' || d.openDays < INFILL.quietDays).map((d) => d.zone));
+  const cands = [];
+  for (let i = 0; i < z.lon.length; i++) {
+    if (busy.has(i) || z.residents[i] + z.jobsTotal[i] < INFILL.minPeople) continue;
+    const rise = L.change(i);
+    if (rise >= INFILL.minRise && L.access.frequentM[i] <= INFILL.frequentM) cands.push([i, rise]);
+  }
+  const out = [];
+  for (let n = 0; n < INFILL.perWeek && cands.length; n++) {
+    let w = rng() * cands.reduce((a, c) => a + c[1], 0);
+    const k = Math.max(0, cands.findIndex((c) => (w -= c[1]) <= 0));
+    const [i] = cands.splice(k, 1)[0];
+    // A spot in the zone clear of other developments.
+    let spot = null;
+    for (let t = 0; t < 6 && !spot; t++) {
+      const a = rng() * 2 * Math.PI;
+      const r = Math.sqrt(rng()) * INFILL.spreadM;
+      const lon = z.lon[i] + (r * Math.cos(a)) / kx;
+      const lat = z.lat[i] + (r * Math.sin(a)) / ky;
+      if (D.list.every((d) => Math.hypot((d.lon - lon) * kx, (d.lat - lat) * ky) >= INFILL.spacingM)) spot = { lon, lat };
+    }
+    if (!spot) continue;
+    const main = z.jobsTotal[i] > INFILL.jobsShare * z.residents[i];
+    const T = main ? INFILL.mainstreet : INFILL.apartment;
+    const f = rng();
+    out.push(await D.add({
+      ...spot, use: main ? 'mixed' : 'homes', form: main ? 'mainstreet' : 'apartment',
+      homes: round10(lerp(T.homes, f)), jobs: main ? round10(lerp(T.jobs, rng())) : 0,
+      name: `${main ? 'Main-street building' : 'Low-rise apartment'}, ${nameOf(i)}`,
+      announceDays: INFILL.announceDays, buildDays: Math.round(lerp(INFILL.buildDays, rng())), source: 'Infill', infill: true,
+    }));
+  }
+  return out;
+}

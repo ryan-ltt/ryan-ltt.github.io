@@ -10,6 +10,8 @@
 // - commute:   people living in area A who ride transit to work in area B on weekday mornings within a time limit.
 // - share:     transit share of weekday trips into an area (any purpose but going home).
 // - relief:    people a line leaves on the platform on a weekday. Lower is better.
+// - connect:   a developer's project (taken, it is built): transit share of its people's weekday trips, once open.
+// - partner:   build on the line: you pick the site near named stations and its design; occupancy (0–1).
 //
 // Lifecycle (SPEC §7.5): offered → (take) active → (target met at a check) sustaining → (sustain checks pass)
 // completed. An active contract that misses its deadline fails; a sustaining one below target gets a warning and
@@ -34,16 +36,23 @@
 // the grant and what was paid, at a cost in standing. The Province also hands down orders now and then: the same
 // with the whole typical cost as a grant, but non-refusable and taking no slot (§7.6).
 
-import { BONUS, CONFLICT, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
+import { BONUS, CONFLICT, DEVS, EVENTS, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
+import { design, pickForm } from './designs.js';
 import { money } from './finance.js';
 import { guidedOffer } from './guided.js';
 import { routeName, shortage } from './network.js';
+import { dateOf, DAYS, formatClock, SEASONS } from '../sim/calendar.js';
 
 const KEY = 'citydev.contracts.v1';
 const WORK = 1; // trips.js PURPOSES
 const HOME = 0;
 const TRANSIT = 4; // travel.js MODES
 const CAR = 2;
+const LIFT = 3; // only taken with no other way there: a stranded trip (SPEC §11.3)
+const WALK = 0;
+const BIKE = 1;
+const SCHOOL = 2;
+const LEISURE = 7;
 const BIN_MIN = 5; // transit trip times in 5-minute bins…
 const BINS = 30; // …up to 150 minutes
 
@@ -73,25 +82,35 @@ export function packDay(d) {
     pairs.push([key, Math.round(p.all), Math.round(p.transit), Math.round(p.car), Math.round(p.carMin), hist]);
   }
   const ints = (a) => Array.from(a, Math.round);
-  return { pairs, destAll: ints(d.destAll), destTransit: ints(d.destTransit), lines: d.lines };
+  const stranded = [];
+  d.stranded.forEach((n, z) => { if (n >= 1) stranded.push(z, Math.round(n)); });
+  const gates = [...d.gates].map(([g, [car, transit]]) => [g, Math.round(car), Math.round(transit)]);
+  return { pairs, destAll: ints(d.destAll), destTransit: ints(d.destTransit), lines: d.lines, stranded, gates,
+    civicAll: ints(d.civicAll), civicGreen: ints(d.civicGreen) };
 }
 
-export function unpackDay(j) {
+export function unpackDay(j, nz) {
+  const stranded = new Float32Array(nz);
+  for (let i = 0; i < j.stranded.length; i += 2) stranded[j.stranded[i]] = j.stranded[i + 1];
   const pairs = new Map();
   for (const [key, all, transit, car, carMin, h] of j.pairs) {
     const hist = new Float32Array(BINS);
     for (let i = 0; i < h.length; i += 2) hist[h[i]] = h[i + 1];
     pairs.set(key, { all, transit, car, carMin, hist });
   }
-  return { pairs, destAll: Float64Array.from(j.destAll), destTransit: Float64Array.from(j.destTransit), lines: j.lines };
+  return { pairs, destAll: Float64Array.from(j.destAll), destTransit: Float64Array.from(j.destTransit), lines: j.lines, devs: new Map(), stranded,
+    gates: new Map(j.gates.map(([g, car, transit]) => [g, [car, transit]])),
+    civicAll: Float64Array.from(j.civicAll), civicGreen: Float64Array.from(j.civicGreen) };
 }
 
 const fmt = (n) => Math.round(n).toLocaleString('en-CA');
+// The worker's crossings for a day: gateway -> [people in by car or lift, by transit].
+const gatesOf = (m) => new Map((m.gates ?? []).map(([g, car, transit]) => [g, [car, transit]]));
 const round = (x, to) => Math.round(x / to) * to;
 const ceilTo = (x, to) => Math.ceil(x / to) * to;
 
 export class Contracts {
-  // ctx: {zones, rail, network, finance, onChange}
+  // ctx: {zones, rail, network, finance, landValue, developments, gateways, destinations, onChange, onDevTaken}
   constructor(ctx) {
     Object.assign(this, ctx);
     const z = this.zones;
@@ -110,6 +129,14 @@ export class Contracts {
     for (const a of this.nb) { a.x /= a.zones.length || 1; a.y /= a.zones.length || 1; }
     this.days = []; // this week's weekday summaries
     this.lastWeek = []; // last week's
+    this.weekend = []; // this week's Sunday and Saturday (weekendDay), and last week's
+    this.lastWeekend = [];
+    this.season = 0; // of the latest day measured
+    this.day = 0; // the latest day measured
+    this.sides = this.gatewaySides();
+    this.centres = []; // job centres sent with the last access request (jobCentres), and residents by minutes to each
+    this.reach = new Map(); // centre key -> Float32Array of residents by ACCESS.binMin bins
+    this.places = this.weekendPlaces();
     this.lineLeft = null; // the last weekday's {lineId: {boardings, leftBehind}}, until its trips arrive
     this.coverageCache = null;
     this.nextId = 1;
@@ -122,6 +149,7 @@ export class Contracts {
     this.neglect = {}; // neighbourhood -> weekly checks in a row badly served
     this.motionCooldown = 0;
     this.orderCooldown = 0; // weekly checks before the Province can order another project
+    this.eventCooldown = 0; // weekly checks before another big event is booked
     this.completed = 0;
     this.log = []; // what happened, newest first: {check, text, issuer, delta}
     this.seenDay = false; // a weekday of this game has been measured (the baseline is no longer used)
@@ -135,7 +163,7 @@ export class Contracts {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null');
       if (s) {
         Object.assign(this, { nextId: s.nextId, board: s.board, held: s.held, done: s.done, checks: s.checks });
-        for (const k of ['cooldown', 'neglect', 'motionCooldown', 'orderCooldown', 'completed', 'log', 'seenDay']) if (s[k] !== undefined) this[k] = s[k];
+        for (const k of ['cooldown', 'neglect', 'motionCooldown', 'orderCooldown', 'completed', 'log', 'seenDay', 'day', 'eventCooldown']) if (s[k] !== undefined) this[k] = s[k];
         this.tutorial = s.tutorial;
         Object.assign(this.standing, s.standing);
       }
@@ -150,7 +178,7 @@ export class Contracts {
       localStorage.setItem(KEY, JSON.stringify({ version: 1, nextId: this.nextId, board: this.board, held: this.held,
         done: this.done.slice(0, 30), checks: this.checks, standing: this.standing, cooldown: this.cooldown,
         neglect: this.neglect, motionCooldown: this.motionCooldown, completed: this.completed, log: this.log.slice(0, 40),
-        seenDay: this.seenDay, tutorial: this.tutorial }));
+        seenDay: this.seenDay, tutorial: this.tutorial, day: this.day, eventCooldown: this.eventCooldown }));
     } catch (e) {
       console.warn('Could not save the contracts', e);
     }
@@ -200,7 +228,7 @@ export class Contracts {
   judgeGuided(day = null) {
     for (const c of [...this.held]) {
       if (!c.guided) continue;
-      const v = c.family === 'coverage' ? this.coveragePct(c.area) : day ? this.measureDay(c, day) : null;
+      const v = c.family === 'coverage' ? this.coverageFor(c) : day ? this.measureDay(c, day) : null;
       if (v === null) continue;
       c.now = v;
       if (!this.meets(c, v)) continue;
@@ -301,21 +329,24 @@ export class Contracts {
       if (!h || h / Math.max(0.01, ran) > maxHeadway) continue;
       for (const d of r.dirs) for (const s of d.stops) put(s.lon, s.lat);
     }
-    const z = this.zones;
-    const covered = new Float64Array(this.nNb);
-    for (let i = 0; i < z.lon.length; i++) {
-      if (!z.residents[i]) continue;
-      const gx = Math.floor((z.lon[i] * this.kx) / walkM);
-      const gy = Math.floor((z.lat[i] * this.ky) / walkM);
-      let near = false;
-      for (let dx = -1; dx <= 1 && !near; dx++) {
-        for (let dy = -1; dy <= 1 && !near; dy++) {
-          for (const [lon, lat] of grid.get(`${gx + dx},${gy + dy}`) ?? []) {
-            if (Math.hypot((lon - z.lon[i]) * this.kx, (lat - z.lat[i]) * this.ky) <= walkM) { near = true; break; }
+    // Is a point within walkM of a frequent stop?
+    const near = (lon, lat) => {
+      const gx = Math.floor((lon * this.kx) / walkM);
+      const gy = Math.floor((lat * this.ky) / walkM);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (const [x, y] of grid.get(`${gx + dx},${gy + dy}`) ?? []) {
+            if (Math.hypot((x - lon) * this.kx, (y - lat) * this.ky) <= walkM) return true;
           }
         }
       }
-      if (near) covered[z.neighbourhood[i]] += z.residents[i];
+      return false;
+    };
+    const z = this.zones;
+    const covered = new Float64Array(this.nNb);
+    covered.near = near; // for sites (an arc's developments)
+    for (let i = 0; i < z.lon.length; i++) {
+      if (z.residents[i] && near(z.lon[i], z.lat[i])) covered[z.neighbourhood[i]] += z.residents[i];
     }
     return covered;
   }
@@ -327,8 +358,8 @@ export class Contracts {
     const cov = this.coverageOf(routes);
     for (const c of [...this.board, ...this.held]) {
       if (c.family !== 'coverage') continue;
-      const v = (100 * cov[c.area]) / Math.max(1, this.nb[c.area].residents);
-      if (Math.abs(v - this.coveragePct(c.area)) >= 0.5) this.projected[c.id] = v;
+      const v = this.coverageFor(c, cov);
+      if (Math.abs(v - this.coverageFor(c)) >= 0.5) this.projected[c.id] = v;
       else delete this.projected[c.id];
     }
   }
@@ -403,13 +434,21 @@ export class Contracts {
     }
   }
 
+  // A coverage contract's value: its neighbourhood's, or with sites (an arc's developments) the share of their
+  // people (homes and jobs) within walkM of a frequent stop. cov: coverage() or a draft's.
+  coverageFor(c, cov = this.coverage()) {
+    if (!c.sites) return (100 * cov[c.area]) / Math.max(1, this.nb[c.area].residents);
+    const all = c.sites.reduce((a, x) => a + x.people, 0);
+    return (100 * c.sites.reduce((a, x) => a + (cov.near(x.lon, x.lat) ? x.people : 0), 0)) / Math.max(1, all);
+  }
+
   coveragePct(n) { return this.nb[n].residents ? (100 * this.coverage()[n]) / this.nb[n].residents : 0; }
 
   // The worker's ledger: keep the day's line figures for its trips summary.
   // The first Monday measured in advance (data/toronto/monday.json): stands in until the game's own first weekday is
   // measured, so offers (and the guided contracts) are there from the start.
   setBaseline(j) {
-    this.baseline = unpackDay(j);
+    this.baseline = unpackDay(j, this.zones.neighbourhood.length);
     if (this.seenDay) return;
     for (const c of [...this.board, ...this.held]) c.now ??= this.measure(c);
     this.advanceTutorial();
@@ -422,12 +461,19 @@ export class Contracts {
     return this.days.at(-1) ?? this.lastWeek.at(-1) ?? (this.seenDay ? null : this.baseline) ?? null;
   }
 
+  // Stranded trips by zone on the latest weekday measured (or the first Monday's, after a reload): the overlay's.
+  get stranded() { return (this.latest ?? this.baseline)?.stranded ?? null; }
+
   onLedger(m) {
     if (m.kind === 'weekday') this.lineLeft = m.lines ?? {};
   }
 
   // The worker's trips for a day that ended. Weekdays are summarised; Saturday's end is the weekly check.
   onTrips(m) {
+    this.season = dateOf(m.day * 1440).season;
+    this.day = m.day;
+    this.judgeEvents(m);
+    if (m.kind !== 'weekday') this.weekend.push(this.weekendDay(m));
     if (m.kind === 'weekday') {
       this.days.push(this.summarise(m));
       this.seenDay = true;
@@ -450,14 +496,26 @@ export class Contracts {
     const pairs = new Map(); // from nb * 1000 + to nb -> {all, transit, car, carMin, hist}
     const destAll = new Float64Array(this.nNb);
     const destTransit = new Float64Array(this.nNb);
+    const stranded = new Float32Array(nbOf.length); // lift trips by the home zone of who took them
+    // School and leisure trips into each neighbourhood, all and on foot, by bike or by transit (park and school).
+    const civicAll = new Float64Array(this.nNb);
+    const civicGreen = new Float64Array(this.nNb);
     const k = m.k;
     for (let i = 0; i < m.n; i++) {
       const t = m.to[i];
+      if (m.mode[i] === LIFT) {
+        const home = m.purpose[i] === HOME ? t : m.from[i];
+        if (home >= 0) stranded[home] += k;
+      }
       if (t < 0) continue;
       const tn = nbOf[t];
       if (m.purpose[i] !== HOME) {
         destAll[tn] += k;
         if (m.mode[i] === TRANSIT) destTransit[tn] += k;
+      }
+      if (m.purpose[i] === SCHOOL || m.purpose[i] === LEISURE) {
+        civicAll[tn] += k;
+        if (m.mode[i] === WALK || m.mode[i] === BIKE || m.mode[i] === TRANSIT) civicGreen[tn] += k;
       }
       const f = m.from[i];
       if (f < 0 || m.purpose[i] !== WORK || m.hour[i] < amFrom || m.hour[i] > amTo) continue;
@@ -475,7 +533,23 @@ export class Contracts {
         p.carMin += m.min[i] * k;
       }
     }
-    return { pairs, destAll, destTransit, lines: this.lineLeft ?? {} };
+    // Developments' people: [id, trips, by transit] (worker), in real people.
+    const devs = new Map((m.devs ?? []).map(([id, all, transit]) => [id, { all: all * k, transit: transit * k }]));
+    return { pairs, destAll, destTransit, lines: this.lineLeft ?? {}, devs, stranded, gates: gatesOf(m), civicAll, civicGreen };
+  }
+
+  // A weekend day's trips: trips into each zone (not home), all and by transit, and the day's season.
+  weekendDay(m) {
+    const nz = this.zones.neighbourhood.length;
+    const all = new Float32Array(nz);
+    const transit = new Float32Array(nz);
+    for (let i = 0; i < m.n; i++) {
+      const t = m.to[i];
+      if (t < 0 || m.purpose[i] === HOME) continue;
+      all[t] += m.k;
+      if (m.mode[i] === TRANSIT) transit[t] += m.k;
+    }
+    return { all, transit, season: dateOf(m.day * 1440).season };
   }
 
   // A contract's measure on one day's summary.
@@ -490,13 +564,33 @@ export class Contracts {
     }
     if (c.family === 'share') return d.destAll[c.area] ? d.destTransit[c.area] / d.destAll[c.area] : 0;
     if (c.family === 'relief') return d.lines[c.line]?.leftBehind ?? 0;
+    if (c.family === 'gateway') return c.gates.reduce((a, g) => a + (d.gates?.get(g)?.[0] ?? 0), 0);
+    if (c.family === 'weekend') return c.zones.reduce((a, z) => a + d.transit[z], 0);
+    if (c.family === 'connect' || c.family === 'civic') { // a park and school: its visits not by car or lift
+      const t = d.devs?.get(c.dev);
+      return t?.all ? t.transit / t.all : null;
+    }
     return 0;
   }
 
   // The contract's value now: coverage from the network; the rest the average of this week's weekdays so far,
   // or last week's before any, or the last value kept (c.now). null before anything was measured.
   measure(c, days = this.days.length ? this.days : this.lastWeek) {
-    if (c.family === 'coverage') return this.coveragePct(c.area);
+    if (c.family === 'coverage') return this.coverageFor(c);
+    if (c.family === 'partner') return c.dev ? this.developments.get(c.dev)?.occupancy ?? 0 : null;
+    if (c.family === 'event') return c.now ?? null;
+    if (c.family === 'jobs') return this.reach.has(c.centre) ? this.within(c.centre, c.maxMin) : c.now ?? null;
+    if (c.family === 'weekend') { // this week's weekend days so far (of its season, if it names one), or last week's
+      const of = (w) => w.filter((d) => c.season === undefined || d.season === c.season);
+      const w = of(this.weekend).length ? of(this.weekend) : of(this.lastWeekend);
+      return w.length ? w.reduce((a, d) => a + this.measureDay(c, d), 0) / w.length : c.now ?? null;
+    }
+    if (c.family === 'connect' || c.family === 'civic') {
+      // Once it is open and people have made trips; before, the last value kept.
+      if (this.developments.get(c.dev)?.state !== 'open') return null;
+      const vals = days.map((d) => this.measureDay(c, d)).filter((v) => v !== null);
+      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : c.now ?? null;
+    }
     if (!days.length) return c.now ?? (!this.seenDay && this.baseline ? this.measureDay(c, this.baseline) : null);
     return days.reduce((a, d) => a + this.measureDay(c, d), 0) / days.length;
   }
@@ -517,6 +611,8 @@ export class Contracts {
         }
         continue;
       }
+      if (c.season !== undefined && c.season !== this.season) continue; // judged only in its season's week
+      if (c.family === 'event') continue; // judged the day after the event (judgeEvents)
       const v = this.measure(c, week);
       c.history = [...(c.history ?? []), v].slice(-12);
       const ok = this.meets(c, v);
@@ -542,13 +638,21 @@ export class Contracts {
         }
       }
     }
-    for (const c of [...this.board]) if (--c.expiresIn <= 0) this.board.splice(this.board.indexOf(c), 1);
+    for (const c of [...this.board]) {
+      if (--c.expiresIn > 0) continue;
+      this.board.splice(this.board.indexOf(c), 1);
+      if (c.arc) this.arcs?.resolved(c, 'expired');
+    }
     for (const k of Object.keys(this.cooldown)) if (--this.cooldown[k] <= 0) delete this.cooldown[k];
     this.councilMotions();
+    this.bookEvent();
+    this.arcs?.check(); // arcs start and move on (their offers join the board before it is topped up)
     if (this.orderCooldown > 0) this.orderCooldown--;
     if (this.checks >= RAIL.order.fromCheck && !this.orderCooldown && !this.held.some((c) => c.order)) this.provincialOrder();
     this.lastWeek = week.length ? week : this.lastWeek;
     this.days = [];
+    this.lastWeekend = this.weekend.length ? this.weekend : this.lastWeekend;
+    this.weekend = [];
     // Weekly, maybe a conflicting pair: the oldest offers make room for it.
     let pair = false;
     if (!this.board.some((c) => c.conflictWith) && this.rng() < CONFLICT.chance) {
@@ -608,6 +712,7 @@ export class Contracts {
       if (!c.guided) this.completed++;
       this.adjust(c.issuer, STANDING.complete(c.difficulty), `Completed "${c.title}": ${money(c.paid ?? 0)} in all`, { id: c.id, tone: 'good' });
     }
+    if (c.arc) this.arcs?.resolved(c, status === 'completed' ? 'completed' : why === 'abandoned' ? 'abandoned' : 'failed');
   }
 
   // keep: a rapid-transit contract that missed its deadline keeps what was paid (and its grant).
@@ -617,6 +722,7 @@ export class Contracts {
     c.clawback = back;
     this.finish(c, 'failed', why);
     if (c.order) for (const [issuer, d] of Object.entries(RAIL.order.fail)) this.adjust(issuer, d, `Failed the provincial order "${c.title}"`, { id: c.id });
+    else if (c.family === 'event') for (const [issuer, d] of Object.entries(EVENTS.fail)) this.adjust(issuer, d, `Missed the target at ${c.title}`, { id: c.id });
     else if (c.mandate) for (const [issuer, d] of Object.entries(MOTION.fail)) this.adjust(issuer, d, `Failed the motion "${c.title}"`, { id: c.id });
     else {
       this.adjust(c.issuer, Math.round(STANDING.fail(c.difficulty) * (c.rail ? RAIL.failMore : 1)),
@@ -639,10 +745,12 @@ export class Contracts {
     if (rival) {
       this.board.splice(this.board.indexOf(rival), 1);
       this.adjust(rival.issuer, STANDING.conflictLost, `You took "${c.title}" over their "${rival.title}"`);
+      if (rival.arc) this.arcs?.resolved(rival, 'withdrawn');
     }
     this.held.push(c);
     this.pay(c, c.pay.advance, 'advance');
     if (c.guided) this.judgeGuided();
+    if (c.site || c.family === 'partner') this.onDevTaken?.(c); // the developer starts, or you pick a site
     this.save();
     this.onChange?.();
     return true;
@@ -688,9 +796,9 @@ export class Contracts {
 
   // Move the target so its distance from the start is × f (and the gap with it).
   moveTarget(c, f) {
-    const step = { coverage: 1, share: 0.01, commute: c.rail ? 50 : 20, relief: 100 }[c.family];
+    const step = { coverage: 1, share: 0.01, commute: c.rail ? 50 : 20, relief: 100, connect: 0.05, civic: 0.05, partner: 0.05, gateway: 100, weekend: 100, jobs: 1000 }[c.family];
     c.target = Math.round((c.start + (c.target - c.start) * f) / step) * step;
-    if (c.family === 'share') c.target = Math.round(c.target * 100) / 100;
+    if (c.family === 'share' || c.family === 'connect' || c.family === 'civic' || c.family === 'partner') c.target = Math.round(c.target * 100) / 100;
     c.gap *= f;
   }
 
@@ -702,7 +810,7 @@ export class Contracts {
     const had = this.board.length;
     const taken = new Set([...this.board, ...this.held].map((c) => c.key));
     const count = (f) => this.board.filter((c) => (c.rail ? 'rail' : c.family) === f).length;
-    const most = (f) => (f === 'rail' ? RAIL.perBoard : TUNING.perFamily);
+    const most = (f) => (f === 'rail' ? RAIL.perBoard : f === 'connect' || f === 'partner' ? DEVS.perBoard : TUNING.perFamily);
     // Issuers on cooldown offer nothing; those with poor standing, half as much (SPEC §7.2).
     const willing = (c) => !this.cooldown[c.issuer]
       && (this.standing[c.issuer] >= STANDING.fewOffersBelow || this.rng() < 0.5);
@@ -713,7 +821,9 @@ export class Contracts {
       if (pair) for (const c of pair) { taken.add(c.key); this.board.push(c); }
     }
     const makers = { coverage: () => this.offerCoverage(), commute: () => this.offerCommute(latest),
-      share: () => this.offerShare(latest), relief: () => this.offerRelief(latest), rail: () => this.offerRail(latest) };
+      share: () => this.offerShare(latest), relief: () => this.offerRelief(latest), rail: () => this.offerRail(latest),
+      connect: () => this.offerConnect(latest), partner: () => this.offerPartner(),
+      gateway: () => this.offerGateway(latest), weekend: () => this.offerWeekend(), jobs: () => this.offerJobs() };
     let tries = 0;
     while (this.board.length < TUNING.boardSize && tries++ < 20) {
       const fams = Object.keys(makers).filter((f) => count(f) < most(f));
@@ -744,7 +854,7 @@ export class Contracts {
     const F = c.rail ? { ...RAIL[c.family], deadline: RAIL.deadline, sustain: RAIL.sustain } : FAMILIES[c.family];
     const weight = this.payWeight(c.issuer);
     const out = { ...c, id: this.nextId++, status: 'offered', expiresIn: c.rail ? RAIL.offerChecks : TUNING.offerChecks,
-      deadline: F.deadline, sustain: F.sustain, issuerWeight: weight, unit: F.unit, counters: 0 };
+      deadline: c.deadline ?? F.deadline, sustain: F.sustain, issuerWeight: weight, unit: F.unit, counters: 0 };
     this.setPay(out, c.gap * F.unit * weight * share);
     return out;
   }
@@ -756,8 +866,46 @@ export class Contracts {
       perSeason: round((total * S.sustain) / c.sustain, 1e5) };
   }
 
-  // An employer's express commute from an area against the community's local stops there (SPEC §7.12).
+  // A conflicting pair, either kind at random (the other if that one has none).
   conflictPair(d, taken) {
+    const kinds = this.rng() < CONFLICT.civic ? ['civic', 'express'] : ['express', 'civic'];
+    for (const k of kinds) {
+      const pair = k === 'civic' ? this.civicPair(d, taken) : this.expressPair(d, taken);
+      if (pair) return pair;
+    }
+    return null;
+  }
+
+  // A developer's towers against the community's park and school, on the same lot (SPEC §7.12, M6 stage 6). The
+  // community's is built by the city and school board; you serve it, judged on how its visitors get there.
+  // opts (an arc's): {nbs: only sites in these neighbourhoods, force: whatever the issuers' cooldowns}.
+  civicPair(d, taken, opts = {}) {
+    if ((!opts.force && (this.cooldown.developers || this.cooldown.community)) || !d?.civicAll) return null;
+    const T = DEVS.civic;
+    const cands = this.offerConnect(d, opts.force).filter((c) => c.site.use !== 'offices' && !taken.has(c.key)
+      && (!opts.nbs || opts.nbs.includes(c.area)));
+    if (!cands.length) return null;
+    const dev = this.pick(cands);
+    const s = dev.site;
+    const nb = dev.area;
+    const name = this.nb[nb].name;
+    const start = d.civicAll[nb] ? d.civicGreen[nb] / d.civicAll[nb] : 0.5;
+    const target = clamp(ceilTo(Math.round((start + T.above) * 100), 5) / 100, T.target[0], T.target[1]);
+    const seats = round(lerp(T.seats, this.rng()), 50);
+    const build = this.buildDaysOf('school', s.zone, { seats });
+    const developer = this.price(dev);
+    const civic = this.price({ key: `civic:${s.zone}`, family: 'civic', issuer: 'community', area: nb,
+      title: `A park and school, not towers, in ${name}`,
+      site: { lon: s.lon, lat: s.lat, zone: s.zone, use: 'school', seats, name: `${name} Park and School`, cost: build.cost },
+      start, now: null, target, gap: seats, deadline: Math.ceil((7 + build.days) / 7) + T.afterOpen,
+      difficulty: clamp(1 + Math.round((target - start) * 10), 1, 5) });
+    developer.conflictWith = civic.id;
+    civic.conflictWith = developer.id;
+    return [developer, civic];
+  }
+
+  // An employer's express commute from an area against the community's local stops there (SPEC §7.12).
+  expressPair(d, taken) {
     const cands = this.offerCommute(d, CONFLICT.expressFactor).filter((c) => !taken.has(c.key) && !this.cooldown.employers
       && !this.cooldown.community && this.nb[c.from].residents >= TUNING.coverage.minResidents && this.coveragePct(c.from) < 70
       && !taken.has(`coverage:${c.from}`));
@@ -778,6 +926,9 @@ export class Contracts {
   offerCoverage() {
     const T = TUNING.coverage;
     const out = [];
+    // Stranded trips (lifts with no other way) by neighbourhood: the community presses hardest where they are.
+    const stranded = new Float64Array(this.nNb);
+    this.latest?.stranded.forEach((v, z) => { stranded[this.zones.neighbourhood[z]] += v; });
     this.nb.forEach((a, n) => {
       if (a.residents < T.minResidents) return;
       const now = this.coveragePct(n);
@@ -785,7 +936,7 @@ export class Contracts {
       const target = Math.min(95, ceilTo(now + Math.max(15, (100 - now) * 0.4), 5));
       const gap = ((target - now) / 100) * a.residents;
       out.push({ key: `coverage:${n}`, family: 'coverage', issuer: a.residents > 25000 ? 'city' : 'community', area: n,
-        title: `Frequent service in ${a.name}`, start: now, target, gap, weight: gap,
+        title: `Frequent service in ${a.name}`, start: now, target, gap, weight: gap + stranded[n],
         difficulty: Math.min(5, 1 + Math.round((target - now) / 12)) });
     });
     return out;
@@ -850,6 +1001,315 @@ export class Contracts {
         difficulty: Math.min(5, 1 + Math.round(gap / 8000)) });
     }
     return out;
+  }
+
+  // ---------------- big events (SPEC §5.5, §7.6, M6 stage 6)
+
+  // Weekly, maybe: an event at a venue a week or two ahead, as a City order (no slot, can't be refused) judged on
+  // the transit share of the fans' trips that day.
+  bookEvent() {
+    if (this.eventCooldown > 0) { this.eventCooldown--; return; }
+    if (this.checks < EVENTS.fromCheck || this.held.some((c) => c.family === 'event') || this.rng() >= EVENTS.chance) return;
+    const places = new Map((this.destinations?.places ?? []).map(([name, , , , lon, lat]) => [name, [lon, lat]]));
+    const venues = Object.keys(EVENTS.venues).filter((name) => places.has(name));
+    if (!venues.length) return;
+    if (this.eventOrder(venues[Math.floor(this.rng() * venues.length)])) this.eventCooldown = EVENTS.cooldown;
+  }
+
+  // An event at a venue (EVENTS.venues), held at once as a City order; extra: fields to add (an arc's). Returns it,
+  // or null if the venue isn't on the map.
+  eventOrder(name, extra = {}) {
+    const v = EVENTS.venues[name];
+    const place = (this.destinations?.places ?? []).find((p) => p[0] === name);
+    if (!v || !place) return null;
+    const [, , , , lon, lat] = place;
+    const z = this.zones;
+    const zones = [];
+    let zone = 0;
+    for (let i = 0; i < z.lon.length; i++) {
+      const d = Math.hypot((z.lon[i] - lon) * this.kx, (z.lat[i] - lat) * this.ky);
+      if (d <= TUNING.weekend.radiusM) zones.push(i);
+      if (d < Math.hypot((z.lon[zone] - lon) * this.kx, (z.lat[zone] - lat) * this.ky)) zone = i;
+    }
+    const day = this.day + EVENTS.ahead[0] + Math.floor(this.rng() * (EVENTS.ahead[1] - EVENTS.ahead[0] + 1));
+    const dow = day % 7;
+    const startMin = (dow === 0 || dow === 6) && this.rng() < 0.5 ? EVENTS.afternoon : EVENTS.evening;
+    const fans = round(v.fans * (0.8 + 0.2 * this.rng()), 1000);
+    // Target: the usual weekend transit share of trips there, + `vsUsual`, to the next 5%.
+    const w = this.lastWeekend.at(-1) ?? this.weekend.at(-1);
+    const usual = w ? zones.reduce((a, q) => a + w.transit[q], 0) / Math.max(1, zones.reduce((a, q) => a + w.all[q], 0)) : 0.3;
+    const target = clamp(ceilTo(Math.round((usual + EVENTS.vsUsual) * 100), 5) / 100, EVENTS.target[0], EVENTS.target[1]);
+    const what = v.what[Math.floor(this.rng() * v.what.length)];
+    const c = { id: this.nextId++, key: `event:${day}`, family: 'event', issuer: 'city', mandate: true, venue: name, what,
+      lon, lat, zone, zones, day, startMin, endMin: startMin + EVENTS.hours * 60, fans, title: `${what[0].toUpperCase()}${what.slice(1)} at ${name}`,
+      start: 0, target, gap: fans, difficulty: Math.min(5, 2 + Math.round(fans / 20000)), status: 'active',
+      deadline: 1, sustain: 0, checksLeft: 1, takenAt: this.checks, history: [], unit: EVENTS.perFan, issuerWeight: 1, ...extra };
+    c.when = `${formatClock(day * 1440 + startMin).replace(/^Y(\d+) (\w+) · /, '')}, ${SEASONS[dateOf(day * 1440).season].toLowerCase()} year ${dateOf(day * 1440).year}`;
+    this.setPay(c, fans * EVENTS.perFan);
+    this.held.push(c);
+    this.note(`${what[0].toUpperCase()}${what.slice(1)} at ${name} on ${c.when}: about ${fmt(fans)} fans. The City wants ${Math.round(target * 100)}% of their trips on transit`, 'city', 0, { id: c.id });
+    this.onEvents?.();
+    return c;
+  }
+
+  // Events for the worker ({type: 'events'}): the fans' trips are planned the evening before.
+  eventsForSim() {
+    return this.held.filter((c) => c.family === 'event').map((c) => ({ day: c.day, lon: c.lon, lat: c.lat, zone: c.zone,
+      start: c.startMin, end: c.endMin, fans: c.fans }));
+  }
+
+  // The day after an event (trips home can end after midnight), its share: paid in full if met.
+  judgeEvents(m) {
+    for (const c of this.held.filter((x) => x.family === 'event' && m.day > x.day)) {
+      const t = (m.events ?? []).find(([d]) => d === c.day);
+      if (!t && m.day === c.day + 1) continue;
+      const v = t && t[1] ? t[2] / t[1] : null;
+      c.now = v;
+      c.history = v === null ? [] : [v];
+      c.fansCounted = t ? t[1] * m.k : 0;
+      if (v === null) { this.finish(c, 'failed', 'no fans were measured (no penalty)'); continue; }
+      if (this.meets(c, v)) {
+        this.pay(c, c.pay.total, 'target met');
+        this.note(`${c.title}: ${Math.round(v * 100)}% of fans' trips by transit. ${money(c.pay.total)} paid`, 'city', 0, { id: c.id, tone: 'good' });
+        this.finish(c, 'completed');
+      } else {
+        this.note(`${c.title}: only ${Math.round(v * 100)}% of fans' trips by transit (target ${Math.round(c.target * 100)}%)`, 'city', 0, { id: c.id, tone: 'warn' });
+        this.fail(c, 'missed the target');
+      }
+      this.onEvents?.();
+    }
+  }
+
+  // The next event coming up, for the top bar: "Rogers Centre Thu 19:00, in 5 days".
+  nextEvent(today) {
+    const c = this.held.filter((x) => x.family === 'event' && x.day >= today).sort((a, b) => a.day - b.day)[0];
+    if (!c) return null;
+    const n = c.day - today;
+    return `${c.venue} ${DAYS[c.day % 7]} ${String(Math.floor(c.startMin / 60)).padStart(2, '0')}:${String(c.startMin % 60).padStart(2, '0')}${
+      n === 0 ? ', today' : n === 1 ? ', tomorrow' : `, in ${n} days`}`;
+  }
+
+  // ---------------- job centres (SPEC §7.3, M6 stage 6)
+
+  // The city's job centres: the zones with the most jobs within `radiusM`, at least `minJobs`, each at least
+  // `apartM` from a bigger one; named after its neighbourhood. {key, name, zone, jobs, core (zones within coreM)}.
+  jobCentres() {
+    const T = TUNING.jobs;
+    const z = this.zones;
+    const n = z.lon.length;
+    const J = z.jobsTotal;
+    const d = (a, b) => Math.hypot((z.lon[a] - z.lon[b]) * this.kx, (z.lat[a] - z.lat[b]) * this.ky);
+    const win = new Float64Array(n);
+    const withJobs = [];
+    for (let i = 0; i < n; i++) if (J[i]) withJobs.push(i);
+    for (const a of withJobs) for (const b of withJobs) if (d(a, b) <= T.radiusM) win[a] += J[b];
+    const out = [];
+    for (const a of withJobs.sort((x, y) => win[y] - win[x])) {
+      if (win[a] < T.minJobs) break;
+      if (out.some((c) => d(c.zone, a) < T.apartM)) continue;
+      const name = z.neighbourhoods[z.neighbourhood[a]];
+      const core = withJobs.filter((b) => d(a, b) <= T.coreM);
+      out.push({ key: name, name, zone: a, jobs: Math.round(win[a]), core });
+    }
+    return out;
+  }
+
+  // The centres to send with an access request ({type: 'access', centres}); their reach comes back with it.
+  centresForAccess() {
+    this.centres = [...this.jobCentres(), ...(this.arcs?.centres.values() ?? [])];
+    return this.centres.map((c) => c.core);
+  }
+
+  setReach(bins) {
+    if (!bins) return;
+    const B = bins.length / Math.max(1, this.centres.length);
+    this.centres.forEach((c, k) => this.reach.set(c.key, bins.slice(k * B, (k + 1) * B)));
+  }
+
+  // Residents within maxMin clock minutes of a centre by transit (or on foot).
+  within(key, maxMin) {
+    const r = this.reach.get(key);
+    if (!r) return 0;
+    let n = 0;
+    for (let b = 0; (b + 1) * TUNING.jobs.binMin <= maxMin && b < r.length - 1; b++) n += r[b];
+    return n;
+  }
+
+  offerJobs() {
+    const T = TUNING.jobs;
+    if (!this.reach.size) return [];
+    const city = this.nb.reduce((a, x) => a + x.residents, 0);
+    const out = [];
+    for (const c of this.centres) {
+      const now = this.within(c.key, T.maxMin);
+      if (now / city >= T.below) continue;
+      const target = ceilTo(now + Math.max(T.minGain, now * T.gain), 10000);
+      const gap = target - now;
+      out.push({ now, key: `jobs:${c.key}`, family: 'jobs', issuer: 'employers', centre: c.key, zone: c.zone, core: c.core,
+        jobs: c.jobs, maxMin: T.maxMin, title: `Reach the jobs in ${c.name}`, start: now, target, gap, weight: gap,
+        difficulty: Math.min(5, 2 + Math.round(gap / 100000)) });
+    }
+    return out;
+  }
+
+  // ---------------- gateways and weekends (SPEC §7.3, M6 stage 6)
+
+  // Road and rail crossings grouped by the side of the city they are on: [{name, gates (indices), road}].
+  gatewaySides() {
+    const sides = TUNING.gateway.sides.map((x) => ({ ...x, gates: [], road: [] }));
+    (this.gateways ?? []).forEach((g, i) => {
+      const side = sides.find((x) => x.test(g.lon, g.lat));
+      side.gates.push(i);
+      if (g.mode === 'road' && g.capIn > 0) side.road.push(i);
+    });
+    return sides;
+  }
+
+  offerGateway(d) {
+    const T = TUNING.gateway;
+    if (!d.gates) return [];
+    const out = [];
+    for (const side of this.sides) {
+      const now = side.road.reduce((a, g) => a + (d.gates.get(g)?.[0] ?? 0), 0);
+      if (now < T.minCars) continue;
+      const target = round(now * (1 - T.cut), 100);
+      const gap = now - target;
+      out.push({ now, key: `gateway:${side.name}`, family: 'gateway', issuer: 'metrolinx', gates: side.road, side: side.name,
+        lower: true, title: `Fewer cars in across ${side.name}`, start: now, target, gap, weight: gap,
+        difficulty: Math.min(5, 3 + Math.round(gap / 10000)) });
+    }
+    return out;
+  }
+
+  // Weekend places (destinations.json): a park, beach, mall, stadium or attraction, with the zones within reach of it.
+  weekendPlaces() {
+    const T = TUNING.weekend;
+    const z = this.zones;
+    const seen = new Set();
+    const out = [];
+    for (const [name, kind, , , lon, lat] of this.destinations?.places ?? []) {
+      if (!T.kinds.includes(kind) || seen.has(name)) continue;
+      seen.add(name);
+      const zones = [];
+      for (let i = 0; i < z.lon.length; i++) {
+        if (Math.hypot((z.lon[i] - lon) * this.kx, (z.lat[i] - lat) * this.ky) <= T.radiusM) zones.push(i);
+      }
+      if (zones.length) out.push({ name, kind, lon, lat, zones });
+    }
+    return out;
+  }
+
+  offerWeekend() {
+    const T = TUNING.weekend;
+    const day = this.weekend.at(-1) ?? this.lastWeekend.at(-1);
+    if (!day) return [];
+    const out = [];
+    for (const p of this.places) {
+      const all = p.zones.reduce((a, z) => a + day.all[z], 0);
+      if (all < T.minTrips) continue;
+      const now = p.zones.reduce((a, z) => a + day.transit[z], 0);
+      if (now / all >= T.below) continue;
+      const target = ceilTo(now + Math.max(T.minGain, all * T.gain), 100);
+      const gap = target - now;
+      out.push({ now, key: `weekend:${p.name}`, family: 'weekend', issuer: p.kind === 'mall' ? 'employers' : 'city',
+        place: p.name, zones: p.zones, trips: all, title: `Weekends at ${p.name}`, start: now, target, gap, weight: gap,
+        difficulty: Math.min(5, 1 + Math.round(gap / 1500)) });
+    }
+    // Places close together share their zones: only the biggest gap of each cluster is offered.
+    const used = new Set();
+    return out.sort((a, b) => b.gap - a.gap).filter((c) => {
+      if (c.zones.some((z) => used.has(z))) return false;
+      c.zones.forEach((z) => used.add(z));
+      return true;
+    });
+  }
+
+  // ---------------- developments (SPEC §6.4, M6 stage 4)
+
+  // Build time a design would take (game/developments.js), for deadlines.
+  buildDaysOf(use, zone, size) {
+    const setting = (this.landValue.access?.rapidM[zone] ?? Infinity) <= 500 ? 'station' : 'arterial';
+    const m = design({ use, form: pickForm(use, setting, size), ...size, seed: 'estimate' });
+    return { days: Math.min(60, 14 + Math.round(m.height / 5)), cost: m.cost };
+  }
+
+  // A developer's project where land value is high or rising: the developer picks the site and the design.
+  // any: every built-up zone not yet used, whatever its land value (an arc's site).
+  offerConnect(d, any = false) {
+    const T = DEVS.connect;
+    const L = this.landValue;
+    if (!L?.access || !L.v) return [];
+    const z = this.zones;
+    const used = new Set([...this.developments.list.filter((x) => !x.infill).map((x) => x.zone), ...[...this.board, ...this.held].map((c) => c.site?.zone)]);
+    const cands = [];
+    for (let i = 0; i < z.lon.length; i++) {
+      if (used.has(i) || z.residents[i] + z.jobsTotal[i] < 500) continue; // built-up places only
+      const s = L.scores(i).total;
+      if (s >= T.minScore || any) cands.push([i, Math.max(0.05, s), Math.max(0, L.change(i))]);
+    }
+    return cands.map(([i, s, rise]) => {
+      const f = this.rng();
+      const nb = z.neighbourhood[i];
+      const use = z.jobsTotal[i] > 2 * z.residents[i] ? 'offices' : (L.access.rapidM[i] <= 500 ? 'mixed' : 'homes');
+      const homes = use === 'offices' ? 0 : round(lerp(T.homes, f), 50);
+      const jobs = use === 'offices' ? round(lerp(T.jobs, f), 50) : 0;
+      const people = homes * T.perHome + jobs;
+      const start = d.destAll[nb] ? d.destTransit[nb] / d.destAll[nb] : 0;
+      const target = Math.min(0.8, Math.ceil((start + T.above) * 20) / 20);
+      const firm = DEVS.firms[i % DEVS.firms.length];
+      const name = `${this.nb[nb].name} ${use === 'offices' ? 'Office Centre' : use === 'mixed' ? 'Square' : 'Residences'}`;
+      const build = this.buildDaysOf(use, i, { homes, jobs });
+      return { key: `connect:${i}`, family: 'connect', issuer: 'developers', title: `${firm}: ${name}`, area: nb,
+        site: { lon: z.lon[i], lat: z.lat[i], zone: i, use, homes, jobs, name, firm, cost: build.cost },
+        start, now: null, target, gap: target * people, people, weight: s * (1 + 10 * rise),
+        deadline: Math.ceil((7 + build.days) / 7) + T.afterOpen,
+        difficulty: clamp(1 + Math.round((target - start) * 10 + (1 - s) * 4), 1, 5) };
+    });
+  }
+
+  // Build on the line: near a few stations of a subway or LRT line, you pick the site and design.
+  offerPartner() {
+    const T = DEVS.partner;
+    const L = this.landValue;
+    if (!L?.access || !L.v) return [];
+    const rapid = new Map(this.rail.lines.filter((l) => l.mode === 'subway' || l.mode === 'lrt').map((l) => [l.id, l]));
+    const sts = this.rail.stations.filter((s) => s.inCity && s.lines.some((id) => rapid.has(id)));
+    const m = (a, b) => Math.hypot((a.lon - b.lon) * this.kx, (a.lat - b.lat) * this.ky);
+    const out = [];
+    for (const st of sts) {
+      const lineId = st.lines.find((id) => rapid.has(id));
+      const zone = this.developments.zoneOf(st.lon, st.lat);
+      const s = L.scores(zone);
+      const group = [st, ...sts.filter((o) => o !== st && o.lines.includes(lineId) && m(o, st) <= T.alongM)
+        .sort((a, b) => m(a, st) - m(b, st)).slice(0, T.stations - 1)];
+      const zones = [];
+      for (let i = 0; i < this.zones.lon.length; i++) {
+        const p = { lon: this.zones.lon[i], lat: this.zones.lat[i] };
+        if (group.some((g) => m(p, g) <= T.radiusM + 150)) zones.push(i);
+      }
+      const homes = round(lerp(T.homes, this.rng()), 50);
+      const build = this.buildDaysOf('homes', zone, { homes });
+      const names = group.map((g) => g.name);
+      out.push({ key: `partner:${st.id}`, family: 'partner', issuer: 'developers',
+        title: `Build on ${rapid.get(lineId).name.replace(/ (subway|LRT)$/i, '')} near ${st.name}`, area: this.zones.neighbourhood[zone],
+        stations: names, points: group.map((g) => [g.lon, g.lat]), zones, line: lineId, homes, budget: build.cost,
+        start: 0, now: null, target: T.fullBy, gap: homes, weight: s.total * (1 + 10 * Math.max(0, L.change(zone))),
+        deadline: 2 + Math.ceil(build.days / 7) + T.fillChecks, difficulty: clamp(2 + Math.round((1 - s.total) * 4), 1, 5) });
+    }
+    return out;
+  }
+
+  // The development behind a held contract started (connect) or its site was picked (partner): its deadline
+  // runs from now, over its build and then the time to reach the target.
+  devStarted(c, d) {
+    c.dev = d.id;
+    if (c.site) Object.assign(c.site, { homes: d.homes, jobs: d.jobs }); // as designed
+    const weeks = c.family === 'connect' || c.family === 'civic' ? Math.ceil((d.announceDays + d.buildDays) / 7) + DEVS[c.family].afterOpen
+      : Math.ceil(d.buildDays / 7) + DEVS.partner.fillChecks;
+    c.checksLeft = weeks;
+    c.deadline = weeks;
+    this.save();
+    this.onChange?.();
   }
 
   // ---------------- rapid transit (SPEC §12.3 stage 5)
@@ -979,17 +1439,35 @@ export class Contracts {
 
   // The target as a sentence, and the value as text.
   targetText(c) {
+    if (c.family === 'coverage' && c.sites) return `${c.target}% of the people in ${c.sites.map((x) => x.name).join(' and ')} within ${TUNING.coverage.walkM} m of a stop with service every ${TUNING.coverage.maxHeadway} min or better on weekday mornings`;
     if (c.family === 'coverage') return `${c.target}% of ${this.nb[c.area].name}'s ${fmt(this.nb[c.area].residents)} residents within ${TUNING.coverage.walkM} m of a stop with service every ${TUNING.coverage.maxHeadway} min or better on weekday mornings`;
-    if (c.family === 'commute' && c.fromSet) return `${fmt(c.target)} people living around ${this.nb[c.from].name} (${c.fromSet.length} neighbourhoods) and working around ${this.nb[c.to].name} (${c.toSet.length}) take transit there on weekday mornings, in ${c.maxMin} min or less`;
+    if (c.family === 'commute' && c.fromSet) {
+      const set = (ids, n) => (ids.length === 1 ? `in ${this.nb[ids[0]].name}` : `around ${this.nb[n].name} (${ids.length} neighbourhoods)`);
+      return `${fmt(c.target)} people living ${set(c.fromSet, c.from)} and working ${set(c.toSet, c.to)} take transit there on weekday mornings, in ${c.maxMin} min or less`;
+    }
     if (c.family === 'commute') return `${fmt(c.target)} people living in ${this.nb[c.from].name} and working in ${this.nb[c.to].name} take transit there on weekday mornings, in ${c.maxMin} min or less`;
     if (c.family === 'share') return `${Math.round(c.target * 100)}% of weekday trips into ${this.nb[c.area].name} by transit`;
+    if (c.family === 'event') return `${Math.round(c.target * 100)}% of the fans' trips to and from ${c.venue} by transit on ${c.when} (about ${fmt(c.fans)} fans, ${EVENTS.hours} hours)`;
+    if (c.family === 'jobs') return `${fmt(c.target)} residents within ${c.maxMin} min of the jobs in ${c.title.replace(/^Reach the jobs in /, '')} (${fmt(c.jobs)} jobs) by transit or on foot on a weekday morning, door to door. Checked each Monday`;
+    if (c.family === 'gateway') return `At most ${fmt(c.target)} people a weekday driving into the city across ${c.side} (${c.gates.length} crossings, by car or lift)`;
+    if (c.family === 'weekend') return `${fmt(c.target)} transit trips a day to ${c.place} on weekends${c.season === undefined ? '' : ` in ${['spring', 'summer', 'fall', 'winter'][c.season]}`} (Saturday and Sunday averaged)`;
+    if (c.family === 'connect') {
+      const s = c.site;
+      const what = [s.homes && `${fmt(s.homes)} homes`, s.jobs && `${fmt(s.jobs)} jobs`].filter(Boolean).join(' and ');
+      return `${s.name} (${what}, by ${s.firm}): ${Math.round(c.target * 100)}% of its ${s.use === 'offices' ? 'workers\'' : 'residents\''} weekday trips by transit once it opens. Taken, it is announced and built; it fills faster with good transit`;
+    }
+    if (c.family === 'civic') {
+      const s = c.site;
+      return `${s.name} (a ${fmt(s.seats)}-pupil school and a park, built by the city and the school board): ${Math.round(c.target * 100)}% of its visitors' weekday trips (pupils, staff, people using the park) on foot, by bike or by transit once it opens. Taken, the developer's towers there are off`;
+    }
+    if (c.family === 'partner') return `A development of your own within ${DEVS.partner.radiusM} m of ${c.stations.join(', ')}, about ${fmt(c.homes)} homes (yours to design), ${Math.round(c.target * 100)}% full. You pay ${Math.round(DEVS.partner.share * 100)}% of its cost as work starts and earn ${Math.round(DEVS.partner.share * 100)}% of its rent once open`;
     return `At most ${fmt(c.target)} people a weekday left on the platform by ${c.title.replace(/^Relieve /, '')}`;
   }
 
   valueText(c, v) {
     if (v === null || v === undefined) return '—';
     if (c.family === 'coverage') return `${Math.round(v)}%`;
-    if (c.family === 'share') return `${Math.round(v * 100)}%`;
+    if (c.family === 'share' || c.family === 'connect' || c.family === 'civic' || c.family === 'partner' || c.family === 'event') return `${Math.round(v * 100)}%`;
     return fmt(v);
   }
 

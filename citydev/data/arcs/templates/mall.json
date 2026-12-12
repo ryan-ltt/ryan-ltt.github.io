@@ -1,0 +1,140 @@
+{
+  "template": "mall",
+  "find": "mall",
+  "title": "{place} redevelops",
+  "lead": "developers",
+  "home": "home",
+  "cast": {
+    "place": "{place}",
+    "ward": "{nb}",
+    "residents": "{nb} residents' association"
+  },
+  "first": "$first",
+  "steps": {
+    "station": {
+      "title": "Homes by {station}",
+      "contracts": [
+        {
+          "family": "partner",
+          "area": "home",
+          "line": "$line"
+        }
+      ],
+      "next": {
+        "strong": "weekend",
+        "met": "weekend",
+        "poor": "weekend"
+      }
+    },
+    "lot": {
+      "title": "Homes on the parking lot",
+      "contracts": [
+        {
+          "family": "connect",
+          "area": "home",
+          "use": "mixed",
+          "homes": 600,
+          "jobs": 400,
+          "name": "{place} Village",
+          "site": "$site"
+        }
+      ],
+      "next": {
+        "strong": "weekend",
+        "met": "weekend",
+        "poor": "weekend"
+      }
+    },
+    "weekend": {
+      "title": "A place to go",
+      "contracts": [
+        {
+          "family": "weekend",
+          "area": "home",
+          "place": "$place"
+        }
+      ],
+      "next": {
+        "strong": "coverage",
+        "met": "coverage",
+        "poor": "coverage"
+      }
+    },
+    "coverage": {
+      "title": "Buses for the streets around it",
+      "contracts": [
+        {
+          "family": "coverage",
+          "area": "home",
+          "title": "Frequent service around {place}"
+        }
+      ],
+      "next": {
+        "strong": null,
+        "met": null,
+        "poor": null
+      }
+    }
+  },
+  "finale": {
+    "landmark": "{place}",
+    "site": "$site",
+    "skyline": "{place} Village",
+    "standing": {
+      "developers": 10
+    },
+    "strongStanding": {
+      "developers": 20
+    }
+  },
+  "messages": {
+    "start": {
+      "who": "developer",
+      "text": "{place} has more parking than shoppers these days. We'd like to build homes on it."
+    },
+    "station.start": {
+      "who": "developer",
+      "text": "The station is a short walk away. Homes there first, if the trains can carry them."
+    },
+    "lot.start": {
+      "who": "developer",
+      "text": "Homes and shops on the parking lot. The bus out front had better be worth taking."
+    },
+    "station.strong": {
+      "who": "developer",
+      "text": "Every unit gone. The mall's owners want to talk about the rest of the lot."
+    },
+    "lot.strong": {
+      "who": "developer",
+      "text": "Every unit gone. The mall's owners want to talk about the rest of the lot."
+    },
+    "station.poor": {
+      "who": "developer",
+      "text": "Slow sales. Buyers ask where they'd park."
+    },
+    "lot.poor": {
+      "who": "developer",
+      "text": "Slow sales. Buyers ask where they'd park."
+    },
+    "weekend.start": {
+      "who": "chair",
+      "text": "On Saturdays it's a parking lot with a traffic jam around it. Let us get there without a car."
+    },
+    "weekend.strong": {
+      "who": "chair",
+      "text": "The Saturday market was packed and the lot was half empty. That's new."
+    },
+    "coverage.start": {
+      "who": "councillor",
+      "text": "The new homes have transit. The streets behind {place} still have a bus every half hour."
+    },
+    "coverage.strong": {
+      "who": "chair",
+      "text": "I can walk to a bus that comes every ten minutes. My kids take it to school."
+    },
+    "finale": {
+      "who": "councillor",
+      "text": "{place} isn't a mall in a parking lot any more. It's part of {nb}."
+    }
+  }
+}

@@ -1,0 +1,199 @@
+// Developments (SPEC §6.4, M6 stage 2): new homes and workplaces that fill with people over time.
+//
+// A development has a site, a use (homes, offices, shops, campus, or mixed: homes over shops), a design (its
+// form, towers and budget, or the homes and jobs it should hold: designs.js), and the contract or arc behind it
+// (`source`; contracts come in stage 4, until then the console test hook `citydev.developments.add`). It is
+// announced, built over `buildDays`, then opens and fills a little each day: full in about a game year with top
+// transit access (the land value access score), about four years with none.
+// The worker moves people in (sim/growth.js) from the running totals sent here: residents and workers as
+// agents. Saved in the browser (`citydev.developments.v1`).
+
+import { K } from '../sim/population.js';
+import { design, FORMS, formsFor, pickForm } from './designs.js';
+
+const KEY = 'citydev.developments.v1';
+
+export const DEV = {
+  fillDays: [112, 28], // days to fill from empty, at access 0 and at access 1
+  carOdds: [1.3, 0.6], // × the zone's census car odds, at access 0 and at access 1 (transit-oriented buildings)
+  announceDays: 7, // when none is given
+  buildDays: [14, 60], // when none is given: 14 days and a day for every 5 m of height, at most 60
+  stationM: 500, // a rapid-transit station within this suits towers
+};
+export const USES = {
+  homes: { label: 'Homes', homes: true, jobs: false },
+  offices: { label: 'Offices', homes: false, jobs: true },
+  shops: { label: 'Shops', homes: false, jobs: true },
+  campus: { label: 'Campus', homes: false, jobs: true },
+  mixed: { label: 'Homes over shops', homes: true, jobs: true },
+  school: { label: 'Park and school', homes: false, jobs: true }, // pupils: `seats`; jobs: its staff
+};
+
+const lerp = ([a, b], t) => a + (b - a) * Math.max(0, Math.min(1, t));
+const ARTERIAL = new Set(['trunk', 'primary', 'secondary']);
+
+// Where a development is in its construction: {stage, rise (0..1 of its height)}. The first 15% of the build
+// clears the lot; the rest raises the building.
+export function stageOf(d) {
+  if (d.state === 'announced') return { stage: 'announced', rise: 0 };
+  if (d.state === 'open') return { stage: d.openDays < 2 ? 'complete' : 'open', rise: 1 };
+  const demo = Math.max(1, Math.round(d.buildDays * 0.15));
+  if (d.built < demo) return { stage: 'demolition', rise: 0 };
+  return { stage: 'rising', rise: (d.built - demo + 1) / (d.buildDays - demo + 1) };
+}
+
+// A development's stage in words.
+export function stageText(d) {
+  const { stage, rise } = stageOf(d);
+  if (stage === 'announced') return `Announced: work starts in ${d.announceDays - d.announced} days`;
+  if (stage === 'demolition') return `Clearing the site: opens in ${d.buildDays - d.built} days`;
+  if (stage === 'rising') return `Rising, ${Math.round(rise * 100)}%: opens in ${d.buildDays - d.built} days`;
+  return d.occupancy >= 1 ? 'Open and full' : `Open: people moving in, ${Math.round(d.occupancy * 100)}% full`;
+}
+
+export class Developments {
+  // hooks: {fit(lon, lat) → the street frame (map/developments.js), rapidM(zone) → metres to a rapid station,
+  // today() → the game day (kept as `day`: the before/after view hides what began after a day)}.
+  constructor(zones, hooks) {
+    this.zones = zones;
+    this.hooks = hooks;
+    this.list = [];
+    this.next = 1;
+    try {
+      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (s?.version === 1) { this.list = s.list; this.next = s.next; }
+    } catch (e) {
+      console.warn('Could not read the saved developments', e);
+    }
+    // The massing is rebuilt from the design (saves keep the design, not the geometry). Homes of open
+    // developments count in their zones (residents and jobs come from the worker as people move in).
+    for (const d of this.list) {
+      d.massing = design({ use: d.use, ...d.brief, seed: d.seed ?? d.id });
+      if (d.state === 'open') zones.dwellings[d.zone] += d.homes;
+    }
+  }
+
+  save() {
+    const list = this.list.map(({ massing, ...d }) => d);
+    localStorage.setItem(KEY, JSON.stringify({ version: 1, list, next: this.next }));
+  }
+
+  get(id) { return this.list.find((d) => d.id === id); }
+
+  // The zone whose centre is nearest a point.
+  zoneOf(lon, lat) {
+    const { zones } = this;
+    const kx = zones.hex.kx / zones.hex.ky;
+    let best = 0;
+    let bestD = Infinity;
+    for (let z = 0; z < zones.lon.length; z++) {
+      const d = ((zones.lon[z] - lon) * kx) ** 2 + (zones.lat[z] - lat) ** 2;
+      if (d < bestD) { best = z; bestD = d; }
+    }
+    return best;
+  }
+
+  // A site's setting, and so the forms that suit it (designs.js): station, arterial or local.
+  async site(lon, lat) {
+    const frame = await this.hooks.fit(lon, lat);
+    const zone = this.zoneOf(lon, lat);
+    const setting = this.hooks.rapidM(zone) <= DEV.stationM ? 'station' : ARTERIAL.has(frame.cls) ? 'arterial' : 'local';
+    return { frame, zone, setting };
+  }
+
+  // The designs a site could have for a use, the one a developer would build first: [{form, label, ...design}].
+  async choices(lon, lat, use, size = {}) {
+    const { setting } = await this.site(lon, lat);
+    return formsFor(use, setting).map((form) => ({ label: FORMS[form].label, ...design({ use, form, ...size, seed: 'preview' }) }));
+  }
+
+  // A new development, announced today: {name, lon, lat, use, form?, towers?, budget? or homes and jobs,
+  // announceDays?, buildDays?, source? (its contract's title), contract? (id), partner? ({share}: yours, M6
+  // stage 4)}. The form is the one suiting the site unless given.
+  async add({ name, lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, announceDays = DEV.announceDays,
+    buildDays, source = null, contract = null, partner = null, seed, infill = false }) {
+    const u = USES[use];
+    if (!u) throw new Error(`Unknown use ${use}: ${Object.keys(USES).join(', ')}`);
+    const { frame, zone, setting } = await this.site(lon, lat);
+    form ??= pickForm(use, setting, { budget, homes, jobs, towers });
+    const id = `D${this.next++}`;
+    const brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats };
+    const massing = design({ use, ...brief, seed: seed ?? id });
+    if (massing.towers) brief.towers = massing.towers; // kept, so the design never changes after a reload
+    // People per home: the zone's own ratio (Toronto's is about 2.2).
+    const z = this.zones;
+    const perHome = z.dwellings[zone] > 0 ? Math.min(4, Math.max(1.5, z.residents[zone] / z.dwellings[zone])) : 2.2;
+    const d = {
+      id, name: name || `${u.label} development`, lon, lat, zone, use, brief, frame, setting, seed: seed ?? id,
+      homes: massing.homes, jobs: massing.jobs, seats: massing.seats, cost: massing.cost, perHome,
+      announceDays: Math.max(0, announceDays), announced: 0,
+      buildDays: Math.max(2, buildDays ?? Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(massing.height / 5))),
+      built: 0, state: announceDays > 0 ? 'announced' : 'building', occupancy: 0, openDays: 0, source, contract, carP: 0, massing,
+      partner: partner && { share: partner.share, rent: 0 }, ...(infill ? { infill: true } : {}), day: this.hooks.today?.() ?? 0,
+    };
+    this.list.push(d);
+    this.save();
+    this.onChange?.();
+    return d;
+  }
+
+  // A day's rent from your partnership shares (DEVS.partner): share × yield × cost × occupancy, a 28th of a year.
+  rentDay(yieldPerYear) {
+    let total = 0;
+    for (const d of this.list) {
+      if (!d.partner || d.state !== 'open') continue;
+      const r = (d.partner.share * yieldPerYear * d.cost * d.occupancy) / 28;
+      d.partner.rent += r;
+      total += r;
+    }
+    return total;
+  }
+
+  remove(id) {
+    this.list = this.list.filter((d) => d.id !== id || d.state === 'open');
+    this.save();
+  }
+
+  // The totals the worker should bring development d up to (sim/growth.js).
+  target(d) {
+    return {
+      id: d.id, lon: d.lon, lat: d.lat, zone: d.zone, use: d.use, carP: d.carP,
+      res: Math.floor((d.occupancy * d.homes * d.perHome) / K),
+      jobs: Math.floor((d.occupancy * d.jobs) / K),
+      pupils: Math.floor((d.occupancy * (d.seats ?? 0)) / K),
+    };
+  }
+
+  // A day: construction moves on; open developments fill by their access (z → 0..1). Returns {started, opened,
+  // full, changed} developments.
+  day(accessOf) {
+    const out = { started: [], opened: [], full: [], changed: [] };
+    const P = this.zones.people;
+    for (const d of this.list) {
+      if (d.state === 'announced') {
+        if (++d.announced >= d.announceDays) { d.state = 'building'; out.started.push(d); }
+        continue;
+      }
+      if (d.state === 'building') {
+        d.built++;
+        if (d.built >= d.buildDays) {
+          d.state = 'open';
+          this.zones.dwellings[d.zone] += d.homes;
+          out.opened.push(d);
+        }
+        continue;
+      }
+      d.openDays++;
+      if (d.occupancy >= 1) continue;
+      const a = accessOf(d.zone);
+      const before = this.target(d);
+      d.occupancy = Math.min(1, d.occupancy + 1 / lerp(DEV.fillDays, a));
+      d.carP = Math.min(0.95, Math.min(0.95, (P.drive[d.zone] + P.passenger[d.zone]) / 1000 + 0.1) * lerp(DEV.carOdds, a));
+      const after = this.target(d);
+      if (after.res !== before.res || after.jobs !== before.jobs || after.pupils !== before.pupils) out.changed.push(d);
+      if (d.occupancy >= 1) out.full.push(d);
+    }
+    this.save();
+    return out;
+  }
+}

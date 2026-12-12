@@ -1,0 +1,115 @@
+{
+  "template": "corridor",
+  "find": "corridor",
+  "title": "The {place} corridor",
+  "lead": "city",
+  "home": "home",
+  "cast": {
+    "place": "{place}",
+    "ward": "{nb}",
+    "residents": "{place} residents' association"
+  },
+  "first": "coverage",
+  "steps": {
+    "coverage": {
+      "title": "Frequent buses near {place}",
+      "contracts": [
+        {
+          "family": "coverage",
+          "area": "home",
+          "title": "Frequent service along {place}"
+        }
+      ],
+      "next": {
+        "strong": "relief",
+        "met": "relief",
+        "poor": "relief"
+      }
+    },
+    "relief": {
+      "title": "Room on {lineName}",
+      "contracts": [
+        {
+          "family": "relief",
+          "line": "$line"
+        }
+      ],
+      "next": {
+        "strong": "rapid",
+        "met": "rapid",
+        "poor": "rapid"
+      }
+    },
+    "rapid": {
+      "title": "Bus lanes or LRT",
+      "contracts": [
+        {
+          "family": "commute",
+          "from": "home",
+          "to": "dest",
+          "rail": true,
+          "mode": "lrt",
+          "km": "$km",
+          "title": "Bus lanes or LRT: {place} to {dest}"
+        }
+      ],
+      "next": {
+        "strong": null,
+        "met": null,
+        "poor": null
+      }
+    }
+  },
+  "finale": {
+    "landmark": "{place}",
+    "skyline": "{place} Square",
+    "standing": {
+      "city": 10
+    },
+    "strongStanding": {
+      "city": 20
+    }
+  },
+  "messages": {
+    "start": {
+      "who": "councillor",
+      "text": "The City rezoned {place} for mid-rise. Six storeys all along it, if transit can carry the people."
+    },
+    "coverage.start": {
+      "who": "chair",
+      "text": "The new buildings are going up a block from the line. The streets behind them have nothing."
+    },
+    "coverage.strong": {
+      "who": "chair",
+      "text": "Every block near {place} has a frequent bus now."
+    },
+    "relief.start": {
+      "who": "councillor",
+      "text": "{lineName} passes people by at rush hour. The new buildings aren't even full yet."
+    },
+    "relief.strong": {
+      "who": "councillor",
+      "text": "People get on the first one that comes. That's all anyone wanted."
+    },
+    "relief.poor": {
+      "who": "chair",
+      "text": "Still packed. The mid-rise buyers are asking about parking."
+    },
+    "rapid.start": {
+      "who": "councillor",
+      "text": "It's time to give {place} its own lanes, or rails. Get people from {place} to {dest} in good time."
+    },
+    "rapid.strong": {
+      "who": "councillor",
+      "text": "Faster than driving, on a street people said would never change."
+    },
+    "rapid.poor": {
+      "who": "chair",
+      "text": "Lanes on paper, cars in them. The trip to {dest} is as slow as ever."
+    },
+    "finale": {
+      "who": "councillor",
+      "text": "{place} has a skyline now: six storeys, shops below, and transit at the door."
+    }
+  }
+}

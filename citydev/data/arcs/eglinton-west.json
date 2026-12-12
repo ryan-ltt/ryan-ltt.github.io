@@ -1,0 +1,76 @@
+{
+  "id": "eglinton-west",
+  "title": "Eglinton West",
+  "lead": "metrolinx",
+  "areas": {
+    "corridor": ["Kingsview Village-The Westway", "Eringate-Centennial-West Deane", "Willowridge-Martingrove-Richview", "Humber Heights-Westmount"],
+    "lands": ["West Humber-Clairville"],
+    "downtown": ["Yonge-Bay Corridor", "St Lawrence-East Bayfront-The Islands", "Wellington Place"],
+    "renforth": ["Eringate-Centennial-West Deane"]
+  },
+  "home": "corridor",
+  "cast": { "ward": "Etobicoke Centre", "place": "Eglinton West", "employer": "Head of people, Westway Logistics",
+    "residents": "Richview Residents' Association" },
+  "trigger": { "yearMin": 3, "standing": { "metrolinx": 45 }, "ridership": { "line": "L5", "min": 170000 } },
+  "first": "jobs",
+  "steps": {
+    "jobs": {
+      "title": "The jobs out west",
+      "contracts": [
+        { "family": "jobs", "area": "lands", "name": "the airport employment lands", "issuer": "employers",
+          "title": "Reach the jobs by the airport" }
+      ],
+      "next": { "strong": "extension", "met": "extension", "poor": "rush" }
+    },
+    "extension": {
+      "title": "The extension",
+      "contracts": [
+        { "family": "commute", "from": "corridor", "to": "downtown", "order": true, "project": "Eglinton West extension",
+          "mode": "subway", "km": 9 }
+      ],
+      "next": { "strong": "lastmile", "met": "lastmile", "poor": "lastmile" }
+    },
+    "rush": {
+      "title": "The extension, in a hurry",
+      "contracts": [
+        { "family": "commute", "from": "corridor", "to": "downtown", "order": true, "project": "Eglinton West extension",
+          "mode": "subway", "km": 9, "deadline": 8 }
+      ],
+      "next": { "strong": "lastmile", "met": "lastmile", "poor": "lastmile" }
+    },
+    "lastmile": {
+      "title": "The last mile",
+      "contracts": [
+        { "family": "commute", "from": "corridor", "to": "lands", "issuer": "employers", "maxMin": 45,
+          "title": "Eglinton West to the airport employment lands in 45 minutes" }
+      ],
+      "next": { "strong": "hub", "met": null, "poor": null }
+    },
+    "hub": {
+      "title": "A hub at Renforth",
+      "contracts": [
+        { "family": "connect", "area": "renforth", "use": "mixed", "homes": 1500, "jobs": 3000, "name": "Renforth Gateway",
+          "firm": "Ravine Capital", "site": { "lon": -79.592, "lat": 43.665 } }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Eglinton West", "site": { "lon": -79.590, "lat": 43.666 }, "skyline": "Renforth Gateway",
+    "standing": { "metrolinx": 15 }, "strongStanding": { "metrolinx": 25 } },
+  "messages": {
+    "start": { "who": "director", "text": "Line 5 stops at Mount Dennis. Half the jobs in the west end are out by the airport, and nobody can get there without a car." },
+    "jobs.start": { "who": "executive", "text": "Three shifts a day, and our people drive because the bus takes an hour and a half. Help us hire from the whole city." },
+    "jobs.strong": { "who": "executive", "text": "We hired forty people from Scarborough this month. They came by transit. That's new." },
+    "jobs.poor": { "who": "executive", "text": "We've written to the minister. So have the other warehouses." },
+    "extension.start": { "who": "aide", "text": "The minister has ordered the Eglinton West extension. Tunnel it or don't, that's your call; the target isn't." },
+    "rush.start": { "who": "aide", "text": "The employers went to the minister, and the minister came to us. The Eglinton West extension is ordered, and it's wanted soon." },
+    "extension.tunnel": { "who": "chair", "text": "Underground through Richview. Our street stays our street. Thank you." },
+    "extension.surface": { "who": "chair", "text": "Trains down the middle of Eglinton, past our front lawns. We'll be at every council meeting until this is over." },
+    "rush.tunnel": { "who": "chair", "text": "Underground through Richview. Our street stays our street. Thank you." },
+    "rush.surface": { "who": "chair", "text": "Trains down the middle of Eglinton, past our front lawns. We'll be at every council meeting until this is over." },
+    "extension.strong": { "who": "mayor", "text": "Mount Dennis to the airport lands, and the riders came. The City is impressed." },
+    "lastmile.start": { "who": "executive", "text": "The train is close. Now get our people from the station to the loading dock." },
+    "lastmile.strong": { "who": "developer", "text": "Ravine Capital would like to build at Renforth. Homes, offices, the lot." },
+    "finale": { "who": "director", "text": "Eglinton runs right across the city now, from the Scarborough line to the airport lands." }
+  }
+}

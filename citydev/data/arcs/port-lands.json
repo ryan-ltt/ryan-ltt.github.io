@@ -1,0 +1,84 @@
+{
+  "id": "port-lands",
+  "title": "Port Lands rising",
+  "lead": "developers",
+  "areas": {
+    "portlands": ["South Riverdale"],
+    "downtown": ["Yonge-Bay Corridor", "St Lawrence-East Bayfront-The Islands", "Wellington Place"]
+  },
+  "home": "portlands",
+  "cast": { "ward": "Toronto-Danforth", "place": "the Port Lands", "developer": "Harbourline Homes",
+    "employer": "Chief operating officer, Northbeam Software", "residents": "Port Lands Neighbours" },
+  "trigger": { "yearMin": 2, "standing": { "developers": 35 }, "landValueRise": { "area": "portlands", "pct": 5 } },
+  "first": "towers",
+  "steps": {
+    "towers": {
+      "title": "First towers on Villiers Island",
+      "contracts": [
+        { "family": "connect", "area": "portlands", "homes": 2000, "use": "homes", "name": "Villiers Island",
+          "firm": "Harbourline Homes", "site": { "lon": -79.353, "lat": 43.645 } }
+      ],
+      "next": { "strong": "campus", "met": "more", "poor": "desert" }
+    },
+    "campus": {
+      "title": "A campus on the island",
+      "contracts": [
+        { "family": "connect", "area": "portlands", "jobs": 6000, "use": "offices", "name": "Northbeam Campus",
+          "firm": "Northbeam Software", "issuer": "employers", "site": { "lon": -79.347, "lat": 43.642 } },
+        { "family": "jobs", "area": "portlands", "near": { "lon": -79.347, "lat": 43.642, "km": 1.5 },
+          "name": "the Port Lands", "issuer": "employers" }
+      ],
+      "next": { "strong": "link", "met": "link", "poor": "link" }
+    },
+    "more": {
+      "title": "More towers on Cherry Street",
+      "contracts": [
+        { "family": "connect", "area": "portlands", "homes": 1600, "use": "homes", "name": "Cherry Street",
+          "firm": "Harbourline Homes", "site": { "lon": -79.351, "lat": 43.648 } }
+      ],
+      "next": { "strong": "link", "met": "link", "poor": "link" }
+    },
+    "desert": {
+      "title": "A transit desert",
+      "standing": { "developers": -5 },
+      "contracts": [
+        { "family": "coverage", "area": "portlands", "sites": true, "issuer": "city", "mandate": true, "pay": 0.5,
+          "deadline": 6, "title": "Council motion: the Port Lands is a transit desert" }
+      ],
+      "next": { "strong": "fewer", "met": "fewer", "poor": "fewer" }
+    },
+    "fewer": {
+      "title": "A smaller second phase",
+      "contracts": [
+        { "family": "connect", "area": "portlands", "homes": 1070, "use": "homes", "name": "Cherry Street",
+          "firm": "Harbourline Homes", "site": { "lon": -79.351, "lat": 43.648 } }
+      ],
+      "next": { "strong": "link", "met": "link", "poor": "link" }
+    },
+    "link": {
+      "title": "The link to Union",
+      "contracts": [
+        { "family": "commute", "from": "portlands", "to": "downtown", "rail": true, "mode": "lrt", "km": 4,
+          "title": "Rapid transit: the Port Lands to Union" }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "Port Lands", "site": { "lon": -79.352, "lat": 43.644 }, "skyline": "Villiers Quay",
+    "standing": { "developers": 15 }, "strongStanding": { "developers": 25 }, "opens": ["waterfront-east"] },
+  "messages": {
+    "start": { "who": "developer", "text": "The river's been moved, the island's been made, and we'd like to put 2,000 homes on it. Can people get there?" },
+    "towers.strong": { "who": "developer", "text": "Sold out before the cranes came down. And a software company just called asking about the land next door." },
+    "towers.met": { "who": "developer", "text": "Good sales, decent ridership. We're going ahead with Cherry Street." },
+    "towers.poor": { "who": "councillor", "text": "Two thousand homes going up, and the only way out is a twenty-minute bus to Union that comes when it feels like it. Council has noticed, and so have the papers." },
+    "campus.start": { "who": "executive", "text": "Six thousand staff, one island. We'd rather they didn't all drive." },
+    "campus.strong": { "who": "executive", "text": "Our people are getting in faster than they did downtown. Nobody saw that coming." },
+    "more.start": { "who": "developer", "text": "Phase two: 1,600 homes along Cherry Street. Same deal as before." },
+    "desert.start": { "who": "councillor", "text": "Council has voted: every building going up on the island gets a stop with a bus or a train at least every ten minutes. You're the one to make it happen." },
+    "fewer.start": { "who": "developer", "text": "We've cut phase two by a third. The banks got nervous when the buses didn't show up." },
+    "link.start": { "who": "director", "text": "The Port Lands needs a proper link to Union. We'll put up the money; the route is yours." },
+    "link.strong": { "who": "director", "text": "Fastest ridership growth on the network this year. The minister's office wants a photo." },
+    "link.poor": { "who": "director", "text": "The link opened, but it doesn't take enough people where they're going. We'll be reviewing this." },
+    "finale": { "who": "developer", "text": "Ten years ago this was oil tanks and a dead river. Now look at it." }
+  }
+}

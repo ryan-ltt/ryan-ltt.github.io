@@ -25,6 +25,47 @@ const GATEWAY_DECAY_KM = { road: 15, rail: 30 }; // in-commuters (GO riders most
 const SCHOOL_DECAY_KM = 1.2;
 const CAMPUS_DECAY_KM = 8;
 const BALANCE_ROUNDS = 4; // rounds pulling each zone's filled jobs towards its job count
+const GROWTH_ROOM = 30000; // spare agent slots for people moving into developments (growth.js): 600k people
+
+// A zone's census blend as drawing odds for its residents: age groups, the employment scale, car and bike odds.
+export function zoneTraits(P, z) {
+  const shares = [P.under5[z], P.school[z], P.age15_19[z], P.age20_24[z], 0, P.seniors[z]];
+  shares[4] = Math.max(0, 1000 - shares.reduce((a, b) => a + b, 0));
+  // Employment among people 15+ who are not students, so the zone's employment rate holds.
+  const pop15 = (shares[2] + shares[3] + shares[4] + shares[5]) / 1000;
+  const weighted = (shares[2] * (1 - TEEN_HIGH_SCHOOL - TEEN_CAMPUS) * AGE_WORK_WEIGHT.teen
+    + shares[3] * (1 - YOUNG_CAMPUS) * AGE_WORK_WEIGHT.young + shares[4] * AGE_WORK_WEIGHT.adult
+    + shares[5] * AGE_WORK_WEIGHT.senior) / 1000;
+  return {
+    ageCum: cumulative(shares),
+    scale: weighted > 0 ? (P.employed[z] / 1000) * pop15 / weighted : 0,
+    carP: Math.min(0.95, (P.drive[z] + P.passenger[z]) / 1000 + 0.1),
+    bikeP: Math.min(0.8, 0.2 + (4 * P.bike[z]) / 1000),
+    lowP: P.lowIncome[z] / 1000,
+  };
+}
+
+// Agent i's age, role, car, bike and low-income flag, drawn from zone traits t (carP: the car odds to use).
+export function drawResident(A, i, t, rng, carP = t.carP) {
+  const age = pick(rng, t.ageCum);
+  A.age[i] = age;
+  let role = 0;
+  const r = rng();
+  if (age === 1) role = 2;
+  else if (age === 2 && r < TEEN_HIGH_SCHOOL) role = 2;
+  else if (age === 2 && r < TEEN_HIGH_SCHOOL + TEEN_CAMPUS) role = 3;
+  else if (age === 3 && r < YOUNG_CAMPUS) role = 3;
+  else if (age >= 2) {
+    const wgt = AGE_WORK_WEIGHT[AGES[age]];
+    if (rng() < Math.min(0.97, t.scale * wgt)) role = rng() < OUT_COMMUTE ? 4 : 1;
+  }
+  A.role[i] = role;
+  A.car[i] = age >= 3 && rng() < carP ? 1 : 0;
+  A.bike[i] = age >= 1 && rng() < t.bikeP ? 1 : 0;
+  A.lowIncome[i] = rng() < t.lowP ? 1 : 0;
+}
+export const DECAY_KM = { work: WORK_DECAY_KM, school: SCHOOL_DECAY_KM, campus: CAMPUS_DECAY_KM,
+  gateway: GATEWAY_DECAY_KM, outWork: 15 }; // for people placed later (growth.js)
 
 export function buildPopulation(zones, bjson, gatewaysJson, seed = 1) {
   const rng = mulberry32(seed);
@@ -86,8 +127,8 @@ export function buildPopulation(zones, bjson, gatewaysJson, seed = 1) {
   const gateways = gatewaysJson.gateways;
   const jobsAgents = zones.jobsTotal.reduce((a, b) => a + b, 0) / K;
 
-  // Allocate generously: in-commuters are added after the residents.
-  const cap = count + Math.ceil(jobsAgents) + 10;
+  // Allocate generously: in-commuters are added after the residents, and people moving into developments later.
+  const cap = count + Math.ceil(jobsAgents) + 10 + GROWTH_ROOM;
   const A = {
     n: 0,
     home: new Int32Array(cap), // building index, or -1 - gateway for in-commuters
@@ -103,38 +144,13 @@ export function buildPopulation(zones, bjson, gatewaysJson, seed = 1) {
   };
   const P = zones.people;
   for (let z = 0; z < nz; z++) {
-    const shares = [P.under5[z], P.school[z], P.age15_19[z], P.age20_24[z], 0, P.seniors[z]];
-    shares[4] = Math.max(0, 1000 - shares.reduce((a, b) => a + b, 0));
-    const ageCum = cumulative(shares);
-    // Employment among people 15+ who are not students, so the zone's employment rate holds.
-    const pop15 = (shares[2] + shares[3] + shares[4] + shares[5]) / 1000;
-    const weighted = (shares[2] * (1 - TEEN_HIGH_SCHOOL - TEEN_CAMPUS) * AGE_WORK_WEIGHT.teen
-      + shares[3] * (1 - YOUNG_CAMPUS) * AGE_WORK_WEIGHT.young + shares[4] * AGE_WORK_WEIGHT.adult
-      + shares[5] * AGE_WORK_WEIGHT.senior) / 1000;
-    const scale = weighted > 0 ? (P.employed[z] / 1000) * pop15 / weighted : 0;
-    const carP = Math.min(0.95, (P.drive[z] + P.passenger[z]) / 1000 + 0.1);
-    const bikeP = Math.min(0.8, 0.2 + (4 * P.bike[z]) / 1000);
+    const t = zoneTraits(P, z);
     for (let b = zoneStart[z]; b < zoneStart[z + 1]; b++) {
       for (let k = 0; k < perBuilding[b]; k++) {
         const i = A.n++;
         A.home[i] = b;
         A.zone[i] = z;
-        const age = pick(rng, ageCum);
-        A.age[i] = age;
-        let role = 0;
-        const r = rng();
-        if (age === 1) role = 2;
-        else if (age === 2 && r < TEEN_HIGH_SCHOOL) role = 2;
-        else if (age === 2 && r < TEEN_HIGH_SCHOOL + TEEN_CAMPUS) role = 3;
-        else if (age === 3 && r < YOUNG_CAMPUS) role = 3;
-        else if (age >= 2) {
-          const wgt = AGE_WORK_WEIGHT[AGES[age]];
-          if (rng() < Math.min(0.97, scale * wgt)) role = rng() < OUT_COMMUTE ? 4 : 1;
-        }
-        A.role[i] = role;
-        A.car[i] = age >= 3 && rng() < carP ? 1 : 0;
-        A.bike[i] = age >= 1 && rng() < bikeP ? 1 : 0;
-        A.lowIncome[i] = rng() < P.lowIncome[z] / 1000 ? 1 : 0;
+        drawResident(A, i, t, rng);
       }
     }
   }
@@ -152,7 +168,7 @@ export function buildPopulation(zones, bjson, gatewaysJson, seed = 1) {
     A.zone[i] = -1;
     A.age[i] = 4;
     A.role[i] = 5;
-    A.car[i] = gateways[g].mode === 'road' ? 1 : 0;
+    A.car[i] = k % 10 === 9 ? 0 : 1; // 9 in 10: most homes outside the city have a car (they choose how to cross)
   }
 
   // ---------------------------------------------------------------- places of work, school and campus
@@ -177,7 +193,7 @@ export function buildPopulation(zones, bjson, gatewaysJson, seed = 1) {
 
   const jobs = Float64Array.from(zones.jobsTotal, (v) => v / K);
   const workGroups = [...groups(1), ...groups(5)];
-  const decayOf = (key) => (key >= 0 ? WORK_DECAY_KM : GATEWAY_DECAY_KM[gateways[-1 - key].mode]);
+  const decayOf = (key) => (key >= 0 ? DECAY_KM.work : GATEWAY_DECAY_KM[gateways[-1 - key].mode]);
   const shadow = new Float64Array(nz).fill(1);
   const destZones = [];
   for (let z = 0; z < nz; z++) if (jobs[z] > 0) destZones.push(z);

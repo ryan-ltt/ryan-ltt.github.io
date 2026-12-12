@@ -1,0 +1,63 @@
+{
+  "id": "east-harbour",
+  "title": "East Harbour",
+  "lead": "metrolinx",
+  "areas": {
+    "harbour": ["South Riverdale"],
+    "east": ["Clairlea-Birchmount", "Scarborough Village", "Kennedy Park", "Agincourt North", "Milliken"]
+  },
+  "home": "harbour",
+  "cast": { "ward": "Toronto-Danforth", "place": "East Harbour", "developer": "Ravine Capital",
+    "employer": "Head of workplace, Lakeport Financial" },
+  "trigger": { "standing": { "metrolinx": 40 }, "crowding": { "lines": ["L1"], "leftBehind": 30000 } },
+  "first": "hub",
+  "steps": {
+    "hub": {
+      "title": "The employment hub",
+      "contracts": [
+        { "family": "connect", "area": "harbour", "jobs": 10000, "use": "offices", "name": "East Harbour",
+          "firm": "Ravine Capital", "issuer": "employers", "site": { "lon": -79.346, "lat": 43.656 } },
+        { "family": "jobs", "area": "harbour", "near": { "lon": -79.346, "lat": 43.656, "km": 1 },
+          "name": "East Harbour", "issuer": "employers" }
+      ],
+      "next": { "strong": "relief", "met": "relief", "poor": "relief" }
+    },
+    "relief": {
+      "title": "Relief for Line 1",
+      "contracts": [
+        { "family": "relief", "line": "L1", "order": true, "project": "Ontario Line", "mode": "subway", "km": 16 }
+      ],
+      "next": { "strong": "interchange", "met": "interchange", "poor": "interchange" }
+    },
+    "interchange": {
+      "title": "The interchange",
+      "contracts": [
+        { "family": "commute", "from": "east", "to": "harbour", "rail": true, "km": 2,
+          "title": "GO riders to East Harbour" }
+      ],
+      "next": { "strong": "phase2", "met": null, "poor": null }
+    },
+    "phase2": {
+      "title": "A second office phase",
+      "contracts": [
+        { "family": "connect", "area": "harbour", "jobs": 6000, "use": "offices", "name": "East Harbour Phase Two",
+          "firm": "Ravine Capital", "issuer": "employers", "site": { "lon": -79.350, "lat": 43.654 } }
+      ],
+      "next": { "strong": null, "met": null, "poor": null }
+    }
+  },
+  "finale": { "landmark": "East Harbour", "site": { "lon": -79.346, "lat": 43.656 }, "skyline": "East Harbour",
+    "use": "offices", "standing": { "metrolinx": 15 }, "strongStanding": { "metrolinx": 25 } },
+  "messages": {
+    "start": { "who": "director", "text": "Line 1 is full south of Bloor. If the jobs keep piling up downtown it only gets worse. We'd like them to pile up somewhere else." },
+    "hub.start": { "who": "executive", "text": "Ten thousand desks on the old soap works. We signed because someone promised trains." },
+    "hub.strong": { "who": "executive", "text": "Our staff come from all over the city now. Recruiting has never been easier." },
+    "hub.poor": { "who": "executive", "text": "The building is lovely. Getting to it is not." },
+    "relief.start": { "who": "aide", "text": "The minister has ordered relief for Line 1. The money is there; please don't make us regret it." },
+    "relief.strong": { "who": "aide", "text": "The minister cut the ribbon personally, and would like to do it again somewhere." },
+    "relief.poor": { "who": "aide", "text": "The minister has asked why Line 1 is still full. I'd prefer to have an answer." },
+    "interchange.start": { "who": "director", "text": "GO riders from Scarborough pass right by East Harbour. Give them a reason to get off there." },
+    "interchange.strong": { "who": "executive", "text": "We're building a second phase. Ravine Capital already has the drawings." },
+    "finale": { "who": "director", "text": "East Harbour is a downtown of its own now, and Line 1 can breathe." }
+  }
+}

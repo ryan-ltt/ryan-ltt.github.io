@@ -6,7 +6,8 @@
 // is changed or removed is retired (no more departures, no longer offered) and, if changed, added again as a
 // new line. So trip legs, vehicles and waiting riders can hold indices across edits.
 //
-// Path costs (generalized minutes: walk and wait count double, 5 min per boarding) between every pair of stops,
+// Path costs (generalized minutes: waits count 2×, walks 2× (1.5× in dense areas, walkWeights), time on a train
+// 0.9× (subway, LRT, GO; buses and streetcars 1×), 5 min per boarding) between every pair of stops,
 // for one kind of day and service period, from a round-based search: round k finds the cheapest way to each
 // stop with k boardings, scanning each route touched from the first stop improved in the round before, with
 // chained walks of up to TRANSFER_WALK_M between stops after each round. Waits are half the period's average
@@ -60,7 +61,51 @@ const SERVICE_TO_ROAD = [3, 0, 1, 2, 3]; // service period -> road period (roads
 // Streetcars on their own right-of-way (Harbourfront, Spadina, St. Clair): no car traffic in their way.
 const OWN_WAY = new Set(['509', '510', '512']);
 export const DETOUR = 1.3; // street distance per straight-line metre
-export const WEIGHT = { walk: 2, wait: 2, transfer: 5 };
+// Generalized minutes per real minute: walking (2× in sparse areas, 1.5× in dense ones: walkWeights), waiting, time
+// on board a train (subway, LRT, GO; buses and streetcars 1×), plus minutes per boarding.
+export const WEIGHT = { walk: 2, walkDense: 1.5, wait: 2, rail: 0.9, transfer: 5 };
+// Crowding (SPEC §5.4), learned per route stop, kind of day and service period from the last time that period ran:
+// time on board counts more as a vehicle fills (×1 up to `seatedLoad` of its capacity, × `fullRide` when full: tested 1.25, 1.5 and 2, SPEC §11.2), and
+// being left on the platform adds that many headways of waiting (counted at the wait weight). `learn`: weight of
+// each new day in what is known.
+export const CROWD = { seatedLoad: 0.5, fullRide: 1.5, learn: 0.5 };
+export const crowdRide = (load) => 1 + (CROWD.fullRide - 1) * Math.min(1, Math.max(0, (load - CROWD.seatedLoad) / (1 - CROWD.seatedLoad)));
+export const WALK_DENSE = [5000, 15000]; // residents + jobs per km² where walking starts to count less, and 1×
+const RAIL_RIDE = new Set(['subway', 'lrt', 'regional']);
+const HEX_KM2 = (Math.sqrt(3) / 2) * 0.25; // a zone: a hexagon 0.5 km across the flats
+
+// How much walking counts in each zone, by its density, and at any point (the nearest zone centre; outside the
+// city, the sparse weight): {zone: Float32Array, at(x, y)} with x, y in metres (lon × kx, lat × ky).
+export function walkWeights(city) {
+  const [lo, hi] = WALK_DENSE;
+  const zone = Float32Array.from(city.zones.residents, (r, z) => {
+    const d = (r + city.zones.jobsTotal[z]) / HEX_KM2;
+    const t = Math.min(1, Math.max(0, (d - lo) / (hi - lo)));
+    return WEIGHT.walk + (WEIGHT.walkDense - WEIGHT.walk) * t;
+  });
+  const grid = new Map();
+  for (let z = 0; z < city.nz; z++) {
+    const k = `${Math.floor(city.zx[z] / GRID_M)},${Math.floor(city.zy[z] / GRID_M)}`;
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(z);
+  }
+  const at = (x, y) => {
+    const gx = Math.floor(x / GRID_M);
+    const gy = Math.floor(y / GRID_M);
+    let best = -1;
+    let bestM = 400; // past this from any zone centre: outside the city
+    for (let i = gx - 1; i <= gx + 1; i++) {
+      for (let j = gy - 1; j <= gy + 1; j++) {
+        for (const z of grid.get(`${i},${j}`) || []) {
+          const m = Math.hypot(city.zx[z] - x, city.zy[z] - y);
+          if (m < bestM) { best = z; bestM = m; }
+        }
+      }
+    }
+    return best < 0 ? WEIGHT.walk : zone[best];
+  };
+  return { zone, at };
+}
 const TRANSFER_WALK_M = 300;
 const NEAREST_ACCESS = 8; // stops considered at each end of a trip
 const GRID_M = 500;
@@ -84,10 +129,11 @@ export const kindOf = (minute) => {
 };
 
 // The network from rail.json (and any player lines, same format: see addLines).
-export function buildNetwork(rail, kx, ky) {
+// walkAt(x, y): how much walking counts there (walkWeights().at), for walks between stops.
+export function buildNetwork(rail, kx, ky, walkAt = () => WEIGHT.walk) {
   const net = {
     kx, ky, stops: [], stopIndex: new Map(), info: new Map(), lines: [], services: [], dirRefs: [], routeStops: 0,
-    version: 0,
+    version: 0, walkAt,
   };
   for (const s of [...rail.stations, ...rail.stops]) net.info.set(s.id, s);
   for (const l of rail.lines) addLine(net, l);
@@ -593,7 +639,7 @@ function stopOf(net, id) {
 function finalize(net) {
   const { stops, services } = net;
   const S = stops.length;
-  for (const s of stops) { s.lines = []; s.accessM = 0; }
+  for (const s of stops) { s.lines = []; s.accessM = 0; s.walkW ??= net.walkAt(s.x, s.y); }
   for (const v of services) {
     if (v.retired) continue;
     const m = MODE[net.lines[v.line].mode];
@@ -622,7 +668,7 @@ function finalize(net) {
           for (const b of grid.get(`${i},${j}`) || []) {
             if (b === a) continue;
             const m = Math.hypot(stops[b].x - s.x, stops[b].y - s.y);
-            if (m < TRANSFER_WALK_M) W.push(b, WEIGHT.walk * (1 + (DETOUR * m) / WALK_M_PER_MIN));
+            if (m < TRANSFER_WALK_M) W.push(b, s.walkW * (1 + (DETOUR * m) / WALK_M_PER_MIN));
           }
         }
       }
@@ -691,18 +737,27 @@ export function stopsNear(net, x, y) {
 // A path search over the network as it is now, for one kind of day and service period: run(seeds) returns the
 // generalized minutes from the seeds ([[stop, cost], …]) to every stop (Infinity where none), in an array it
 // reuses. pathJob runs it from every stop; projections (worker 'project') from a few, on a draft network.
-export function pathSearch(net, kind, period) {
+// plain: clock minutes instead (waits half a headway, every minute counting once, no crowding or transfer
+// penalty; walks between stops at their real time), for reach in clock minutes (access.js).
+export function pathSearch(net, kind, period, crowd = net.crowd?.get(`${kind}:${period}`), plain = false) {
+  if (plain) crowd = null;
   const { S, nR, R0, rStop, SR0, SR, w0, W, dirRefs } = net;
-  // Stop times for vehicles leaving in this period (congested, on streets).
+  // Generalized time on board to each stop for vehicles leaving in this period (congested, on streets; more where
+  // they are usually crowded), and the cost of boarding at each stop (half a headway of waiting, more where
+  // people are usually left behind, and the transfer penalty). R0[r] + k is route stop node0 + k (crowd's index).
   const rT = new Float32Array(R0[nR]);
+  const board = new Float32Array(R0[nR]);
+  const known = crowd ? crowd.load.length : 0;
   for (let r = 0; r < nR; r++) {
-    const prof = profileOf(net, dirRefs[r][0], dirRefs[r][1], kind, period);
-    for (let k = 0; k < R0[r + 1] - R0[r]; k++) rT[R0[r] + k] = prof.arrive[k];
-  }
-  const board = new Float32Array(nR);
-  for (let r = 0; r < nR; r++) {
-    const h = periodHeadway(net, dirRefs[r][0], kind, period);
-    board[r] = h === Infinity ? Infinity : WEIGHT.wait * (h / 2) + WEIGHT.transfer;
+    const [v, d] = dirRefs[r];
+    const prof = profileOf(net, v, d, kind, period);
+    const w = !plain && RAIL_RIDE.has(net.lines[net.services[v].line].mode) ? WEIGHT.rail : 1;
+    const h = periodHeadway(net, v, kind, period);
+    for (let k = 0; k < R0[r + 1] - R0[r]; k++) {
+      const p = R0[r] + k;
+      if (k) rT[p] = rT[p - 1] + w * (prof.arrive[k] - prof.arrive[k - 1]) * (p - 1 < known ? crowdRide(crowd.load[p - 1]) : 1);
+      board[p] = h === Infinity ? Infinity : plain ? 0.5 * h : WEIGHT.wait * h * (0.5 + (p < known ? crowd.left[p] : 0)) + WEIGHT.transfer;
+    }
   }
   const cur = new Float32Array(S);
   const prev = new Float32Array(S);
@@ -712,6 +767,7 @@ export function pathSearch(net, kind, period) {
   const qlist = new Int32Array(nR);
   const wq = new Int32Array(S); // a ring: each stop is in it at most once
   const queued = new Uint8Array(S);
+  const unW = plain ? Float32Array.from({ length: S }, (_, i) => 1 / net.stops[i].walkW) : null; // walk weights undone
   // Chained walks from the stops in wq[0..n), improving cur and marking.
   const walk = (mk, n) => {
     for (let i = 0; i < n; i++) queued[wq[i]] = 1;
@@ -723,7 +779,7 @@ export function pathSearch(net, kind, period) {
       queued[s] = 0;
       for (let j = w0[s]; j < w0[s + 1]; j++) {
         const w = W[2 * j];
-        const c = cur[s] + W[2 * j + 1];
+        const c = cur[s] + (unW ? W[2 * j + 1] * unW[s] : W[2 * j + 1]);
         if (c < cur[w]) {
           cur[w] = c;
           mk[w] = 1;
@@ -747,7 +803,7 @@ export function pathSearch(net, kind, period) {
         for (let j = SR0[s]; j < SR0[s + 1]; j += 2) {
           const r = SR[j];
           const p = SR[j + 1];
-          if (board[r] === Infinity) continue;
+          if (board[R0[r] + p] === Infinity) continue;
           if (qpos[r] < 0) { qlist[nq++] = r; qpos[r] = p; } else if (p < qpos[r]) qpos[r] = p;
         }
       }
@@ -761,7 +817,7 @@ export function pathSearch(net, kind, period) {
           const arr = off + rT[p];
           if (arr < cur[s]) { cur[s] = arr; next[s] = 1; }
           if (mark[s]) {
-            const o = prev[s] + board[r] - rT[p];
+            const o = prev[s] + board[p] - rT[p];
             if (o < off) off = o;
           }
         }
@@ -802,6 +858,42 @@ export function computePaths(net, kind, period) {
   return r.value;
 }
 
+// Generalized transit minutes between zone centres (Uint8, 255 = none), for choosing where to go (trips.js):
+// as a trip would be costed (travel.js bestTransit), from the access walk to each of the nearest stops at each end
+// and the stop-to-stop costs. A generator over origin zones; zx, zy: zone centres in metres.
+export const NO_ZONE_PATH = 255;
+export function* zoneTransitJob(net, paths, zx, zy) {
+  const nz = zx.length;
+  const S = paths.S;
+  const access = [];
+  for (let z = 0; z < nz; z++) {
+    const w = (net.walkAt(zx[z], zy[z]) * DETOUR) / WALK_M_PER_MIN;
+    access.push(stopsNear(net, zx[z], zy[z]).filter(([s]) => s < S).map(([s, m]) => [s, w * m]));
+  }
+  yield;
+  const out = new Uint8Array(nz * nz).fill(NO_ZONE_PATH);
+  const best = new Float32Array(S);
+  for (let a = 0; a < nz; a++) {
+    if (!access[a].length) continue;
+    best.fill(Infinity);
+    for (const [s, w] of access[a]) {
+      const row = s * S;
+      for (let b = 0; b < S; b++) {
+        const c = paths.D[row + b];
+        if (c !== NO_PATH && w + c / 10 < best[b]) best[b] = w + c / 10;
+      }
+      if (w + WEIGHT.transfer < best[s]) best[s] = w + WEIGHT.transfer; // walking on past the stop, no ride
+    }
+    for (let b = 0; b < nz; b++) {
+      let c = Infinity;
+      for (const [s, w] of access[b]) if (best[s] + w < c) c = best[s] + w;
+      if (c < Infinity) out[a * nz + b] = Math.min(NO_ZONE_PATH - 1, Math.round(c - WEIGHT.transfer));
+    }
+    if ((a & 63) === 63) yield;
+  }
+  return out;
+}
+
 // Generalized minutes from stop a to stop b (Infinity if no path, or a stop the costs don't know yet).
 export function pathCost(paths, a, b) {
   if (a >= paths.S || b >= paths.S) return Infinity;
@@ -833,11 +925,11 @@ export function legsBetween(net, paths, a, b) {
       const r = SR[j];
       const p = SR[j + 1];
       const [v, d] = net.dirRefs[r];
-      if (board[r] === Infinity || net.services[v].retired) continue;
+      if (board[R0[r] + p] === Infinity || net.services[v].retired) continue;
       for (let q = R0[r] + p + 1; q < R0[r + 1]; q++) {
         const tq = to(rStop[q]);
         if (tq >= cu) continue;
-        const c = board[r] + rT[q] - rT[R0[r] + p] + tq;
+        const c = board[R0[r] + p] + rT[q] - rT[R0[r] + p] + tq;
         if (c < best) { best = c; pick = [rStop[q], v, d, p, q - R0[r]]; }
       }
     }
@@ -888,6 +980,10 @@ export class Trains {
     this.departed = new Float64Array(net.lines.length);
     this.bunched = new Float64Array(net.lines.length);
     this.lastDeparture = new Float64Array(net.routeStops).fill(-Infinity); // per route stop, game minute
+    // This service period so far, per route stop: riders leaving it (agents), the same weighted by how full the
+    // vehicle was, people boarding, and times someone was left on the platform (crowding, learned in endPeriod).
+    this.crowdNow = { ride: new Float64Array(net.routeStops), full: new Float64Array(net.routeStops),
+      on: new Float64Array(net.routeStops), left: new Float64Array(net.routeStops) };
     this.on = 0; // people on and off at the last atStop
     this.off = 0;
   }
@@ -922,6 +1018,33 @@ export class Trains {
       b.set(this.lastDeparture);
       this.lastDeparture = b;
     }
+    for (const key of Object.keys(this.crowdNow)) this.crowdNow[key] = grow(this.crowdNow[key], this.net.routeStops);
+  }
+
+  // A service period of this kind of day has ended: what it saw becomes part of what riders expect of it next
+  // time (net.crowd 'kind:period' -> {load: riders' mean load factor leaving each route stop, left: times left
+  // behind per boarding there}), and the counts start again.
+  endPeriod(kind, period) {
+    const net = this.net;
+    if (!net.crowd) net.crowd = new Map();
+    const key = `${kind}:${period}`;
+    const n = net.routeStops;
+    let c = net.crowd.get(key);
+    if (!c || c.load.length < n) {
+      const load = new Float32Array(n);
+      const left = new Float32Array(n);
+      if (c) { load.set(c.load); left.set(c.left); }
+      c = { load, left, days: c?.days ?? 0 };
+      net.crowd.set(key, c);
+    }
+    const { ride, full, on, left } = this.crowdNow;
+    const a = c.days ? CROWD.learn : 1;
+    for (let i = 0; i < n; i++) {
+      c.load[i] += a * ((ride[i] ? full[i] / ride[i] : 0) - c.load[i]);
+      c.left[i] += a * ((on[i] ? Math.min(3, left[i] / on[i]) : left[i] ? 3 : 0) - c.left[i]);
+    }
+    c.days++;
+    for (const arr of Object.values(this.crowdNow)) arr.fill(0);
   }
 
   // A retired service sends no more vehicles; those on the road finish their run. Returns riders still waiting
@@ -1172,6 +1295,7 @@ export class Trains {
     const q = k === dir.stops.length - 1 ? null : this.queues.get(dir.node0 + k);
     if (!q || !q.length) {
       if (off && this.calls) this.calls.push(tr.v, tr.d, k, 0, off);
+      this.ridden(tr, dir, k);
       return;
     }
     const line = this.net.services[tr.v].line;
@@ -1188,14 +1312,26 @@ export class Trains {
         if (!r.leftBehind) left++;
         r.leftBehind = true;
         waiting.push(r);
+        this.crowdNow.left[dir.node0 + k]++;
       }
     }
+    this.crowdNow.on[dir.node0 + k] += boarded;
+    this.ridden(tr, dir, k);
     this.on = boarded;
     if ((boarded || off) && this.calls) this.calls.push(tr.v, tr.d, k, boarded, off);
     this.boardings[line] += boarded * this.k;
     this.leftBehind[line] += left * this.k;
     this.stopBoardings[dir.stops[k]] += boarded * this.k;
     this.queues.set(dir.node0 + k, waiting);
+  }
+
+  // Riders leaving stop k, and how full the vehicle is (crowding).
+  ridden(tr, dir, k) {
+    const n = tr.riders.length;
+    if (!n || k >= dir.stops.length - 1) return;
+    const node = dir.node0 + k;
+    this.crowdNow.ride[node] += n;
+    this.crowdNow.full[node] += (n * n) / tr.room;
   }
 
   // How far along its service's path (metres) a train is at game time t. Trains run a fixed profile from their
