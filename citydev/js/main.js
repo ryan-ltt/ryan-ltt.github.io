@@ -10,7 +10,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { formatClock, MAX_SPEED } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, setDevGrowth, setDevView, setHiddenDevs } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, pickDev, setDevGrowth, setDevView, setHiddenDevs } from './map/developments.js';
 import { design, FORMS, formsFor } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
@@ -164,6 +164,7 @@ async function boot() {
     showContractAreas(map);
     openContract = null;
     pickBuilding(null);
+    pickDev(map, null);
     hidePanel(panel);
   };
   // Minutes of a GO line's longest run inside the city (at 50 km/h with its stops), for the cost of your trains.
@@ -265,6 +266,7 @@ async function boot() {
     if (building() || !d) return;
     clear();
     selected = id;
+    pickDev(map, id);
     showDevelopment(panel, d, {
       useLabel: USES[d.use].label, formLabel: FORMS[d.brief.form].label, stage: stageText(d),
       contract: d.infill ? 'Infill: no contract' : d.source ?? 'None (placed for testing)', money,

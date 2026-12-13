@@ -3,7 +3,7 @@
 // the lot turns to bare ground), rising (pale, floor by floor, a crane on tall ones), complete (gold for a
 // couple of days), then its normal colour while people move in.
 
-import { firstSymbolLayer } from './basemap.js';
+import { firstSymbolLayer, PICKED } from './basemap.js';
 import { stageOf } from '../game/developments.js';
 
 const M_LAT = 110540; // metres per degree of latitude
@@ -140,17 +140,20 @@ const HEIGHT_COLOUR = ['interpolate', ['linear'], ['get', 'top'], 0, '#f2ebdf', 
 
 export function addDevelopments(map) {
   const empty = { type: 'FeatureCollection', features: [] };
-  for (const id of ['dev-lots', 'dev-parts', 'dev-signs']) map.addSource(id, { type: 'geojson', data: empty });
+  for (const id of ['dev-lots', 'dev-signs']) map.addSource(id, { type: 'geojson', data: empty });
+  map.addSource('dev-parts', { type: 'geojson', data: empty, promoteId: 'dev' }); // (by development, for pickDev)
+  // A development whose panel is open: gold like a city building's (its crane stays the crane's colour).
+  const picked = (normal) => ['case', ['all', ['boolean', ['feature-state', 'pick'], false], ['!=', ['get', 'colour'], COLOUR.crane]], PICKED, normal];
   const before = firstSymbolLayer(map);
   map.addLayer({ id: 'dev-ground', type: 'fill', source: 'dev-lots', filter: ['get', 'bare'],
     paint: { 'fill-color': COLOUR.ground } }, before);
   map.addLayer({ id: 'dev-outline', type: 'line', source: 'dev-lots',
     paint: { 'line-color': COLOUR.outline, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 16, 2], 'line-dasharray': [2, 1.5] } }, before);
   map.addLayer({ id: 'dev-flat', type: 'fill', source: 'dev-parts',
-    paint: { 'fill-color': ['case', ['==', ['get', 'colour'], ''], '#e6dccb', ['get', 'colour']], 'fill-outline-color': '#cdbfa8' } }, before);
+    paint: { 'fill-color': picked(['case', ['==', ['get', 'colour'], ''], '#e6dccb', ['get', 'colour']]), 'fill-outline-color': '#cdbfa8' } }, before);
   map.addLayer({ id: 'dev-3d', type: 'fill-extrusion', source: 'dev-parts', layout: { visibility: 'none' },
     paint: {
-      'fill-extrusion-color': ['case', ['==', ['get', 'colour'], ''], HEIGHT_COLOUR, ['get', 'colour']],
+      'fill-extrusion-color': picked(['case', ['==', ['get', 'colour'], ''], HEIGHT_COLOUR, ['get', 'colour']]),
       'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'],
       'fill-extrusion-opacity': 0.95, 'fill-extrusion-vertical-gradient': true,
     } }, before);
@@ -160,6 +163,14 @@ export function addDevelopments(map) {
     layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.2], 'text-anchor': 'top' },
     paint: { 'text-color': '#6b5530', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
 }
+// The development whose panel is open, highlighted (null: none).
+let pickedDev = null;
+export function pickDev(map, id) {
+  if (pickedDev !== null) map.setFeatureState({ source: 'dev-parts', id: pickedDev }, { pick: false });
+  pickedDev = id;
+  if (id !== null) map.setFeatureState({ source: 'dev-parts', id }, { pick: true });
+}
+
 export const DEV_LAYERS = ['dev-sign', 'dev-3d', 'dev-flat', 'dev-ground', 'dev-outline'];
 
 // The 3D view shows the massing extruded, the flat view its footprints. MapLibre draws flat fills over 3D
