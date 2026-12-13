@@ -2067,9 +2067,11 @@ export class Trains {
       if (Y === tr || !Y.legCtx || Y.t0 === Infinity || Y.gone) return;
       const firm = this.firmOf(Y);
       const sy = map(motionState(Y.motion, Math.min(t, firm) - Y.t0)[0]);
-      // (side by side, the one that set off first is ahead: within a hair on its own path; on another route's,
-      // within what mapping one path onto the other can be off by, so two never each wait for the other)
-      const tie = map === same ? 0.01 : FOLLOW.tieM;
+      // (side by side, the one that set off first is ahead: on its own path only exactly level, as both places are
+      // worked out the same way, so who is ahead is a strict order and a cluster can never wait on itself in a ring;
+      // on another route's, within what mapping one path onto the other can be off by, so two never each wait for
+      // the other)
+      const tie = map === same ? 0 : FOLLOW.tieM;
       if (sy !== null && (sy > reach || sy < s - tie || (sy <= s + tie && Y.seq > tr.seq))) return;
       const mode = MODE[net.lines[net.services[Y.v].line].mode];
       const AY = accelOf(mode);
