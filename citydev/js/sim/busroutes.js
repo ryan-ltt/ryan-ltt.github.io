@@ -461,6 +461,52 @@ export function streetPath(G, points) {
   return direction(G, cands, points);
 }
 
+// A bus route's turnaround: the streets a bus drives from the end of one direction (a service def: path,
+// road.edges) to the first stop of the other ([lon, lat] points, after the first direction's last point), going
+// on the way it came (round the block) where it can, else turning back; null if there is no way.
+export function turnaround(G, a, b) {
+  const E = G.streets.edges;
+  const ea = a.road?.edges?.at(-1);
+  const eb = b.road?.edges?.[0];
+  if (ea === undefined || eb === undefined) return null;
+  const nearer = (e, [lon, lat]) => (metres(G, E.a[e], lon, lat) <= metres(G, E.b[e], lon, lat) ? E.a[e] : E.b[e]);
+  const n0 = nearer(ea, a.path.at(-1));
+  const n1 = nearer(eb, b.path[0]);
+  const pts = [];
+  if (n0 !== n1) {
+    let r = null;
+    for (const arr of [ea, -1]) {
+      r = search(G, new Map([[n0, { cost: 0, arr }]]), new Map([[n1, 0]]), G.lon[n1], G.lat[n1]).get(n1);
+      if (r) break;
+    }
+    if (!r) return null;
+    let u = n0;
+    for (const e of r.slots) {
+      const ek = G.edge[e];
+      const seg = [];
+      let x = G.streets.nodes[2 * E.a[ek]];
+      let y = G.streets.nodes[2 * E.a[ek] + 1];
+      const g = G.streets.geom[ek];
+      for (let j = 0; j < g.length; j += 2) { x += g[j]; y += g[j + 1]; seg.push([x / 1e5, y / 1e5]); }
+      if (E.a[ek] !== u) seg.reverse();
+      pts.push(...seg);
+      u = G.to[e];
+      pts.push([G.lon[u], G.lat[u]]);
+    }
+  }
+  // Then along the other direction to its first stop.
+  const stop = b.stops[0][1];
+  let m = 0;
+  for (let i = 1; i < b.path.length && m < stop; i++) {
+    const [p, q] = [b.path[i - 1], b.path[i]];
+    const d = Math.hypot((q[0] - p[0]) * G.kx, (q[1] - p[1]) * G.ky);
+    if (m + d >= stop) { const f = (stop - m) / (d || 1); pts.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]); break; }
+    pts.push(q);
+    m += d;
+  }
+  return pts;
+}
+
 // The streets of a direction, for transit.js (roadOf): street edges in order and metres along at each end.
 export const roadAlong = (G, route) => ({
   edges: route.nodes.slice(1).map((n) => n.edge),

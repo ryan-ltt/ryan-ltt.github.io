@@ -152,6 +152,14 @@ export function cityLine(line, arr, st, exts = []) {
     const den = weighted(og, a, b, line.mode);
     legMin.push(den > 0 ? (base * weighted(ng, a, b, mode)) / den : base);
   }
+  // An LRT's legs at street level (all their track 'surface'): the worker runs them on the street and its
+  // signals (sim/transit.js addLine). Extensions keep their planned times.
+  const surface = ([, b], k) => {
+    const a = stops[k][1];
+    const over = ng.filter(([g0, g1]) => g1 > a && g0 < b);
+    return over.length > 0 && over.every((g) => g[2] === 'surface');
+  };
+  const street = mode === 'lrt' ? stops.slice(1).map(surface) : null;
   let path = sv.path;
   let offset = 0;
   for (const ext of [...exts].sort((a, b) => a.atStart - b.atStart)) { // the far end first, then the start
@@ -167,15 +175,17 @@ export function cityLine(line, arr, st, exts = []) {
       path = [...[...extPath].reverse(), ...path.slice(1)];
       stops = [...own.reverse().map((s) => [s.id, Math.round(len - s.m)]), ...stops.map(([id, m]) => [id, Math.round(m + len)])];
       legMin.unshift(...legs.reverse());
+      street?.unshift(...legs.map(() => false));
     } else {
       const baseLen = cumOf(path).at(-1);
       path = [...path, ...extPath.slice(1)];
       stops = [...stops, ...own.map((s) => [s.id, Math.round(baseLen + s.m)])];
       legMin.push(...legs);
+      street?.push(...legs.map(() => false));
     }
   }
   const vehicle = mode === line.mode ? line.vehicle : { code: mode, label: TRAINS[mode].label, capacity: TRAINS[mode].capacity };
-  return { mode, vehicle, path, stops, legMin, stopDefs, offset, built };
+  return { mode, vehicle, path, stops, legMin, street, stopDefs, offset, built };
 }
 
 // A new line as far as it has opened: stations up to `to` metres along its plan.
@@ -269,7 +279,7 @@ export function trainScale(need, owned) {
 // closed metre ranges (`key` tells pieces apart; they share the id so the line's numbers stay together).
 export function railDefs(id, name, colour, run, tph, closed = []) {
   const base = { id, name, mode: run.mode, colour, vehicle: run.vehicle, tripsPerHour: tph, stops: run.stopDefs };
-  if (!closed.length) return [{ ...base, key: id, services: [{ path: run.path, stops: run.stops, loop: false, legMin: run.legMin }] }];
+  if (!closed.length) return [{ ...base, key: id, services: [{ path: run.path, stops: run.stops, loop: false, legMin: run.legMin, street: run.street ?? null }] }];
   const cum = cumOf(run.path);
   const len = cum.at(-1);
   const ranges = [...closed].sort((a, b) => a[0] - b[0]);
@@ -289,7 +299,8 @@ export function railDefs(id, name, colour, run, tph, closed = []) {
     const m0 = run.stops[i0][1];
     const m1 = run.stops[i1][1];
     out.push({ ...base, key: `${id}~${out.length}`, services: [{ path: sliceM(run.path, cum, m0, m1), loop: false,
-      stops: run.stops.slice(i0, i1 + 1).map(([s, m]) => [s, Math.max(0, m - m0)]), legMin: run.legMin.slice(i0, i1) }] });
+      stops: run.stops.slice(i0, i1 + 1).map(([s, m]) => [s, Math.max(0, m - m0)]), legMin: run.legMin.slice(i0, i1),
+      street: run.street?.slice(i0, i1) ?? null }] });
   }
   return out;
 }

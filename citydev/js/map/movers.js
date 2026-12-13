@@ -5,7 +5,7 @@
 // holds where every person is now and where they will be one frame later, and every train's distance along its
 // track now and one frame later; the vertex shader moves people in a straight line between the two and trains
 // along their track (each service's path is a row of a float texture, sent once), so trains keep to their lines
-// at any speed. Motion is smooth with only 2 updates a second, and only this canvas redraws for it (the map
+// at any speed. Updates come 20, 10 or 5 times a second (Settings), and only this canvas redraws for it (the map
 // redraws only when the camera moves). An empty custom layer in the map's style hands over the camera matrix on each map
 // render, so the overlay draws in step with panning and zooming.
 //
@@ -20,6 +20,8 @@ export const MODE_STYLE = {
   lift: ['Lift or taxi', '#bcc2ca'],
   transit: ['Transit', '#7f5fc4'],
 };
+const VEHICLE_FLOATS = 44; // per vehicle in a frame (sim/worker.js)
+const MAX_PIECES = 10;
 const PEOPLE_ALPHA = 0.85;
 const PEOPLE_STROKE = [255, 255, 255, 180];
 export const LOAD_STOPS = [[0, '#ffffff'], [0.6, '#ffffff'], [0.85, '#f2a541'], [1, '#d7263d']];
@@ -35,13 +37,20 @@ const SIZE = {
 
 const VERT = `#version 300 es
 in vec4 a_pos;
-// Trains: the stops made in the frame, [from, to, metres] each (from, to as fractions of the frame), up to 6, ended
-// by a from past 1.
+// Vehicles: pieces of motion in the frame (sim/worker.js putPieces), up to 10, ended by a from past 1: [from (a
+// fraction of the frame), metres along the path (−1 − metres: standing, not at a stop), speed, half the acceleration
+// (per frame, frame²)], so where it is at fraction f of the frame is metres + speed d + acceleration d² (d = f −
+// from). People: a_s0.xy, the part of the frame they are drawn in (moving from a_pos.xy to a_pos.zw over it).
 in vec4 a_s0;
 in vec4 a_s1;
 in vec4 a_s2;
 in vec4 a_s3;
 in vec4 a_s4;
+in vec4 a_s5;
+in vec4 a_s6;
+in vec4 a_s7;
+in vec4 a_s8;
+in vec4 a_s9;
 in vec4 a_fill;
 in vec4 a_stroke;
 in float a_kind;
@@ -52,6 +61,7 @@ uniform vec4 u_strokeW;
 uniform bool u_onPath;
 uniform highp sampler2D u_paths;
 uniform float u_step;
+uniform vec2 u_view; // the canvas, px
 out vec4 v_fill;
 out vec4 v_stroke;
 out float v_r;
@@ -59,23 +69,18 @@ out float v_sw;
 out float v_square;
 void main() {
   vec2 p;
+  float side = 0.0; // platforms to the side (a_pos.w: at the frame's start and end, packed; 0: on the line)
+  vec2 along = vec2(0.0);
   if (u_onPath) {
-    // a_pos: path row, metres now, metres one frame later. Stops in the frame split it: in to each stop, wait,
-    // on to the next, and out to where the vehicle is at the frame's end.
-    float s[20] = float[20](a_s0.x, a_s0.y, a_s0.z, a_s0.w, a_s1.x, a_s1.y, a_s1.z, a_s1.w, a_s2.x, a_s2.y, a_s2.z,
-      a_s2.w, a_s3.x, a_s3.y, a_s3.z, a_s3.w, a_s4.x, a_s4.y, a_s4.z, a_s4.w);
-    float f0 = 0.0;
-    float m0 = a_pos.y;
-    float m = -1.0;
-    for (int k = 0; k < 6; k++) {
-      float fi = s[3 * k];
-      if (fi > 1.0) break;
-      if (u_f < fi) { m = mix(m0, s[3 * k + 2], (u_f - f0) / max(1e-4, fi - f0)); break; }
-      if (u_f <= s[3 * k + 1]) { m = s[3 * k + 2]; break; }
-      f0 = s[3 * k + 1];
-      m0 = s[3 * k + 2];
+    // a_pos: path row, metres at the frame's start and end. The piece of motion under way at u_f places it.
+    vec4 sv[10] = vec4[10](a_s0, a_s1, a_s2, a_s3, a_s4, a_s5, a_s6, a_s7, a_s8, a_s9);
+    vec4 q = sv[0];
+    for (int k = 1; k < 10; k++) {
+      if (sv[k].x > 1.0 || u_f < sv[k].x) break;
+      q = sv[k];
     }
-    if (m < 0.0) m = mix(m0, a_pos.z, (u_f - f0) / max(1e-4, 1.0 - f0));
+    float d = u_f - q.x;
+    float m = (q.y < 0.0 ? -1.0 - q.y : q.y) + q.z * d + q.w * d * d;
     m /= u_step;
     int w = textureSize(u_paths, 0).x;
     int i = clamp(int(floor(m)), 0, w - 2);
@@ -83,8 +88,14 @@ void main() {
     vec2 a = texelFetch(u_paths, ivec2(i, row), 0).rg;
     vec2 b = texelFetch(u_paths, ivec2(i + 1, row), 0).rg;
     p = mix(a, b, clamp(m - float(i), 0.0, 1.0));
+    if (a_pos.w > 0.5) {
+      float hi = floor(a_pos.w / 4096.0);
+      side = mix(hi - 2048.0, a_pos.w - hi * 4096.0 - 2048.0, u_f) / 1000.0;
+      along = b - a;
+    }
   } else {
-    p = mix(a_pos.xy, a_pos.zw, u_f);
+    if (u_f < a_s0.x - 1e-4 || u_f > a_s0.y + 1e-4) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
+    p = mix(a_pos.xy, a_pos.zw, clamp((u_f - a_s0.x) / max(1e-4, a_s0.y - a_s0.x), 0.0, 1.0));
   }
   gl_Position = u_matrix * vec4(p, 0.0, 1.0);
   int k = int(a_kind + 0.5);
@@ -93,6 +104,13 @@ void main() {
   v_square = k == 3 ? 1.0 : 0.0;
   v_r = r + sw;
   v_sw = sw;
+  // Beside the line by a dot and a pixel a platform, across its way on screen.
+  if (side != 0.0) {
+    vec4 q = u_matrix * vec4(p + along, 0.0, 1.0);
+    vec2 d = (q.xy / q.w - gl_Position.xy / gl_Position.w) * u_view;
+    float l = length(d);
+    if (l > 0.0) gl_Position.xy += vec2(-d.y, d.x) / l * side * (2.0 * v_r + 1.0) * 2.0 / u_view * gl_Position.w;
+  }
   gl_PointSize = 2.0 * v_r + 2.0;
   v_fill = a_fill;
   v_stroke = a_stroke;
@@ -241,7 +259,7 @@ export class Movers {
     this.program = program(gl, VERT, FRAG);
     this.loc = {
       pos: gl.getAttribLocation(this.program, 'a_pos'),
-      stops: [0, 1, 2, 3, 4].map((k) => gl.getAttribLocation(this.program, `a_s${k}`)),
+      stops: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => gl.getAttribLocation(this.program, `a_s${k}`)),
       fill: gl.getAttribLocation(this.program, 'a_fill'),
       stroke: gl.getAttribLocation(this.program, 'a_stroke'),
       kind: gl.getAttribLocation(this.program, 'a_kind'),
@@ -252,6 +270,7 @@ export class Movers {
       onPath: gl.getUniformLocation(this.program, 'u_onPath'),
       paths: gl.getUniformLocation(this.program, 'u_paths'),
       step: gl.getUniformLocation(this.program, 'u_step'),
+      view: gl.getUniformLocation(this.program, 'u_view'),
     };
     // Service paths, one row each: points every `pathStep` metres.
     this.pathStep = ready.pathStep;
@@ -358,9 +377,11 @@ export class Movers {
     const tk = new Uint8Array(t.n);
     for (let i = 0; i < t.n; i++) {
       const rgb = this.lineRGB[t.lines[i]];
-      tc[8 * i] = rgb[0]; tc[8 * i + 1] = rgb[1]; tc[8 * i + 2] = rgb[2]; tc[8 * i + 3] = 255;
+      const fade = t.fade?.[i] ?? 255; // fading in from the depot or out to it
+      tc[8 * i] = rgb[0]; tc[8 * i + 1] = rgb[1]; tc[8 * i + 2] = rgb[2]; tc[8 * i + 3] = fade;
       if (t.late?.[i]) tc.set(this.lateRGBA, 8 * i + 4);
       else tc.set(this.loadRGBA.subarray(4 * t.loads[i], 4 * t.loads[i] + 4), 8 * i + 4);
+      tc[8 * i + 7] = fade;
       tk[i] = this.lineKind[t.lines[i]];
     }
     this.upload('trains', t.n, t.pos, tc, tk);
@@ -385,13 +406,15 @@ export class Movers {
     const W = this.pathWidth;
     for (let i = 0; i < t.n; i++) {
       if (this.lineKind[t.lines[i]] < 2) continue; // trains keep to the timetable: every stop
-      const o = 24 * i;
+      const o = VEHICLE_FLOATS * i;
       const row = t.pos[o];
-      for (let s = 0; s < 6; s++) {
-        const from = t.pos[o + 4 + 3 * s];
+      for (let s = 0; s < MAX_PIECES; s++) {
+        const from = t.pos[o + 4 + 4 * s];
         if (from > 1) break;
-        const to = t.pos[o + 5 + 3 * s];
-        const m = t.pos[o + 6 + 3 * s];
+        const m = t.pos[o + 5 + 4 * s];
+        if (m < 0 || t.pos[o + 6 + 4 * s] || t.pos[o + 7 + 4 * s]) continue; // moving, or standing at a red light
+        const next = s + 1 < MAX_PIECES ? t.pos[o + 8 + 4 * s] : 2;
+        const to = next > 1 ? 1 : next;
         const key = `${row}:${Math.round(m)}`;
         if (to >= 1) seen.add(key);
         if (from <= 0 && this.pulsedLast.has(key)) continue; // pulled in last frame
@@ -492,6 +515,7 @@ export class Movers {
     gl.bindTexture(gl.TEXTURE_2D, this.pathTex);
     gl.uniform1i(this.loc.paths, 0);
     gl.uniform1f(this.loc.step, this.pathStep);
+    gl.uniform2f(this.loc.view, this.canvas.width, this.canvas.height);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     if (this.signals.n && z >= SIGNAL_ZOOM) this.drawSignals(u, z, dpr, f);
@@ -503,12 +527,16 @@ export class Movers {
       gl.uniform1i(this.loc.onPath, key === 'trains' ? 1 : 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, s.pos);
       gl.enableVertexAttribArray(this.loc.pos);
-      if (key === 'trains') { // 24 floats a vehicle (sim/worker.js): a_pos, then the stops
-        gl.vertexAttribPointer(this.loc.pos, 4, gl.FLOAT, false, 96, 0);
-        this.loc.stops.forEach((l, k) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 4, gl.FLOAT, false, 96, 16 * (k + 1)); });
-      } else {
-        gl.vertexAttribPointer(this.loc.pos, 4, gl.FLOAT, false, 16, 0);
-        this.loc.stops.forEach((l) => gl.disableVertexAttribArray(l));
+      if (key === 'trains') { // VEHICLE_FLOATS a vehicle (sim/worker.js): a_pos, then the stops
+        gl.vertexAttribPointer(this.loc.pos, 4, gl.FLOAT, false, 4 * VEHICLE_FLOATS, 0);
+        this.loc.stops.forEach((l, k) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 4, gl.FLOAT, false, 4 * VEHICLE_FLOATS, 16 * (k + 1)); });
+      } else { // 6 floats a person: a_pos, then the part of the frame (a_s0.xy)
+        gl.vertexAttribPointer(this.loc.pos, 4, gl.FLOAT, false, 24, 0);
+        this.loc.stops.forEach((l, k) => {
+          if (k) { gl.disableVertexAttribArray(l); return; }
+          gl.enableVertexAttribArray(l);
+          gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 24, 16);
+        });
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, s.colour);
       gl.enableVertexAttribArray(this.loc.fill);

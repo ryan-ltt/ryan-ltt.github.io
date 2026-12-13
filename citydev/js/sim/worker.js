@@ -16,14 +16,14 @@
 //                that distance keep that share of their capacity, from the next car assignment; roads.js)
 //               {type: 'events', events}  (big events: [{day, lon, lat, zone, start, end, fans}], trips.js; a day's
 //                fans are planned the evening before)
-//               {type: 'settings', dest}  (how people weigh where to go, 'time' or 'logsum', or 'distance' as
+//               {type: 'settings', dest, frames}  (frames: motion updates a second, 20, 10 or 5; dest: how people weigh where to go, 'time' or 'logsum', or 'distance' as
 //                before them (tests): from the next day planned; travel.js destCost)
 // Messages out: {type: 'ready', anchor, ...}
 //               {type: 'frame', minute, span, people: {n, pos, modes}, trains: {n, pos, lines, loads},
-//                travelling, onTransit}  (2×/s while running; one last one on pause). For people `pos` holds
+//                travelling, onTransit}  (5–20×/s while running, Settings; one last one on pause). For people `pos` holds
 //                where each was a frame ago and is now (x0, y0, x1, y1), in Web Mercator units relative to
-//                `anchor`; for trains (path row, metres a frame ago and now, 0, and the stops made in the frame:
-//                from and to as fractions of the frame and metres, up to 6, ended by a from past 1),
+//                `anchor`; for trains (path row, metres a frame ago and now, 0, and up to VEHICLE_PIECES pieces of
+//                motion: putPieces),
 //                along the service paths sent once in `ready` (`paths`: rows of points every `pathStep`
 //                metres), so the GPU moves trains along their track between frames at any speed.
 //               {type: 'presence', minute, counts}  (people in each zone right now, real people, hourly)
@@ -56,14 +56,17 @@ import { attachRoads, buildNetwork, computePaths, DETOUR, LATE_MIN, signalPlan, 
 import { chooseTrip, destCost, KNOBS, MODES, setHubStops, setUpTravel, transitFrom } from './travel.js';
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
 import { mulberry32 } from './rng.js';
-import { buildBusGraph, withOutside, placeName, roadAlong, routeStops, routeThrough, streetPath, waypointMetres } from './busroutes.js';
+import { buildBusGraph, withOutside, placeName, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
 import { along, buildStreetPaths, streetPath as walkPath } from './streetpaths.js';
 import { normalizeFares, TripCounts } from './fares.js';
 import { TripLog } from './triplog.js';
 import { dateOf, DAY_MIN, GAME_SECONDS_PER_SECOND, START_MINUTE } from './calendar.js';
 
 const TICK_MS = 50;
-const FRAME_MS = 500; // how often moving people and trains are sent to the map (the GPU moves them between)
+// How often moving people and trains are sent to the map (the GPU moves them between): every tick, or every 2nd
+// or 4th (Settings → Motion updates: 20, 10 or 5 a second). Sent from the tick, so each frame covers whole ticks.
+let frameTicks = 1;
+let ticksSinceFrame = 0;
 const STATS_MS = 1000;
 const SEED = 1;
 const PLAN_AHEAD_MIN = 360; // start planning tomorrow this long before midnight, a slice each tick
@@ -89,11 +92,20 @@ let net;
 let draft = null;
 const nativeTph = new Map(); // city line id -> its own trips an hour, while the player's timetable runs it // a copy of the network with the route being drawn, for projections (built on first use)
 let railData = null;
-const MAX_DRAWN_STOPS = 6; // stops drawn per vehicle per frame (map/movers.js reads this layout)
-const VEHICLE_FLOATS = 24; // per vehicle: path row, metres at the frame's start and end, 0; then the stops
+const VEHICLE_PIECES = 10; // pieces of motion drawn per vehicle per frame (map/movers.js reads this layout)
+const VEHICLE_FLOATS = 44; // per vehicle: path row, metres at the frame's start and end, to the side; then the pieces, 4 each
+const MAX_PIECES = 10; // straight pieces a walker's frame is drawn in, along its street path
 let week = []; // the last 7 days' reliability by line id (reliability()), newest first
 let drawnTo = null; // game minute the map's drawing reaches at the end of the last frame
+let drawnAt = null; // the same, kept while paused
+// Vehicles coming out of the depot fade in at the terminal, and those going back fade out where they were last
+// drawn, over FADE_MS of real time (the trip to and from the depot isn't simulated).
+const FADE_MS = 600;
+let shownVehicles = new Set(); // the vehicles in the last frame
+let leaving = []; // vehicles gone back to the depot, fading out: {v, m, line, until (ms)}
+let doneLegs = []; // walk and bike legs finished since the last frame: {l, t0, t1}
 let streetsData = null;
+let trackGraph = null; // every street both ways, for matching streetcar and LRT track
 let travel;
 let trains;
 let paths = null; // transit path costs for the current service period
@@ -182,8 +194,10 @@ function runJob(j, deadline, now = false) {
 }
 
 async function boot() {
-  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside] = await Promise.all(
-    ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json', 'outside.json'].map(data));
+  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside, track] = await Promise.all(
+    ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json', 'outside.json',
+      'track.json'].map(data));
+  markStreetLegs(rail, track);
   const busStreets = withOutside(streets, outside); // buses may run past the boundary to a hub
   city = buildPopulation(zones, buildings, gateways, SEED);
   city.events = events;
@@ -194,6 +208,7 @@ async function boot() {
   roads = buildRoads(streets, city, gateways.gateways);
   applyWorks(roads, works, city.kx, city.ky);
   busGraph = buildBusGraph(busStreets, city.kx, city.ky);
+  trackGraph = buildBusGraph(streets, city.kx, city.ky, false); // track ignores one-way rules
   walkGraph = buildStreetPaths(streets, city.kx, city.ky);
   railStops = [...rail.stations.filter((s) => s.inCity !== false),
     ...rail.stops.filter((s) => s.id.startsWith('SC')).map((s) => ({ ...s, streetcar: true }))];
@@ -206,7 +221,7 @@ async function boot() {
   net.streets = { len: busStreets.edges.len, kmh: busStreets.edges.kmh };
   net.signals = signalPlan(busStreets, signals, city.kx, city.ky);
   net.roadRatio = roadRatio;
-  attachRoads(net, streetcarRoads(streets));
+  attachRoads(net, streetRoads());
   transitOcc = transitAt(minute);
   startTransitJob(transitOcc);
   runJob(transitJob, 0, true);
@@ -264,7 +279,7 @@ async function boot() {
   });
   postTraffic();
   setInterval(tick, TICK_MS);
-  setInterval(frame, FRAME_MS);
+  setInterval(() => { if (paused) frame(); }, 250); // one last frame on pause (frame() sends it once)
   setInterval(stats, STATS_MS);
 }
 
@@ -338,25 +353,79 @@ function roadRatio(kind, period) {
 
 // The streets each streetcar service runs along, matched through its stops (a service whose street route strays
 // far from its track keeps its fixed timetable): Map service -> road.
-function streetcarRoads(streets) {
-  const trackGraph = buildBusGraph(streets, city.kx, city.ky, false); // track ignores one-way rules
+function streetRoads() {
   const out = new Map();
   let strayed = 0;
   net.services.forEach((sv, v) => {
-    if (net.lines[sv.line].mode !== 'streetcar') return;
+    const mode = net.lines[sv.line].mode;
+    if (mode !== 'streetcar' && !(mode === 'lrt' && sv.street)) return;
     const dir = sv.dirs[0];
-    const pts = dir.stops.map((s) => [net.stops[s].lon, net.stops[s].lat]);
-    const r = streetPath(trackGraph, pts);
-    if (r.error) { strayed++; return; }
-    const stopAt = waypointMetres(r);
-    for (let k = 1; k < stopAt.length; k++) {
-      const track = Math.abs(dir.pos[k] - dir.pos[k - 1]);
-      if (stopAt[k] - stopAt[k - 1] > 1.5 * track + 150) { strayed++; return; }
-    }
-    out.set(v, { ...roadAlong(trackGraph, r), stopAt });
+    const r = matchStreets(dir.stops.map((s) => [net.stops[s].lon, net.stops[s].lat]), dir.pos, sv.street);
+    if (r) out.set(v, r); else strayed++;
   });
-  if (strayed) console.warn(`${strayed} streetcar services keep fixed timetables (no matching street route)`);
+  if (strayed) console.warn(`${strayed} streetcar or LRT services keep fixed timetables (no matching street route)`);
   return out;
+}
+
+// The streets under stops at pts (track metres `at`): {edges, ends, stopAt}, or null if a leg strays (its street
+// route much longer than its track). `street`: for LRT, the legs at street level, the only ones checked.
+function matchStreets(pts, at, street = null) {
+  const r = streetPath(trackGraph, pts);
+  if (r.error) return null;
+  const stopAt = waypointMetres(r);
+  for (let k = 1; k < stopAt.length; k++) {
+    if (street && !street[k - 1]) continue;
+    if (stopAt[k] - stopAt[k - 1] > 1.5 * Math.abs(at[k] - at[k - 1]) + 150) return null;
+  }
+  return { ...roadAlong(trackGraph, r), stopAt };
+}
+
+// Lines 5 and 6 (and any city LRT with track): which legs are at street level, from the track's grades: a leg all
+// of whose track is 'surface' (outbound order, as sv.street; sim/transit.js addLine).
+function markStreetLegs(rail, track) {
+  for (const l of rail.lines) {
+    if (l.mode !== 'lrt' || !track.lines[l.id]) continue;
+    const grades = track.lines[l.id].flatMap((s) => s.grades);
+    for (const sv of l.services.slice(0, 1)) { // the track is measured along the first service
+      sv.street = sv.stops.slice(1).map(([, b], k) => {
+        const a = sv.stops[k][1];
+        const over = grades.filter(([g0, g1]) => g1 > a && g0 < b);
+        return over.length > 0 && over.every((g) => g[2] === 'surface');
+      });
+    }
+  }
+}
+
+// The player's LRT lines with legs at street level (railservice.js cityLine: Lines 5 and 6 as changed): their
+// services given streets, as a bus route's are (kept by stop list, since lines are sent again on every change).
+const streetCache = new Map();
+const turnCache = new Map();
+function withStreets(defs) {
+  for (const def of defs) {
+    // A bus route's turnarounds: from the end of each direction round to the first stop of the other.
+    if (def.mode === 'bus' && def.services.length === 2 && busGraph) {
+      def.services.forEach((sv, i) => {
+        const other = def.services[1 - i];
+        const key = JSON.stringify([sv.path.at(-1), sv.road?.edges?.at(-1), other.path.slice(0, 2), other.road?.edges?.[0], other.stops[0]]);
+        if (!turnCache.has(key)) turnCache.set(key, turnaround(busGraph, sv, other));
+        const turn = turnCache.get(key);
+        if (turn) sv.turn = turn;
+      });
+    }
+    if (def.mode !== 'lrt') continue;
+    const own = new Map((def.stops ?? []).map((s) => [s.id, s]));
+    for (const sv of def.services) {
+      if (!sv.street?.some(Boolean) || sv.road) continue;
+      const key = JSON.stringify([sv.stops, sv.street]);
+      if (!streetCache.has(key)) {
+        const pts = sv.stops.map(([id]) => own.get(id) ?? net.info.get(id)).map((s) => (s ? [s.lon, s.lat] : null));
+        streetCache.set(key, pts.includes(null) ? null : matchStreets(pts, sv.stops.map(([, m]) => m), sv.street));
+      }
+      const road = streetCache.get(key);
+      if (road) sv.road = road;
+    }
+  }
+  return defs;
 }
 
 // A period occurrence: the night period runs 19:00 to 06:00 and belongs to the day it starts on.
@@ -475,7 +544,7 @@ function setDestMethod(method) {
 // The player's lines changed: new services start running (with vehicles already along them), retired ones
 // stop sending vehicles and their waiting riders find another way; path costs follow within seconds.
 function setLines(defs, suspend) {
-  const { added, retired } = setPlayerLines(net, defs, suspend);
+  const { added, retired } = setPlayerLines(net, withStreets(defs), suspend);
   if (travel) setHubStops(travel);
   trains.start(minute, added);
   for (const r of trains.retire(retired)) reroute(r, minute);
@@ -515,9 +584,9 @@ function project(m) {
     draft.streets = net.streets;
     draft.signals = net.signals;
     draft.roadRatio = roadRatio;
-    attachRoads(draft, streetcarRoads(streetsData));
+    attachRoads(draft, streetRoads());
   }
-  setPlayerLines(draft, m.lines);
+  setPlayerLines(draft, withStreets(m.lines));
   const now = pathSearch(net, 'weekday', 1, null); // the draft knows no crowding: compare like with like
   const then = pathSearch(draft, 'weekday', 1);
   const out = m.pairs.map((p) => ({ id: p.id, before: pairCosts(net, now, p), after: pairCosts(draft, then, p) }));
@@ -581,8 +650,11 @@ function tick() {
   const cur = moving;
   moving = [];
   for (const tr of cur) {
-    if (tr.t1 <= minute) nextLeg(tr, tr.t1);
-    else moving.push(tr);
+    if (tr.t1 <= minute) {
+      const l = tr.legs[tr.leg];
+      if (l.mode !== CAR && l.mode !== LIFT) doneLegs.push({ l, t0: tr.t0, t1: tr.t1 }); // drawn to its end
+      nextLeg(tr, tr.t1);
+    } else moving.push(tr);
   }
   // Trains: arrivals let riders off, who carry on with their next leg.
   trains.step(minute, nextLeg);
@@ -596,6 +668,7 @@ function tick() {
     }
     trains.queues.set(node, stay);
   }
+  if (++ticksSinceFrame >= frameTicks) { ticksSinceFrame = 0; frame(); }
 }
 
 function startTrip(b, j, time) {
@@ -631,8 +704,20 @@ function nextLeg(trip, time) {
     finish(trip, time);
     return;
   }
-  const l = trip.legs[trip.leg];
+  let l = trip.legs[trip.leg];
   if (l.move) {
+    // To or from a ride, it starts where the vehicle let it off (the platform, or behind another vehicle there)
+    // and ends at the next platform, where the vehicle stops (not the stop's own point, which can be across the
+    // road or up to 200 m from a station's platform); a walk takes as long as that way is.
+    const prev = trip.legs[trip.leg - 1];
+    const next = trip.legs[trip.leg + 1];
+    if (prev?.ride || next?.ride) {
+      l = trip.legs[trip.leg] = { ...l };
+      if (prev?.ride) [l.fx, l.fy] = trip.offAt ?? platform(prev, prev.to);
+      if (next?.ride) [l.tx, l.ty] = platform(next, next.from);
+      if (l.mode === WALK) l.min = (DETOUR * Math.hypot((l.tx - l.fx) * net.kx, (l.ty - l.fy) * net.ky)) / WALK_M_PER_MIN;
+    }
+    trip.offAt = null;
     trip.t0 = time;
     trip.t1 = time + l.min;
     moving.push(trip);
@@ -643,17 +728,24 @@ function nextLeg(trip, time) {
     // The platform: where this line's vehicles stop, on its own track (each line of a station has its own).
     [trip.px, trip.py] = pointAt(sv, dir.pos[l.from]);
     trip.readyAt = time;
+    trip.joinAt = time;
     trip.wt0 = -1;
     const prev = trip.legs[trip.leg - 1];
-    if (prev?.ride) { // changing lines in the station: walk from the platform just left, then wait
-      const ps = net.services[prev.v];
-      const [ax, ay] = pointAt(ps, ps.dirs[prev.d].pos[prev.to]);
+    if (prev?.ride) { // changing lines in the station: walk from where the vehicle let it off, then wait
+      const [ax, ay] = trip.offAt ?? platform(prev, prev.to);
+      trip.offAt = null;
       const m = Math.hypot((trip.px - ax) * net.kx, (trip.py - ay) * net.ky);
       Object.assign(trip, { wfx: ax, wfy: ay, wt0: time, readyAt: time + TRANSFER_MIN + (TRANSFER_DETOUR * m) / WALK_M_PER_MIN });
     }
     if (sv.retired) reroute(trip, time);
     else trains.wait(dir.node0 + l.from, trip);
   }
+}
+
+// Where a ride leg's vehicles stop at its stop k: [lon, lat].
+function platform(ride, k) {
+  const sv = net.services[ride.v];
+  return pointAt(sv, sv.dirs[ride.d].pos[k]);
 }
 
 // At a stop whose line no longer runs: the rest of the way by transit if there is one, else a lift.
@@ -668,8 +760,9 @@ function reroute(trip, time) {
 // Off the platform and on with the rest of the trip by other means: a lift from here to the destination.
 function giveUp(trip, time) {
   const s = net.stops[trip.stop];
+  if (trip.joinAt !== undefined) trains.boarded?.push({ px: trip.px, py: trip.py, wt0: trip.wt0, wfx: trip.wfx, wfy: trip.wfy, readyAt: trip.readyAt, joinAt: trip.joinAt, until: time });
   const min = 6 + ((1.3 * Math.hypot((trip.tx - s.lon) * net.kx, (trip.ty - s.lat) * net.ky)) / 1000 / 22) * 60;
-  trip.legs = [{ move: true, mode: MODES.indexOf('lift'), fx: s.lon, fy: s.lat, tx: trip.tx, ty: trip.ty, min }];
+  trip.legs = [{ move: true, mode: MODES.indexOf('lift'), fx: trip.px ?? s.lon, fy: trip.py ?? s.lat, tx: trip.tx, ty: trip.ty, min }];
   trip.mode = MODES.indexOf('lift'); // the trip ends up made by lift, not transit
   trip.leg = -1;
   nextLeg(trip, time);
@@ -746,28 +839,83 @@ function frame() {
     if (frozen) return;
     frozen = true;
   } else frozen = false;
-  const span = paused ? 0 : (speed * GAME_SECONDS_PER_SECOND * FRAME_MS) / 1000 / 60; // game minutes per frame
-  // The map draws a frame behind the simulation, from where the last frame's drawing ended (drawnTo) to the clock
-  // now: everything drawn has happened, so a vehicle is shown stopping only at stops it really stopped at (a
-  // street vehicle's dwell is known only when it gets there). Starting where the drawing ended, not a frame
-  // before the clock, keeps it smooth: ticks and frames run on separate timers.
-  const later = minute;
-  const from = !paused && drawnTo !== null && drawnTo > minute - 2.5 * span && drawnTo < later ? drawnTo : minute - span;
+  const frameMs = frameTicks * TICK_MS;
+  const span = paused ? 0 : (speed * GAME_SECONDS_PER_SECOND * frameMs) / 1000 / 60; // game minutes per frame
+  // The map draws from where the last frame's drawing ended (drawnTo) to the clock now (all that shapes a vehicle's
+  // motion is decided as it sets off on each leg, so the drawing need not lag). Starting where the drawing ended, not
+  // a frame before, keeps it smooth: ticks and frames run on separate timers. Paused, it stays where it was.
+  const later = paused ? drawnAt ?? minute : minute;
+  const from = !paused && drawnTo !== null && drawnTo > later - 2.5 * span && drawnTo < later ? drawnTo : later - span;
   drawnTo = paused ? null : later;
+  drawnAt = later;
   let waiting = 0;
   for (const q of trains.queues.values()) waiting += q.length;
-  // Drivers and their passengers are not drawn (SPEC §5.7: traffic shows as the road overlay).
-  let drawn = 0;
-  for (const tr of moving) if (tr.legs[tr.leg].mode !== CAR && tr.legs[tr.leg].mode !== LIFT) drawn++;
-  const n = drawn + waiting;
-  const pos = new Float32Array(4 * n);
-  const modes = new Uint8Array(n);
-  let k = 0;
-  const put = (lon0, lat0, lon1, lat1) => {
-    pos[4 * k] = mercX(lon0) - AX;
-    pos[4 * k + 1] = mercY(lat0) - AY;
-    pos[4 * k + 2] = mercX(lon1) - AX;
-    pos[4 * k + 3] = mercY(lat1) - AY;
+  // People, each as one or more pieces [from lon, lat, to lon, lat, frame fraction from, to]: drawn moving
+  // between the two over that part of the frame and not at all outside it, so whatever they did within the frame
+  // shows when it happened (a walk finished at the door or the platform, someone getting on as the vehicle pulls
+  // in, off as it stops, a trip begun). Drivers and their passengers are not drawn (SPEC §5.7: traffic shows as
+  // the road overlay).
+  const W = later - from;
+  const frac = (t) => (W > 0 ? Math.min(1, Math.max(0, (t - from) / W)) : 0);
+  let pos = new Float32Array(6 * (moving.length + waiting + doneLegs.length + 64));
+  let modes = new Uint8Array(pos.length / 6);
+  let n = 0;
+  const put = (lon0, lat0, lon1, lat1, fa, fb, mode) => {
+    if (6 * n === pos.length) {
+      const p2 = new Float32Array(2 * pos.length); p2.set(pos); pos = p2;
+      const m2 = new Uint8Array(2 * modes.length); m2.set(modes); modes = m2;
+    }
+    pos.set([mercX(lon0) - AX, mercY(lat0) - AY, mercX(lon1) - AX, mercY(lat1) - AY, W > 0 ? fa : 0, W > 0 ? fb : 1], 6 * n);
+    modes[n++] = mode;
+  };
+  // Whether game minutes ta..tb fall in the frame.
+  const within = (ta, tb) => (W > 0 ? tb >= from && ta <= later && tb > ta - 1e-9 : ta <= later && tb >= later);
+  // A walk or bike leg (t0..t1) over game minutes ta..tb: straight pieces between the corners of its street path.
+  const leg = (l, t0, t1, ta, tb) => {
+    ta = Math.max(ta, from);
+    tb = Math.min(tb, later);
+    if (!within(ta, tb)) return;
+    const d = t1 - t0 || 1;
+    const g = [Math.min(1, Math.max(0, (ta - t0) / d))];
+    const gb = Math.min(1, Math.max(0, (tb - t0) / d));
+    const st = l.street;
+    if (st && W > 0) {
+      const f0 = st.f0 ?? 0;
+      const total = st.cum[st.cum.length - 1] || 1;
+      const corners = [];
+      for (let j = 1; j < st.cum.length - 1; j++) {
+        const gj = f0 + (st.cum[j] / total) * (1 - f0);
+        if (gj > g[0] && gj < gb) corners.push(gj);
+      }
+      const every = Math.ceil(corners.length / (MAX_PIECES - 1));
+      for (let j = 0; j < corners.length; j += every) g.push(corners[j]);
+    }
+    g.push(gb);
+    const at = (x) => (st ? along(st, st.f0 ? Math.max(0, (x - st.f0) / (1 - st.f0)) : x) : [l.fx + (l.tx - l.fx) * x, l.fy + (l.ty - l.fy) * x]);
+    let p = at(g[0]);
+    for (let j = 1; j < g.length; j++) {
+      const q = at(g[j]);
+      put(p[0], p[1], q[0], q[1], frac(t0 + g[j - 1] * d), frac(t0 + g[j] * d), l.mode);
+      p = q;
+    }
+  };
+  const transitMode = MODES.indexOf('transit');
+  // A rider at the platform until game minute `until` (Infinity: still there): those changing lines walk to it
+  // from where they got off first.
+  const platformWait = (r, until) => {
+    if (r.wt0 >= 0) {
+      const ta = Math.max(from, r.wt0);
+      const tb = Math.min(later, r.readyAt, until);
+      if (within(ta, tb)) {
+        const d = r.readyAt - r.wt0 || 1;
+        const a = Math.min(1, Math.max(0, (ta - r.wt0) / d));
+        const b = Math.min(1, Math.max(0, (tb - r.wt0) / d));
+        put(r.wfx + (r.px - r.wfx) * a, r.wfy + (r.py - r.wfy) * a, r.wfx + (r.px - r.wfx) * b, r.wfy + (r.py - r.wfy) * b, frac(ta), frac(tb), transitMode);
+      }
+    }
+    const ta = Math.max(from, r.wt0 >= 0 ? r.readyAt : r.joinAt ?? -Infinity);
+    const tb = Math.min(later, until);
+    if (within(ta, tb)) put(r.px, r.py, r.px, r.py, frac(ta), frac(tb), transitMode);
   };
   // Walkers and cyclists in view (zoomed in) follow streets: each leg's path is found once, a few ms a frame.
   const v = view && view.zoom >= PATH_ZOOM ? view : null;
@@ -775,90 +923,188 @@ function frame() {
   for (const tr of moving) {
     const l = tr.legs[tr.leg];
     if (l.mode === CAR || l.mode === LIFT) continue;
-    const d = tr.t1 - tr.t0 || 1;
-    const f0 = Math.min(1, Math.max(0, (from - tr.t0) / d));
-    const f1 = Math.min(1, Math.max(0, (later - tr.t0) / d));
     if (l.street === undefined && v && (l.mode === WALK || l.mode === BIKE) && performance.now() < deadline
       && Math.max(l.fx, l.tx) > v.w && Math.min(l.fx, l.tx) < v.e && Math.max(l.fy, l.ty) > v.s && Math.min(l.fy, l.ty) < v.n) {
       l.street = walkPath(walkGraph, l.mode === BIKE, l.fx, l.fy, l.tx, l.ty);
+      // Found partway (it came into view): from where it is drawn now, across to its street path and on.
+      const f0 = Math.min(1, Math.max(0, (from - tr.t0) / (tr.t1 - tr.t0 || 1)));
+      if (l.street && f0 > 0 && f0 < 1) l.street = joinPath(l.street, l.fx + (l.tx - l.fx) * f0, l.fy + (l.ty - l.fy) * f0, f0);
     }
-    if (l.street) {
-      const [x0, y0] = along(l.street, f0);
-      const [x1, y1] = along(l.street, f1);
-      put(x0, y0, x1, y1);
-    } else put(l.fx + (l.tx - l.fx) * f0, l.fy + (l.ty - l.fy) * f0, l.fx + (l.tx - l.fx) * f1, l.fy + (l.ty - l.fy) * f1);
-    modes[k++] = l.mode;
+    leg(l, tr.t0, tr.t1, tr.t0, tr.t1);
   }
-  const transitMode = MODES.indexOf('transit');
-  // Riders at their platform; those changing lines walk to it from the one they left.
+  for (const { l, t0, t1 } of doneLegs) leg(l, t0, t1, t0, t1);
+  doneLegs = doneLegs.filter((d) => d.t1 > later); // (the drawing is behind: the rest of it next frame)
   for (const q of trains.queues.values()) {
-    for (const tr of q) {
-      if (tr.px === undefined) { const s = net.stops[tr.stop]; tr.px = s.lon; tr.py = s.lat; }
-      if (tr.wt0 >= 0 && tr.readyAt > minute) {
-        const d = tr.readyAt - tr.wt0;
-        const f0 = Math.min(1, Math.max(0, (from - tr.wt0) / d));
-        const f1 = Math.min(1, Math.max(0, (later - tr.wt0) / d));
-        put(tr.wfx + (tr.px - tr.wfx) * f0, tr.wfy + (tr.py - tr.wfy) * f0, tr.wfx + (tr.px - tr.wfx) * f1, tr.wfy + (tr.py - tr.wfy) * f1);
-      } else put(tr.px, tr.py, tr.px, tr.py);
-      modes[k++] = transitMode;
+    for (const r of q) {
+      if (r.px === undefined) { const s = net.stops[r.stop]; r.px = s.lon; r.py = s.lat; }
+      platformWait(r, Infinity);
     }
   }
-  const T = trains.list.length;
+  for (const r of trains.boarded ?? []) platformWait(r, r.until); // got on (or gave up) since the last frame
+  trains.boarded = (trains.boarded ?? []).filter((r) => r.until > later);
+  // Vehicles gone back to the depot since the last frame fade out; new ones fade in (not while paused).
+  const now = performance.now();
+  const listed = new Set(trains.list);
+  if (paused) leaving = [];
+  else {
+    for (const tr of shownVehicles) {
+      if (!listed.has(tr) && tr.drawnV !== undefined) leaving.push({ v: tr.drawnV, m: tr.drawnM, line: net.services[tr.drawnV].line, until: now + FADE_MS });
+    }
+    leaving = leaving.filter((g) => g.until > now);
+  }
+  shownVehicles = listed;
+  const L = trains.list.length;
+  const T = L + leaving.length;
   const tpos = new Float32Array(VEHICLE_FLOATS * T);
   const tline = new Uint16Array(T);
   const tload = new Uint8Array(T);
   const tlate = new Uint8Array(T);
+  const tfade = new Uint8Array(T).fill(255);
   let riding = 0;
+  leaving.forEach((g, j) => {
+    const o = VEHICLE_FLOATS * (L + j);
+    tpos[o] = g.v;
+    tpos[o + 1] = g.m;
+    tpos[o + 2] = g.m;
+    tpos[o + 5] = -1 - g.m; // (standing)
+    tpos[o + 8] = 2;
+    tline[L + j] = g.line;
+    tfade[L + j] = Math.round((255 * (g.until - now)) / FADE_MS);
+  });
   trains.list.forEach((tr, i) => {
-    const run = trains.drawnRun(tr, from, later); // waiting at a terminal: the run it ended or is about to start
+    // (fresh from the depot: it fades in as it sets off)
+    if (tr.shownAt === undefined && (tr.ended || tr.t0 <= later)) tr.shownAt = paused ? now - FADE_MS : now;
+    tfade[i] = tr.shownAt === undefined ? 0 : Math.round(255 * Math.min(1, (now - tr.shownAt) / FADE_MS));
+    const run = trains.drawnRun(tr, later); // waiting at the end of the line: the run it ended (and its place in line)
     const o = VEHICLE_FLOATS * i;
-    const a = Math.max(from, run.t0); // a run that began since: from its start
-    // A street vehicle's later stops are a forecast that moves as it runs: start each frame where its drawing
-    // ended, so a changed forecast never makes it jump.
-    const key = `${run.v}:${run.d}:${run.t0}`;
-    const m0 = tr.drawnKey === key && from === tr.drawnTo ? tr.drawnM : trains.metresAt(run, a);
-    const m1 = trains.metresAt(run, later);
-    tpos[o] = run.v;
-    tpos[o + 1] = m0;
-    tpos[o + 2] = m1;
-    // The stops within this frame, so the map holds the vehicle at each for its dwell rather than gliding through
-    // (only those between where it is drawn and where it ends).
-    let n = trains.stopsBetween(run, a, later, tpos, o + 4, MAX_DRAWN_STOPS);
-    let kept = 0;
-    for (let s = 0; s < n; s++) {
-      const m = tpos[o + 4 + 3 * s + 2];
-      if ((m - m0) * (m1 - m) < 0 || (m0 === m1 && m !== m0)) continue;
-      if (kept !== s) for (let q = 0; q < 3; q++) tpos[o + 4 + 3 * kept + q] = tpos[o + 4 + 3 * s + q];
-      kept++;
+    // How it moves over the frame (Trains.drawPieces): a run that began within it stands, or pulls up, before then as
+    // its last run had it (on the same path; else where the new run starts). A line wholly out of view just goes
+    // straight from where it was to where it is (as NIMBY Rails syncs off-screen trains less often).
+    const coarse = !seen(net.services[run.v]);
+    const list = [];
+    const mEnd = trains.metresAt(run, later);
+    if (W > 0) {
+      const a = Math.max(from, Math.min(later, run.t0));
+      if (a > from) {
+        const prev = trains.drawnRun(tr, from);
+        if (prev !== run && prev.v === run.v) trains.drawPieces(prev, from, a, list, coarse);
+        else list.push(from, trains.metresAt(run, a), 0, 0, 2);
+      }
+      trains.drawPieces(run, a, later, list, coarse);
     }
-    n = kept;
-    if (n < MAX_DRAWN_STOPS) tpos[o + 4 + 3 * n] = 2; // the end of the list: a stop past the frame
-    Object.assign(tr, { drawnKey: key, drawnTo: later, drawnM: m1 });
+    if (!list.length) list.push(from, mEnd, 0, 0, 2);
+    putPieces(tpos, o, fitPieces(list, later), from, W);
+    tpos[o] = run.v;
+    tpos[o + 1] = list[1];
+    tpos[o + 2] = mEnd;
+    // To the side, at the frame's start and end (a terminal's platforms side by side: Trains.sideAt), packed into one
+    // float (0: on the line).
+    const s0 = trains.sideAt(trains.drawnRun(tr, from), from);
+    const s1 = trains.sideAt(run, later);
+    if (s0 || s1) tpos[o + 3] = (Math.round(s0 * 1000) + 2048) * 4096 + Math.round(s1 * 1000) + 2048;
+    Object.assign(tr, { drawnM: mEnd, drawnV: run.v });
     tlate[i] = tr.live && tr.t0 !== Infinity && tr.late > LATE_MIN ? 1 : 0;
     const line = net.services[tr.v].line;
     tline[i] = line;
     tload[i] = Math.min(255, Math.round((255 * tr.riders.length * K) / net.lines[line].cap));
     riding += tr.riders.length;
   });
-  const calls = stopCalls();
+  const calls = stopCalls(later);
   postMessage({
-    type: 'frame', minute, span, frameMs: FRAME_MS, travelling: (moving.length + waiting + riding) * K, onTransit: (waiting + riding) * K,
-    people: { n, pos, modes }, trains: { n: T, pos: tpos, lines: tline, loads: tload, late: tlate }, calls,
+    type: 'frame', minute, span, frameMs, travelling: (moving.length + waiting + riding) * K, onTransit: (waiting + riding) * K,
+    people: { n, pos, modes }, trains: { n: T, running: L, pos: tpos, lines: tline, loads: tload, late: tlate, fade: tfade }, calls,
     from, later,
-  }, [pos.buffer, modes.buffer, tpos.buffer, tline.buffer, tload.buffer, tlate.buffer, calls.buffer]);
+  }, [pos.buffer, modes.buffer, tpos.buffer, tline.buffer, tload.buffer, tlate.buffer, tfade.buffer, calls.buffer]);
+}
+
+// A vehicle's pieces of motion for a frame (Trains.drawPieces: [minute, metres, speed, acceleration, kind] each),
+// cut to VEHICLE_PIECES by joining neighbours into straight pieces (never faster than it goes: its average over them),
+// the shortest first and stops last (so the map still shows it standing at them). b: the frame's end.
+function fitPieces(list, b) {
+  const n = list.length / 5;
+  if (n <= VEHICLE_PIECES) return list;
+  const P = [];
+  for (let i = 0; i < n; i++) P.push(list.slice(5 * i, 5 * i + 5));
+  const endOf = (i) => (i + 1 < P.length ? P[i + 1][0] : b);
+  const mEnd = (i) => { const dt = endOf(i) - P[i][0]; return P[i][1] + P[i][2] * dt + 0.5 * P[i][3] * dt * dt; };
+  while (P.length > VEHICLE_PIECES) {
+    let best = -1;
+    let bc = Infinity;
+    for (let i = 0; i + 1 < P.length; i++) {
+      // (never across a hop: a loop back to its start, the same place at other metres)
+      if (Math.abs(mEnd(i) - P[i + 1][1]) > 0.5) continue;
+      const c = endOf(i + 1) - P[i][0] + (P[i][4] === 1 || P[i + 1][4] === 1 ? 1e9 : 0);
+      if (c < bc) { bc = c; best = i; }
+    }
+    if (best < 0) { P.length = VEHICLE_PIECES; break; }
+    const t1 = endOf(best + 1);
+    const m1 = mEnd(best + 1);
+    const [t0, m0] = P[best];
+    const still = Math.abs(m1 - m0) < 1e-3;
+    P.splice(best, 2, [t0, m0, still || t1 <= t0 ? 0 : (m1 - m0) / (t1 - t0), 0, still ? 2 : 0]);
+  }
+  return P.flat();
+}
+
+// Pieces into a frame's vehicle record from float o + 4 (map/movers.js): [from (fraction of the frame), metres
+// (−1 − metres standing other than at a stop), speed and half the acceleration (per frame and frame²)], ended by a
+// from past 1.
+function putPieces(tpos, o, list, from, W) {
+  const n = list.length / 5;
+  for (let j = 0; j < n; j++) {
+    const [t, m, v, a, kind] = list.slice(5 * j, 5 * j + 5);
+    tpos.set([j && W > 0 ? (t - from) / W : 0, kind === 2 ? -1 - m : m, v * W, 0.5 * a * W * W], o + 4 + 4 * j);
+  }
+  if (n < VEHICLE_PIECES) tpos[o + 4 + 4 * n] = 2;
+}
+
+// A walker's street path found partway along its straight line, at fraction f0: from (x, y), where it is drawn
+// now, straight to the point f0 along the street path and on along it. Fractions of the leg from f0 to 1 map onto
+// the joined path (its f0).
+function joinPath(p, x, y, f0) {
+  const total = p.cum[p.cum.length - 1];
+  const m = f0 * total;
+  let i = 0;
+  while (i < p.cum.length - 1 && p.cum[i] <= m) i++;
+  const [ax, ay] = along(p, f0);
+  const lon = [x, ax];
+  const lat = [y, ay];
+  for (let j = i; j < p.cum.length; j++) { lon.push(p.lon[j]); lat.push(p.lat[j]); }
+  const out = { lon: Float64Array.from(lon), lat: Float64Array.from(lat), cum: new Float64Array(lon.length), f0 };
+  for (let j = 1; j < lon.length; j++) out.cum[j] = out.cum[j - 1] + Math.hypot((lon[j] - lon[j - 1]) * net.kx, (lat[j] - lat[j - 1]) * net.ky);
+  return out;
+}
+
+// Whether any of a service's path is in the map's view (with a margin of a quarter of the view each way).
+function seen(sv) {
+  if (!view) return true;
+  if (!sv.bbox) {
+    const b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < sv.path.length; i += 2) {
+      b[0] = Math.min(b[0], sv.path[i]); b[1] = Math.min(b[1], sv.path[i + 1]);
+      b[2] = Math.max(b[2], sv.path[i]); b[3] = Math.max(b[3], sv.path[i + 1]);
+    }
+    sv.bbox = b;
+  }
+  const mx = (view.e - view.w) / 4;
+  const my = (view.n - view.s) / 4;
+  const [w, so, e, n] = sv.bbox;
+  return e > view.w - mx && w < view.e + mx && n > view.s - my && so < view.n + my;
 }
 
 // People on and off at stops in view since the last frame, summed by platform (a line at a stop): per platform
 // [lon, lat, on, off, colour (0xRRGGBB), stop] (real people), the busiest MAX_CALLS. The platform is where the
 // line's vehicles stop, so each line of a transfer station has its own numbers. Recording starts when the map is
 // zoomed in with the numbers on.
-function stopCalls() {
+function stopCalls(later) {
   const want = view && view.calls && view.zoom >= CALL_ZOOM;
   const c = trains.calls;
   trains.calls = want ? [] : null;
   if (!c?.length || !want) return new Float32Array(0);
   const sum = new Map();
-  for (let i = 0; i < c.length; i += 5) {
+  for (let i = 0; i < c.length; i += 6) {
+    // (the drawing is behind the sim: calls since then are shown when the vehicle is drawn there)
+    if (c[i + 5] > later) { trains.calls.push(...c.slice(i, i + 6)); continue; }
     const sv = net.services[c[i]];
     const dir = sv.dirs[c[i + 1]];
     const s = dir.stops[c[i + 2]];
@@ -1014,7 +1260,10 @@ onmessage = (e) => {
   const m = e.data;
   if (m.type === 'speed') speed = m.value;
   if (m.type === 'pause') paused = m.value;
-  if (m.type === 'settings') setDestMethod(m.dest);
+  if (m.type === 'settings') {
+    setDestMethod(m.dest);
+    if (m.frames) frameTicks = Math.max(1, Math.round(1000 / m.frames / TICK_MS));
+  }
   // Developments' totals (game/developments.js); people move in before the next day is planned.
   if (m.type === 'events') { events = m.events; if (city) city.events = events; }
   if (m.type === 'develop') for (const d of m.devs) pendingDevs.set(d.id, d);

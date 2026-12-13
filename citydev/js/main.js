@@ -1185,7 +1185,16 @@ async function boot() {
 
   // ---------------- the Settings tab: choices about the game itself, kept in this browser
   const SETTINGS_KEY = 'citydev.settings.v1';
-  const settings = { dest: 'time', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+  const settings = { dest: 'time', frames: 20, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+  // How often the simulation sends where everyone is to the map (it draws every screen refresh between them): more
+  // often keeps stops, red lights and boarding exact at high speed; less often is lighter on the computer.
+  const FRAME_RATES = [
+    [20, '20 a second', 'Smoothest: every stop and red light shown at any speed.'],
+    [10, '10 a second', 'Every stop shown up to about 250×; faster, a few vehicles glide past some.'],
+    [5, '5 a second', 'Lightest. Every stop shown up to about 100×; faster, more vehicles glide past some.'],
+  ];
+  const framesEl = document.getElementById('settings-frames');
+  const sendSettings = () => sim?.postMessage({ type: 'settings', dest: settings.dest, frames: settings.frames });
   const DEST_METHODS = [
     ['time', 'By their quickest way there', 'Each place is weighed by the fastest way that person can get there: walking, transit, or driving if they have a car. Lighter on the computer.'],
     ['logsum', 'By every way there', 'Each place is weighed by all the ways to get there, as people weigh them when choosing how to travel: fares, parking, comfort and habits. More exact; more work while each day is planned.'],
@@ -1195,14 +1204,27 @@ async function boot() {
     destEl.innerHTML = DEST_METHODS.map(([id, label, note]) => `<button class="tool-card" data-dest="${id}" aria-pressed="${settings.dest === id}">
       <b>${label}</b><span>${note}</span></button>`).join('') + '<div class="set-label">Takes effect from the next day planned (each evening at 6 pm).</div>';
   };
+  const drawFrames = () => {
+    framesEl.innerHTML = FRAME_RATES.map(([n, label, note]) => `<button class="tool-card" data-frames="${n}" aria-pressed="${settings.frames === n}">
+      <b>${label}</b><span>${note}</span></button>`).join('');
+  };
   destEl.onclick = (e) => {
     const b = e.target.closest('[data-dest]');
     if (!b || b.dataset.dest === settings.dest) return;
     settings.dest = b.dataset.dest;
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    sim?.postMessage({ type: 'settings', dest: settings.dest });
+    sendSettings();
     drawSettings();
   };
+  framesEl.onclick = (e) => {
+    const b = e.target.closest('[data-frames]');
+    if (!b || +b.dataset.frames === settings.frames) return;
+    settings.frames = +b.dataset.frames;
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    sendSettings();
+    drawFrames();
+  };
+  drawFrames();
   drawSettings();
 
   // ---------------- the Agency tab (A): the in-house team
@@ -1803,7 +1825,7 @@ async function boot() {
     finance.fares = finance.pendingFares; finance.pendingFares = null; finance.save(); faresPanel.refresh();
   }
   sim.postMessage({ type: 'fares', policy: finance.fares, now: true });
-  sim.postMessage({ type: 'settings', dest: settings.dest });
+  sendSettings();
   window.citydev.sim = sim; // console: citydev.sim.postMessage({ type: 'speed', value: 2000 }) to test ahead
   let simInfo = null;
   let movers = null;
@@ -1855,7 +1877,7 @@ async function boot() {
       if (m.calls?.length) callLabels.show(m.calls);
       const n = (x) => Math.round(x).toLocaleString('en-CA');
       const ev = contracts?.nextEvent(today);
-      status.textContent = `${ev ? `Event: ${ev} · ` : ''}${n(m.travelling)} people on the move · ${n(m.onTransit)} on transit · ${m.trains.n} trains running`;
+      status.textContent = `${ev ? `Event: ${ev} · ` : ''}${n(m.travelling)} people on the move · ${n(m.onTransit)} on transit · ${m.trains.running} trains running`;
     } else if (m.type === 'stats') {
       lastStats = m;
       liveMoney = m.money;
