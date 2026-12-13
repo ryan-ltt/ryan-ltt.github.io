@@ -122,6 +122,29 @@ export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract
   panel.querySelector('[data-act="contract"]')?.addEventListener('click', (e) => { e.preventDefault(); onContract(); });
 }
 
+// A city building's panel (clicked on the map): what it is, its height, and its people now. v: {name, kind, cats,
+// height, residents, jobs, students}; residents etc. null when the simulation has none there.
+export function showBuilding(panel, v, onClose) {
+  const storeys = Math.max(1, Math.round(v.height / 3.3));
+  const row = (label, n) => (n ? `<dt>${label}</dt><dd>${fmt(Math.round(n / 10) * 10 || n)}</dd>` : '');
+  const people = v.residents || v.jobs || v.students;
+  panel.innerHTML = `
+    <button class="close back">Back</button>
+    <h2>${esc(v.name || v.kind)}</h2>
+    ${v.name ? `<div class="kind">${esc(v.kind)}</div>` : ''}
+    <dl>
+      <dt>Height</dt><dd>${storeys} storey${storeys > 1 ? 's' : ''} (${Math.round(v.height)} m)</dd>
+      ${row('Residents', v.residents)}
+      ${row('Jobs', v.jobs)}
+      ${v.jobs && v.cats.length ? `<dt>Work</dt><dd>${esc(v.cats.join(', '))}</dd>` : ''}
+      ${row('Pupils and students', v.students)}
+    </dl>
+    <p class="note">${people ? 'People as the simulation has them now, rounded: those who moved to a development are gone.'
+      : 'No one lives or works here in the simulation.'} Outline and height: City of Toronto 3D Massing.</p>`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+}
+
 // A partnership development's design (M6 stage 4): use, form and towers as buttons, the budget as a slider, and
 // what that builds. v: {title, note, uses: [[use, label]], use, forms: [[form, label]], form, towers (or null),
 // budget, range: [min, max, step], stats: {height, storeys, homes, jobs, cost, share, buildDays, rentYear},

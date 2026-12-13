@@ -20,6 +20,9 @@ export const PALETTE = {
   labelStrong: '#5f564b',
 };
 
+// A building whose panel is open (main.js selectBuilding).
+export const PICKED = '#e3a92b';
+
 // Layers that make the map noisy: casings, the basemap's own railways, shields, minor names.
 const HIDE = [
   /_casing$/,
@@ -55,7 +58,7 @@ function restyleLayer(layer) {
   else if (id === 'water') p['fill-color'] = PALETTE.water;
   else if (id === 'waterway') p['line-color'] = PALETTE.water;
   else if (id === 'building') {
-    p['fill-color'] = PALETTE.building;
+    p['fill-color'] = ['case', ['boolean', ['feature-state', 'pick'], false], PICKED, PALETTE.building];
     p['fill-outline-color'] = PALETTE.buildingEdge;
     p['fill-opacity'] = ['interpolate', ['linear'], ['zoom'], 13, 0, 14.5, 1];
   }
@@ -94,6 +97,14 @@ export async function loadBasemapStyle() {
   style.layers = style.layers.filter((l) => l.source !== 'ne2_shaded');
   delete style.sources.ne2_shaded;
   style.layers.forEach(restyleLayer);
+  // Toronto's buildings are our own (City of Toronto 3D Massing, pipeline/massing.py), drawn where the basemap
+  // drew its own; none past the city's edge, where the map is greyed anyway.
+  style.sources.city = { type: 'vector', tiles: [`${new URL('data/toronto/buildings/', location.href).href}{z}/{x}/{y}.pbf`],
+    minzoom: 12, maxzoom: 14, bounds: [-79.66, 43.57, -79.10, 43.87] };
+  const b = style.layers.find((l) => l.id === 'building');
+  // (MapLibre tests a layer's minzoom against each tile's own zoom, and these 512-pixel tiles are one less than the
+  // map's: at 13 a tilted view's far tiles are zoom 12, and they'd draw nothing. Below map zoom 13 none are asked for.)
+  if (b) { b.source = 'city'; b['source-layer'] = 'buildings'; delete b.filter; b.minzoom = 12; }
   return style;
 }
 

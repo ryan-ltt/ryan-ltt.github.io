@@ -9,7 +9,7 @@ import { Movers } from './map/movers.js';
 import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { formatClock, MAX_SPEED } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
-  updateStopLive, esc, showDesign, showDevelopment } from './ui/panels.js';
+  updateStopLive, esc, showBuilding, showDesign, showDevelopment } from './ui/panels.js';
 import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, setDevGrowth, setDevView, setHiddenDevs } from './map/developments.js';
 import { design, FORMS, formsFor } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
@@ -94,7 +94,8 @@ async function boot() {
     maxBounds: [[-80.4, 43.2], [-78.4, 44.25]],
     dragRotate: false, // on in 3D: right-drag (or Ctrl-drag) up and down tilts the camera, left and right turns it
     pitchWithRotate: true,
-    attributionControl: { compact: true, customAttribution: 'Transit: OpenStreetMap, TTC / Metrolinx GTFS' },
+    attributionControl: { compact: true, customAttribution: ['Transit: OpenStreetMap, TTC / Metrolinx GTFS',
+      'Buildings: City of Toronto 3D Massing. Contains information licensed under the Open Government Licence – Toronto'] },
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'bottom-right');
   // 2D / 3D: a map control above the zoom buttons (V).
@@ -162,6 +163,7 @@ async function boot() {
     selectZone(map, null);
     showContractAreas(map);
     openContract = null;
+    pickBuilding(null);
     hidePanel(panel);
   };
   // Minutes of a GO line's longest run inside the city (at 50 km/h with its stops), for the cost of your trains.
@@ -270,6 +272,42 @@ async function boot() {
       onContract: d.contract && findContract(d.contract) ? () => { setTab('contracts'); openContractDetail(d.contract); } : null,
     }, () => goToDev(d), clear);
   };
+  // ---------------- a city building's panel (clicked from zoom 14, where the tiles carry what it is and the
+  // simulation's buildings inside it: pipeline/massing.py)
+  let openBuilding = null; // its id, highlighted
+  let buildingReq = 0;
+  let buildingOpen = null; // the panel's values while the simulation's answer is awaited
+  function pickBuilding(id) {
+    if (openBuilding !== null) map.setFeatureState({ source: 'city', sourceLayer: 'buildings', id: openBuilding }, { pick: false });
+    openBuilding = id;
+    if (id !== null) map.setFeatureState({ source: 'city', sourceLayer: 'buildings', id }, { pick: true });
+  }
+  const KIND_WORDS = { yes: 'Building', house: 'House', detached: 'House', semidetached_house: 'Semi-detached house',
+    terrace: 'Row houses', apartments: 'Apartments', residential: 'Homes', commercial: 'Commercial', retail: 'Shops',
+    garage: 'Garage', garages: 'Garages', shed: 'Shed', industrial: 'Industrial', warehouse: 'Warehouse' };
+  const kindWords = (k) => {
+    const v = k.split('=')[1];
+    return KIND_WORDS[v] ?? v.replace(/_/g, ' ').replace(/;.*/, '').replace(/^\w/, (c) => c.toUpperCase());
+  };
+  const selectBuilding = (f) => {
+    if (building()) return;
+    clear();
+    pickBuilding(f.id);
+    const p = f.properties;
+    const parts = map.querySourceFeatures('city', { sourceLayer: 'buildings', filter: ['==', ['id'], f.id] });
+    const height = Math.max(p.h ?? 0, ...parts.map((x) => x.properties.h ?? 0));
+    const v = { name: p.n ?? '', kind: p.k ? kindWords(p.k) : '', cats: [], height, residents: null, jobs: null, students: null };
+    const ids = p.s ? String(p.s).split(',').map(Number) : [];
+    const show = () => {
+      v.kind ||= v.residents ? (v.jobs ? 'Homes and work' : 'Homes') : v.jobs ? 'Workplace' : 'Building';
+      v.cats = v.cats.map((c) => c.replace(/^\w/, (x) => x.toUpperCase()));
+      showBuilding(panel, v, clear);
+    };
+    if (!ids.length || !sim) return show();
+    buildingOpen = { req: ++buildingReq, v, show, id: f.id };
+    sim.postMessage({ type: 'building', req: buildingReq, ids });
+  };
+
   // ---------------- a partnership's site and design (M6 stage 4): click inside the contract's area, then shape
   // it in the side panel (use, form, towers, budget) with the massing previewed on the map; "Build it" pays your
   // share and starts work.
@@ -1734,6 +1772,10 @@ async function boot() {
     if (plan.length) return { plan: plan[0].properties.plan };
     const bus = map.queryRenderedFeatures(box, { layers: BUS_LAYERS });
     if (bus.length) return { bus: bus[0].properties.line };
+    if (!density && map.getZoom() >= 14) {
+      const b = map.queryRenderedFeatures(point, { layers: [is3D ? 'buildings-3d' : 'building'] });
+      if (b.length && b[0].id != null && !b[0].properties.far) return { bld: b[0] };
+    }
     return null;
   };
   map.on('click', (e) => {
@@ -1751,6 +1793,7 @@ async function boot() {
     else if (h.busStop) selectStop(h.busStop);
     else if (h.bus) selectBus(h.bus);
     else if (h.plan) selectPlan(h.plan);
+    else if (h.bld) selectBuilding(h.bld);
     else selectLine(h.line);
   });
   map.on('mousemove', (e) => {
@@ -1887,6 +1930,12 @@ async function boot() {
       if (openStop && !building()) sim.postMessage({ type: 'stop', id: openStop });
     } else if (m.type === 'stop') {
       if (m.id === openStop && !building()) updateStopLive(panel, m);
+    } else if (m.type === 'building') {
+      const o = buildingOpen;
+      if (o?.req !== m.req || openBuilding !== o.id || building()) return;
+      buildingOpen = null;
+      Object.assign(o.v, { residents: m.residents, jobs: m.jobs, students: m.students, cats: m.cats });
+      o.show();
     } else if (m.type === 'place') {
       placeReplies.get(m.req)?.(m.name);
       placeReplies.delete(m.req);

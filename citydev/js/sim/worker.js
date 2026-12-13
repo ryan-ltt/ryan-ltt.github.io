@@ -47,7 +47,7 @@
 //               {type: 'traffic', period, kind, ratios}  (each period: how much slower than free flow each
 //                simulated street is expected to be, 0..255 = 1×..6×, in the order of `trafficEdges` in `ready`)
 
-import { buildPopulation, K, ROLES } from './population.js';
+import { buildPopulation, CATEGORIES, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
 import { accessJob, accessJobSteps } from './access.js';
 import { develop, makeGrowth } from './growth.js';
@@ -1303,7 +1303,37 @@ onmessage = (e) => {
   if (m.type === 'access' && city && !accessState) {
     accessState = { job: job(accessJob(net, city, city.zones.jobsTotal, walking.zone, m.centres ?? []), accessJobSteps(city), { urgent: true }), deadline: minute };
   }
-  if (m.type === 'place' && busGraph) postMessage({ type: 'place', req: m.req, name: placeName(busGraph, m.lon, m.lat, m.bearing) });
+  // A building's panel: its people now. Real counts as the game began, less those who moved to developments (an
+  // agent is K people); pupils and students from the agents who study there.
+  if (m.type === 'building' && city) {
+    const A = city.agents;
+    const at = new Map(m.ids.filter((b) => b >= 0 && b < city.bres.length).map((b) => [b, 0]));
+    let homes = 0;
+    let workers = 0;
+    let study = 0;
+    for (let i = 0; i < A.n; i++) {
+      if (at.has(A.home[i])) homes++;
+      if (at.has(A.anchor[i])) {
+        if (A.role[i] === 1 || A.role[i] === 5) workers++;
+        else if (A.role[i] === 2 || A.role[i] === 3) study++;
+      }
+    }
+    let res = 0;
+    let jobs = 0;
+    let homes0 = 0;
+    let workers0 = 0;
+    const cats = new Set();
+    for (const b of at.keys()) {
+      res += city.bres[b];
+      jobs += city.bjobs[b];
+      homes0 += city.bhomes[b];
+      workers0 += city.bworkers[b];
+      if (city.bcat[b] >= 0) cats.add(CATEGORIES[city.bcat[b]]);
+    }
+    postMessage({ type: 'building', req: m.req, residents: Math.max(0, Math.round(res - K * Math.max(0, homes0 - homes))),
+      jobs: Math.max(0, Math.round(jobs - K * Math.max(0, workers0 - workers))), students: study * K, cats: [...cats] });
+  }
+  if (m.type === 'place' && busGraph)postMessage({ type: 'place', req: m.req, name: placeName(busGraph, m.lon, m.lat, m.bearing) });
   if (m.type === 'route' && busGraph) {
     const r = routeThrough(busGraph, m.waypoints);
     if (r.error) { postMessage({ type: 'route', req: m.req, error: r.error }); return; }

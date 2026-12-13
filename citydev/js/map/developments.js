@@ -199,10 +199,9 @@ export function drawDevelopments(map, all) {
   hideCleared(map);
 }
 
-// Basemap buildings on cleared lots, by feature id, gathered from what the map draws whenever a cleared lot is in
-// view, and kept for each lot (a design preview moving away gives its buildings back). The basemap merges rows
-// of small buildings with no height into one feature, so a feature goes only when most of its corners are on the
-// lot; low houses left at the edge are covered by the bare ground (flat view) and the new building (3D).
+// The city's buildings on cleared lots, by id, gathered from what the map draws whenever a cleared lot is in view,
+// and kept for each lot (a design preview moving away gives its buildings back). A building goes when most of its
+// corners are on the lot.
 const cleared = { list: [], byLot: new Map(), applied: '', base: null, timer: 0, hooked: false };
 const lotKey = (d) => { const f = frameOf(d); const l = d.massing.lot; return `${d.id}|${f.lon}|${f.lat}|${l.x0}|${l.x1}|${l.y1}`; };
 function hideCleared(map) {
@@ -214,7 +213,7 @@ function hideCleared(map) {
       cleared.timer = setTimeout(() => hideCleared(map), 300);
     };
     map.on('moveend', later);
-    map.on('sourcedata', (e) => { if (e.sourceId === 'openmaptiles' && e.isSourceLoaded) later(); });
+    map.on('sourcedata', (e) => { if (e.sourceId === 'city' && e.isSourceLoaded) later(); });
   }
   const layer = map.getLayoutProperty('buildings-3d', 'visibility') === 'visible' ? 'buildings-3d' : 'building';
   const canLook = map.getLayer(layer) && map.getZoom() >= 13;

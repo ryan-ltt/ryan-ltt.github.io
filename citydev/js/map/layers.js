@@ -1,6 +1,6 @@
 // Our own map layers: the city boundary, 3D buildings, rail lines and stations (SPEC §9.3, §9.4).
 
-import { firstSymbolLayer } from './basemap.js';
+import { firstSymbolLayer, PICKED } from './basemap.js';
 
 const MODE_ORDER = ['regional', 'streetcar', 'lrt', 'subway']; // bottom to top
 
@@ -55,21 +55,21 @@ export function addBoundary(map, boundary) {
 // ---------------------------------------------------------------- buildings
 
 export function addBuildings3D(map) {
-  // OpenFreeMap carries OSM footprints with render_height / render_min_height.
+  // Our own buildings (basemap.js): each piece's height h, in metres, from the ground.
   map.addLayer({
     id: 'buildings-3d',
     type: 'fill-extrusion',
-    source: 'openmaptiles',
-    'source-layer': 'building',
-    minzoom: 13,
+    source: 'city',
+    'source-layer': 'buildings',
+    minzoom: 12, // a layer's zoom range is tested against each tile's zoom: a tilted view's far tiles are 12 (basemap.js)
     layout: { visibility: 'none' },
     paint: {
-      'fill-extrusion-color': [
-        'interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 6],
+      'fill-extrusion-color': ['case', ['boolean', ['feature-state', 'pick'], false], PICKED, [
+        'interpolate', ['linear'], ['get', 'h'],
         0, '#f2ebdf', 30, '#ebe2d3', 120, '#e0d5c3', 250, '#d6cab6',
-      ],
-      'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 6],
-      'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+      ]],
+      'fill-extrusion-height': ['get', 'h'],
+      'fill-extrusion-base': 0,
       'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0, 14, 0.95],
       'fill-extrusion-vertical-gradient': true,
     },

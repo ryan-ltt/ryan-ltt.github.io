@@ -94,10 +94,12 @@ export function buildPopulation(zones, bjson, gatewaysJson, seed = 1) {
   // Workplace buildings per zone, by job category, for picking a door in a zone.
   const work = Array.from({ length: nz }, () => ({ all: [], allJobs: [], byCat: CATEGORIES.map(() => ({ idx: [], jobs: [] })) }));
   const bcat = new Int8Array(nb).fill(-1);
+  const bjobs = new Float32Array(nb); // real jobs in each building, as the game began (a building's panel)
   let w = 0;
   bjson.work.forEach((d, k) => {
     w += d;
     bcat[w] = bjson.cat[k];
+    bjobs[w] = bjson.jobs[k];
     const z = bzone[w];
     const entry = work[z];
     entry.all.push(w);
@@ -262,6 +264,10 @@ export function buildPopulation(zones, bjson, gatewaysJson, seed = 1) {
 
   const roleCount = ROLES.map(() => 0);
   for (let i = 0; i < A.n; i++) roleCount[A.role[i]]++;
+  // People who live and work in each building as the game began: those who move to a development later are taken
+  // off its real counts (a building's panel).
+  const bworkers = new Uint16Array(nb);
+  for (let i = 0; i < A.n; i++) if ((A.role[i] === 1 || A.role[i] === 5) && A.anchor[i] >= 0) bworkers[A.anchor[i]]++;
   return {
     agents: A,
     residents,
@@ -276,6 +282,10 @@ export function buildPopulation(zones, bjson, gatewaysJson, seed = 1) {
     blat,
     bzone,
     bcat,
+    bres: Float32Array.from(bjson.residents), // real residents, as the game began
+    bjobs,
+    bhomes: perBuilding, // agents living there, as the game began
+    bworkers,
     zoneStart,
     homeCum,
     work,
