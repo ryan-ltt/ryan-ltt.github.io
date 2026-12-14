@@ -1734,8 +1734,10 @@ export class Trains {
       if (tr.t0 === Infinity || tr.gone) return;
       const arr = arrival(tr);
       const t = tr.cont < arr ? tr.cont + 1e-7 : arr; // (after stops at the same minute)
+      // (an earlier entry for it is stale, also when its next event is now past this tick: else that entry comes round
+      // before it can carry on, changes nothing and is handed back a moment later, over and over: a frozen game)
+      tr.evAt = t;
       if (t > minute) return;
-      tr.evAt = t; // (an earlier entry for it is stale)
       heap.push(ev.length, t);
       ev.push(tr);
     };
