@@ -222,7 +222,15 @@ dl.fin .cash-big { font-size: 17px; font-weight: 900; }
 
 /* the Lines table (js/ui/linetable.js) */
 .ltable { font-size: 13px; }
-.lt-head, .lt-row { display: grid; grid-template-columns: 1fr 50px 46px 60px 46px; gap: 6px; align-items: center; }
+.lt-head, .lt-row { display: grid; grid-template-columns: 1fr 42px 36px 44px 50px 42px; gap: 5px; align-items: center; }
+.lt-row .neg { color: #b5483b; }
+.lt-mode { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin: -4px 0 8px; font-size: 11.5px; color: var(--ink-soft); }
+.lt-mode span { margin-right: 2px; }
+.lt-mode button {
+  font: inherit; font-weight: 700; padding: 1px 7px; border-radius: 999px; cursor: pointer;
+  border: 1px solid #e2d8c8; background: transparent; color: var(--ink-soft);
+}
+.lt-mode button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
 .lt-head { position: sticky; top: -12px; z-index: 1; background: var(--card); border-bottom: 1px solid var(--line); padding: 2px 6px 4px; }
 .lt-head button {
   border: 0; padding: 0; background: none; font: inherit; font-size: 11px; font-weight: 800; letter-spacing: 0.4px;

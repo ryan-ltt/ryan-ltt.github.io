@@ -96,6 +96,32 @@ const VEHICLE_PIECES = 10; // pieces of motion drawn per vehicle per frame (map/
 const VEHICLE_FLOATS = 44; // per vehicle: path row, metres at the frame's start and end, to the side; then the pieces, 4 each
 const MAX_PIECES = 10; // straight pieces a walker's frame is drawn in, along its street path
 let week = []; // the last 7 days' reliability by line id (reliability()), newest first
+// The Lines table's last 24 hours (2026-12-14): a bucket a game hour, newest (still open) first, by line index:
+// riders and people left behind (b, l), and minutes of vehicles, riders on board and their room (veh, on, cap).
+// Since the game opened (not saved).
+let hours = [];
+let counted = null; // trains.boardings and .leftBehind as last put into a bucket: {b, l}
+const BUCKET_KEYS = ['b', 'l', 'veh', 'on', 'cap'];
+const growTo = (a, n) => { if (a.length >= n) return a; const b = new Float64Array(n); b.set(a); return b; };
+function sizeHour(H) { for (const k of BUCKET_KEYS) H[k] = growTo(H[k], net.lines.length); }
+// Riders and people left behind since they were last counted, into the open hour.
+function countRiders() {
+  const H = hours[0];
+  if (!H) return;
+  const n = net.lines.length;
+  sizeHour(H);
+  counted ??= { b: new Float64Array(n), l: new Float64Array(n) };
+  counted.b = growTo(counted.b, n);
+  counted.l = growTo(counted.l, n);
+  for (let i = 0; i < n; i++) {
+    const b = trains.boardings[i] ?? 0;
+    const l = trains.leftBehind[i] ?? 0;
+    H.b[i] += Math.max(0, b - counted.b[i]);
+    H.l[i] += Math.max(0, l - counted.l[i]);
+    counted.b[i] = b;
+    counted.l[i] = l;
+  }
+}
 let drawnTo = null; // game minute the map's drawing reaches at the end of the last frame
 let drawnAt = null; // the same, kept while paused
 // Vehicles coming out of the depot fade in at the terminal, and those going back fade out where they were last
@@ -619,7 +645,9 @@ function tick() {
     modesToday = new Float64Array(MODES.length);
     week.unshift(reliability());
     week.length = Math.min(week.length, 7);
+    countRiders(); // the day's counts start again from 0
     trains.newDay();
+    if (counted) { counted.b.fill(0); counted.l.fill(0); }
   }
   roadTick();
   transitTick();
@@ -633,9 +661,23 @@ function tick() {
     const sv = net.services[tr.v];
     money.vh[sv.line] += dt * sv.inCity;
   }
+  const H = hours[0];
+  if (H) {
+    if (H.veh.length < net.lines.length) sizeHour(H);
+    H.mins += dt;
+    for (const tr of trains.list) {
+      const li = net.services[tr.v].line;
+      H.veh[li] += dt;
+      H.on[li] += tr.riders.length * K * dt;
+      H.cap[li] += net.lines[li].cap * dt;
+    }
+  }
   const hour = Math.floor(minute / 60);
   if (hour !== lastHour) {
     lastHour = hour;
+    countRiders();
+    hours.unshift({ hour, mins: 0, ...Object.fromEntries(BUCKET_KEYS.map((k) => [k, new Float64Array(net.lines.length)])) });
+    hours.length = Math.min(hours.length, 24);
     setHour();
     presence();
   }
@@ -1149,6 +1191,34 @@ function stats() {
     s.onBoard += onBoard[i];
     s.leftBehind += trains.leftBehind[i];
   });
+  // The last 24 hours (or since the game opened): riders and people left behind; vehicles running and how full,
+  // averaged over the whole time and in the busiest hour (an hour counts once it has run 10 minutes).
+  countRiders();
+  const day = {};
+  let mins = 0;
+  for (const H of hours) {
+    mins += H.mins;
+    const hr = {};
+    net.lines.forEach((l, i) => {
+      if (!lines[l.id] || i >= H.b.length) return;
+      const d = (day[l.id] ??= { riders: 0, left: 0, veh: 0, on: 0, cap: 0, runPeak: 0, fullPeak: 0 });
+      const h = (hr[l.id] ??= [0, 0, 0]);
+      d.riders += H.b[i];
+      d.left += H.l[i];
+      d.veh += H.veh[i]; h[0] += H.veh[i];
+      d.on += H.on[i]; h[1] += H.on[i];
+      d.cap += H.cap[i]; h[2] += H.cap[i];
+    });
+    if (H.mins < 10) continue;
+    for (const [id, [v, o, c]] of Object.entries(hr)) {
+      day[id].runPeak = Math.max(day[id].runPeak, v / H.mins);
+      if (c) day[id].fullPeak = Math.max(day[id].fullPeak, o / c);
+    }
+  }
+  for (const [id, d] of Object.entries(day)) {
+    lines[id].day = { riders: d.riders, left: d.left, hours: mins / 60, runPeak: d.runPeak, runAvg: mins ? d.veh / mins : 0,
+      fullPeak: d.fullPeak, fullAvg: d.cap ? d.on / d.cap : 0 };
+  }
   // On-time and bunched: today, and the last 7 days with today.
   const sofar = reliability();
   for (const [id, s] of Object.entries(lines)) {
