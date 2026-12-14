@@ -165,6 +165,10 @@ export class RouteEditor {
   down(e) {
     const d = this.draft;
     if (!d || e.originalEvent.button !== 0 || d.wpAt.length !== d.waypoints.length) return;
+    // A press on a point drags that point (its marker), never a new one: both at once added a stray point, and
+    // redrawing the markers as the route let go removed the dragged one before MapLibre's own mouse-up reached it
+    // ("this._map is undefined").
+    if (e.originalEvent.target.closest?.('.maplibregl-marker')) return;
     const box = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
     if (!this.map.queryRenderedFeatures(box, { layers: [DRAFT_PATH] }).length) return;
     e.preventDefault(); // no panning (a press on a stop or junction dot that isn't dragged is still a click on it)

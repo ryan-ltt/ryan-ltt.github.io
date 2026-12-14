@@ -115,6 +115,9 @@ let transitOcc = null; // the current service period: {start, end, kind, period}
 let transitJob = null; // path costs being built: a job with {occ, version, urgent}
 let rng;
 let minute = START_MINUTE;
+// The saved game clock (main.js 'clock'), which the city is built at: the game goes on where it was left.
+let clockSet;
+const clockKnown = new Promise((resolve) => { clockSet = resolve; });
 let speed = 1;
 let paused = false;
 const batches = []; // planned days: {day, trips, next}
@@ -198,6 +201,7 @@ async function boot() {
     ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json', 'outside.json',
       'track.json'].map(data));
   markStreetLegs(rail, track);
+  minute = (await clockKnown) ?? START_MINUTE;
   const busStreets = withOutside(streets, outside); // buses may run past the boundary to a hub
   city = buildPopulation(zones, buildings, gateways, SEED);
   city.events = events;
@@ -1258,6 +1262,7 @@ function presence() {
 
 onmessage = (e) => {
   const m = e.data;
+  if (m.type === 'clock') clockSet(m.minute);
   if (m.type === 'speed') speed = m.value;
   if (m.type === 'pause') paused = m.value;
   if (m.type === 'settings') {

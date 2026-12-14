@@ -2079,10 +2079,18 @@ async function boot() {
   const btnPause = document.getElementById('btn-pause');
   status.textContent = 'Settling 2.8 million people into their homes…';
   sim = new Worker(new URL('./sim/worker.js', import.meta.url), { type: 'module' });
+  // The game clock, saved in this browser: the game opens at the minute it was left (everyone at home), or at
+  // 05:00 on day one in a new game. Saved every few seconds and as the page closes; a hard reset clears it.
+  const CLOCK_KEY = 'citydev.clock.v1';
+  let clockMinute = null;
+  sim.postMessage({ type: 'clock', minute: Number(localStorage.getItem(CLOCK_KEY)) || null });
+  const saveClock = () => { if (clockMinute !== null) localStorage.setItem(CLOCK_KEY, String(Math.floor(clockMinute))); };
+  setInterval(saveClock, 5000);
+  addEventListener('pagehide', saveClock);
   // People already in developments move back in before the first day is planned.
   sim.postMessage({ type: 'develop', devs: developments.list.filter((d) => d.state === 'open').map((d) => developments.target(d)) });
-  // The fare policy from the start. A change left waiting for midnight is in effect after a reload (the game
-  // clock isn't saved, so the night has passed).
+  // The fare policy from the start. A change left waiting for midnight is in effect at once after a reload (the
+  // worker takes one policy before it starts).
   if (finance.pendingFares) {
     contracts.fareChanged(finance.fares, finance.pendingFares); // fare rises cost standing (stage 5)
     finance.fares = finance.pendingFares; finance.pendingFares = null; finance.save(); faresPanel.refresh();
@@ -2136,6 +2144,7 @@ async function boot() {
     } else if (m.type === 'frame' && simInfo) {
       clock.textContent = formatClock(m.minute);
       today = Math.floor(m.minute / 1440);
+      clockMinute = m.minute;
       movers.update(m);
       if (m.calls?.length) callLabels.show(m.calls);
       const n = (x) => Math.round(x).toLocaleString('en-CA');
