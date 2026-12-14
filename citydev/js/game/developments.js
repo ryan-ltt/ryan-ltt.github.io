@@ -110,16 +110,24 @@ export class Developments {
   // A new development, announced today: {name, lon, lat, use, form?, towers?, budget? or homes and jobs,
   // announceDays?, buildDays?, source? (its contract's title), contract? (id), partner? ({share}: yours, M6
   // stage 4)}. The form is the one suiting the site unless given.
-  async add({ name, lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, announceDays = DEV.announceDays,
-    buildDays, source = null, contract = null, partner = null, seed, infill = false }) {
+  // What would be built at (lon, lat): the site, the brief and the design. add() builds from it, and a developer's
+  // offer is previewed with it before it is taken (the same seed gives the same building).
+  async plan({ lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, seed }) {
     const u = USES[use];
     if (!u) throw new Error(`Unknown use ${use}: ${Object.keys(USES).join(', ')}`);
     const { frame, zone, setting } = await this.site(lon, lat);
     form ??= pickForm(use, setting, { budget, homes, jobs, towers });
-    const id = `D${this.next++}`;
     const brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats };
-    const massing = design({ use, ...brief, seed: seed ?? id });
+    const massing = design({ use, ...brief, seed });
     if (massing.towers) brief.towers = massing.towers; // kept, so the design never changes after a reload
+    return { frame, zone, setting, brief, massing };
+  }
+
+  async add({ name, lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, announceDays = DEV.announceDays,
+    buildDays, source = null, contract = null, partner = null, seed, infill = false }) {
+    const u = USES[use];
+    const id = `D${this.next++}`;
+    const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, seed: seed ?? id });
     // People per home: the zone's own ratio (Toronto's is about 2.2).
     const z = this.zones;
     const perHome = z.dwellings[zone] > 0 ? Math.min(4, Math.max(1.5, z.residents[zone] / z.dwellings[zone])) : 2.2;

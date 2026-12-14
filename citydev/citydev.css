@@ -289,8 +289,10 @@ kbd {
 .tool-card b { display: flex; align-items: center; font-weight: 800; }
 .tool-card span { color: var(--ink-soft); font-size: 12px; line-height: 1.35; }
 .set-label { margin: 2px 2px 8px; color: var(--ink-soft); font-size: 12px; line-height: 1.35; }
-#settings-dest { display: flex; flex-direction: column; gap: 6px; }
-#settings-dest .tool-card[aria-pressed="true"] { border-color: var(--ink); background: #efe6d8; }
+#settings-dest, #settings-frames, #settings-reset { display: flex; flex-direction: column; gap: 6px; }
+#settings-frames { margin-bottom: 8px; }
+#settings-reset .tool-card.danger b { color: #b5483b; }
+#settings-dest .tool-card[aria-pressed="true"], #settings-frames .tool-card[aria-pressed="true"] { border-color: var(--ink); background: #efe6d8; }
 .overlay-row {
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px 6px;
   border: 0; border-radius: 9px; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer;

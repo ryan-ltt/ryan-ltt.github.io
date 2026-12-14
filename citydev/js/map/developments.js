@@ -199,9 +199,18 @@ export function setDevGrowth(map, on) {
 const hidden = { ids: new Set() };
 export function setHiddenDevs(ids) { hidden.ids = new Set(ids); }
 
+// A building shown before it exists (a developer's offer, main.js), drawn with the developments until taken away.
+let offer = null;
+let lastAll = [];
+export function setOfferPreview(map, d) {
+  offer = d;
+  drawDevelopments(map, lastAll);
+}
+
 // Draw the developments, and hide the basemap's buildings on lots being cleared or built on.
 export function drawDevelopments(map, all) {
-  const list = hidden.ids.size ? all.filter((d) => !hidden.ids.has(d.id)) : all;
+  lastAll = all;
+  const list = [...(hidden.ids.size ? all.filter((d) => !hidden.ids.has(d.id)) : all), ...(offer ? [offer] : [])];
   const g = devGeoJSON(list);
   map.getSource('dev-lots')?.setData(g.lots);
   map.getSource('dev-parts')?.setData(g.parts);

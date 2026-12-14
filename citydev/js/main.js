@@ -10,7 +10,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { formatClock, MAX_SPEED } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, pickDev, setDevGrowth, setDevView, setHiddenDevs } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, pickDev, setDevGrowth, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
 import { design, FORMS, formsFor } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
@@ -61,6 +61,14 @@ async function loadJSON(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
   return res.json();
+}
+
+// Hard reset (Settings): asked for before the reload, done here before anything reads the save, so nothing the
+// old page saved on its way out survives. The settings and the map key's state stay.
+if (sessionStorage.getItem('citydev.reset')) {
+  sessionStorage.removeItem('citydev.reset');
+  const keep = new Set(['citydev.settings.v1', 'citydev.legend.open']);
+  for (const k of Object.keys(localStorage)) if (k.startsWith('citydev.') && !keep.has(k)) localStorage.removeItem(k);
 }
 
 async function boot() {
@@ -165,6 +173,7 @@ async function boot() {
     openContract = null;
     pickBuilding(null);
     pickDev(map, null);
+    hideOffer();
     hidePanel(panel);
   };
   // Minutes of a GO line's longest run inside the city (at 50 km/h with its stops), for the cost of your trains.
@@ -1266,6 +1275,36 @@ async function boot() {
   };
   drawFrames();
   drawSettings();
+  const settingsTabs = document.getElementById('settings-tabs');
+  settingsTabs.onclick = (e) => {
+    const sub = e.target.closest('[data-sub]')?.dataset.sub;
+    if (!sub) return;
+    settingsTabs.querySelectorAll('[data-sub]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sub === sub)));
+    settingsTabs.parentElement.querySelectorAll('[data-subpane]').forEach((p) => { p.hidden = p.dataset.subpane !== sub; });
+    drawReset(false); // a reset half-asked is forgotten on leaving
+  };
+  // Hard reset: the saved game goes (at the top of this file, as the page loads again) and the game starts from the
+  // first day. A second click confirms.
+  const resetEl = document.getElementById('settings-reset');
+  const drawReset = (asking) => {
+    resetEl.innerHTML = asking
+      ? `<button class="tool-card danger" data-reset="yes"><b>Erase the saved game and start again</b>
+          <span>Your lines and routes, money, fleet, contracts, developments and team are gone for good.</span></button>
+        <button class="tool-card" data-reset="no"><b>Keep playing</b></button>`
+      : `<button class="tool-card" data-reset="ask"><b>Hard reset</b>
+          <span>Start over from the first day with the city as you found it. Settings are kept.</span></button>`;
+  };
+  resetEl.onclick = (e) => {
+    const act = e.target.closest('[data-reset]')?.dataset.reset;
+    if (act === 'ask') drawReset(true);
+    else if (act === 'no') drawReset(false);
+    else if (act === 'yes') {
+      sessionStorage.setItem('citydev.reset', '1');
+      sim?.terminate();
+      location.reload();
+    }
+  };
+  drawReset(false);
 
   // ---------------- the Agency tab (A): the in-house team
   const agencyEl = document.getElementById('agency-team');
@@ -1376,13 +1415,34 @@ async function boot() {
   contracts.onDevTaken = (c) => {
     if (c.family !== 'connect' && c.family !== 'civic') return;
     const s = c.site;
-    developments.add({ name: s.name, lon: s.lon, lat: s.lat, use: s.use, homes: s.homes, jobs: s.jobs, seats: s.seats, source: c.title, contract: c.id })
+    developments.add({ name: s.name, lon: s.lon, lat: s.lat, use: s.use, homes: s.homes, jobs: s.jobs, seats: s.seats, source: c.title,
+      contract: c.id, seed: offerSeed(c) })
       .then((d) => {
         contracts.devStarted(c, d);
+        if (offerShown === c.id) hideOffer(); // the real one is on the map now
         contracts.note(`${s.firm ?? 'The city and the school board'} announced ${d.name}: work starts in ${d.announceDays} days.`, c.issuer, 0, { dev: d.id });
       });
   };
   window.citydev.contracts = contracts;
+  // A developer's project before it is built (an offer, or taken and not yet started): its building shown on the
+  // map as the developer will build it (the same seed as onDevTaken).
+  const offerSeed = (c) => `${c.key}:${c.id}`;
+  let offerShown = null; // the contract whose building is shown
+  const offerDev = async (c) => {
+    const s = c.site;
+    const p = await developments.plan({ lon: s.lon, lat: s.lat, use: s.use, homes: s.homes, jobs: s.jobs, seats: s.seats, seed: offerSeed(c) });
+    return { id: 'preview', name: s.name, lon: s.lon, lat: s.lat, frame: p.frame, massing: p.massing, state: 'open', openDays: 0, occupancy: 0 };
+  };
+  const showOffer = async (c) => {
+    offerShown = c.id;
+    const d = await offerDev(c);
+    if (offerShown === c.id) setOfferPreview(map, d);
+  };
+  const hideOffer = () => {
+    if (offerShown === null) return;
+    offerShown = null;
+    setOfferPreview(map, null);
+  };
   // Contract news as toasts (stage 6); a click opens the contract, or the board.
   const toasts = new Toasts(document.getElementById('toasts'));
   contracts.onNews = (e) => {
@@ -1660,8 +1720,10 @@ async function boot() {
       onArc: c.arc ? () => { clear(); arcsSub = 'stories'; setTab('arcs'); showArcArea(c.arc); } : null,
       // Its development: open it, or (a partnership held without one) pick the site.
       dev: c.dev && developments.get(c.dev) ? { label: 'Show the development', onClick: () => { selectDev(c.dev); goToDev(developments.get(c.dev)); } }
-        : c.family === 'partner' && c.status === 'active' ? { label: 'Pick the site', primary: true, onClick: () => startDevPick(c) } : null,
+        : c.family === 'partner' && c.status === 'active' ? { label: 'Pick the site', primary: true, onClick: () => startDevPick(c) }
+        : c.site ? { label: 'See the building', onClick: async () => goToDev(await offerDev(c)) } : null,
     });
+    if (c.site && !(c.dev && developments.get(c.dev))) showOffer(c);
     if (!fly) return;
     const nb = contracts.nb;
     const b = new maplibregl.LngLatBounds();

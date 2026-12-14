@@ -125,11 +125,22 @@
     </section>
     <section data-pane="settings" hidden>
       <div class="dock-head"><div class="dock-title">Settings</div></div>
-      <div class="group-title">Simulation</div>
-      <div class="set-label">How people choose where to shop, run errands and go out</div>
-      <div id="settings-dest"></div>
-      <div class="set-label">Motion updates: how often the map learns where everyone is</div>
-      <div id="settings-frames"></div>
+      <div class="subtabs" id="settings-tabs">
+        <button data-sub="sim" aria-pressed="true">Simulation</button>
+        <button data-sub="display" aria-pressed="false">Display</button>
+        <button data-sub="game" aria-pressed="false">Game</button>
+      </div>
+      <div data-subpane="sim">
+        <div class="set-label">How people choose where to shop, run errands and go out</div>
+        <div id="settings-dest"></div>
+      </div>
+      <div data-subpane="display" hidden>
+        <div class="set-label">Motion updates: how often the map learns where everyone is</div>
+        <div id="settings-frames"></div>
+      </div>
+      <div data-subpane="game" hidden>
+        <div id="settings-reset"></div>
+      </div>
     </section>
     <section data-pane="overlays" hidden>
       <div class="dock-head"><div class="dock-title">Overlays</div><kbd>O</kbd></div>
