@@ -116,7 +116,18 @@ function agentNear(G, city, x, y, ok, rng, decayKm = DECAY_KM.work) {
   return -1;
 }
 
-// Bring development d ({id, lon, lat, zone, use, res, jobs: agents it should hold, carP}) up to its totals.
+// A design of your own (development look stage 2b) changes who lives there: bikeF scales the bike odds by its bike
+// parking, kids the share of children (under 5, school age, teens) by its family-sized homes. (Its car parking is
+// in carP already.)
+function livedIn(t, d) {
+  if ((d.bikeF ?? 1) === 1 && !d.kids) return t;
+  const shares = Array.from(t.ageCum, (c, k) => c - (k ? t.ageCum[k - 1] : 0));
+  for (let k = 0; k < 3; k++) shares[k] *= 1 + (d.kids ?? 0);
+  return { ...t, ageCum: cumulative(shares), bikeP: Math.min(0.9, t.bikeP * (d.bikeF ?? 1)) };
+}
+
+// Bring development d ({id, lon, lat, zone, use, res, jobs: agents it should hold, carP, bikeF?, kids?}) up to its
+// totals.
 // Returns what changed: {zones: Map(zone → [residents, jobs] in real people), moved: [agents who moved home],
 // added: [new agents]}.
 export function develop(G, city, d) {
@@ -137,7 +148,7 @@ export function develop(G, city, d) {
   const z = d.zone;
   const x = city.zx[z];
   const y = city.zy[z];
-  const t = zoneTraits(city.zones.people, z);
+  const t = livedIn(zoneTraits(city.zones.people, z), d);
   const seed = hash(d.id);
   const slotRng = (kind, k) => mulberry32((seed + Math.imul(k + 1, 2654435761) + kind * 97) >>> 0);
   const room = () => A.n < A.home.length;

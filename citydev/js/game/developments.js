@@ -30,6 +30,22 @@ export const USES = {
 };
 
 const lerp = ([a, b], t) => a + (b - a) * Math.max(0, Math.min(1, t));
+
+// What a design of your own changes in who lives there (development look stage 2b): carF scales the car odds by
+// its parking (none: a quarter; one a home or more: as the neighbourhood, at most 1.2×), bikeF the bike odds by its
+// bike spaces (none: half; one a home: as the neighbourhood; two: 1.5×), kids how many more children move in than
+// the neighbourhood's share (by the share of family-sized homes: 2- and 3-bedrooms and townhouses, 40% as usual).
+export const LIVING = { carNone: 0.25, carMost: 1.2, bikeNone: 0.5, bikePer: 0.5, familyUsual: 0.4, kidsPer: 2 };
+function livingOf(m) {
+  const homes = Math.max(1, m.homes);
+  const car = m.cars / homes;
+  const bike = m.bikes / homes;
+  return {
+    carF: Math.min(LIVING.carMost, LIVING.carNone + (1 - LIVING.carNone) * car),
+    bikeF: LIVING.bikeNone + LIVING.bikePer * bike,
+    kids: Math.max(-0.8, (m.family - LIVING.familyUsual) * LIVING.kidsPer),
+  };
+}
 const ARTERIAL = new Set(['trunk', 'primary', 'secondary']);
 
 // Where a development is in its construction: {stage, rise (0..1 of its height)}. The first 15% of the build
@@ -45,7 +61,7 @@ export function stageOf(d) {
 // A development's stage in words.
 export function stageText(d) {
   const { stage, rise } = stageOf(d);
-  if (stage === 'announced') return `Announced: work starts in ${d.announceDays - d.announced} days`;
+  if (stage === 'announced') return `${d.approval ? 'In approval' : 'Announced'}: work starts in ${d.announceDays - d.announced} days`;
   if (stage === 'demolition') return `Clearing the site: opens in ${d.buildDays - d.built} days`;
   if (stage === 'rising') return `Rising, ${Math.round(rise * 100)}%: opens in ${d.buildDays - d.built} days`;
   return d.occupancy >= 1 ? 'Open and full' : `Open: people moving in, ${Math.round(d.occupancy * 100)}% full`;
@@ -103,8 +119,8 @@ export class Developments {
 
   // The designs a site could have for a use, the one a developer would build first: [{form, label, ...design}].
   async choices(lon, lat, use, size = {}) {
-    const { setting } = await this.site(lon, lat);
-    return formsFor(use, setting).map((form) => ({ label: FORMS[form].label, ...design({ use, form, ...size, seed: 'preview' }) }));
+    const { setting, frame } = await this.site(lon, lat);
+    return formsFor(use, setting).map((form) => ({ label: FORMS[form].label, ...design({ use, form, ...size, room: frame.room, setting, seed: 'preview' }) }));
   }
 
   // A new development, announced today: {name, lon, lat, use, form?, towers?, budget? or homes and jobs,
@@ -112,25 +128,33 @@ export class Developments {
   // stage 4)}. The form is the one suiting the site unless given.
   // What would be built at (lon, lat): the site, the brief and the design. add() builds from it, and a developer's
   // offer is previewed with it before it is taken (the same seed gives the same building).
-  async plan({ lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, seed }) {
+  // custom: a design of your own (designs.js customDesign; a partnership's), kept whole in the brief.
+  async plan({ lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, seed, custom }) {
     const u = USES[use];
     if (!u) throw new Error(`Unknown use ${use}: ${Object.keys(USES).join(', ')}`);
     const { frame, zone, setting } = await this.site(lon, lat);
-    form ??= pickForm(use, setting, { budget, homes, jobs, towers });
-    const brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats };
+    if (custom) {
+      const brief = { form: 'custom', custom, setting };
+      return { frame, zone, setting, brief, massing: design({ use, ...brief, seed }) };
+    }
+    // The block's room and the setting shape the design (designs.js), so they are kept with it.
+    const room = frame.room;
+    form ??= pickForm(use, setting, { budget, homes, jobs, towers, room });
+    const brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats, room, setting };
     const massing = design({ use, ...brief, seed });
     if (massing.towers) brief.towers = massing.towers; // kept, so the design never changes after a reload
     return { frame, zone, setting, brief, massing };
   }
 
   async add({ name, lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, announceDays = DEV.announceDays,
-    buildDays, source = null, contract = null, partner = null, seed, infill = false }) {
-    const u = USES[use];
+    buildDays, source = null, contract = null, partner = null, seed, infill = false, custom, approval = false }) {
     const id = `D${this.next++}`;
-    const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, seed: seed ?? id });
-    // People per home: the zone's own ratio (Toronto's is about 2.2).
+    const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, seed: seed ?? id, custom });
+    if (custom) use = massing.use; // homes, or homes over shops if any part has them
+    const u = USES[use];
+    // People per home: the zone's own ratio (Toronto's is about 2.2), or the design's mix of homes.
     const z = this.zones;
-    const perHome = z.dwellings[zone] > 0 ? Math.min(4, Math.max(1.5, z.residents[zone] / z.dwellings[zone])) : 2.2;
+    const perHome = custom ? massing.perHome : z.dwellings[zone] > 0 ? Math.min(4, Math.max(1.5, z.residents[zone] / z.dwellings[zone])) : 2.2;
     const d = {
       id, name: name || `${u.label} development`, lon, lat, zone, use, brief, frame, setting, seed: seed ?? id,
       homes: massing.homes, jobs: massing.jobs, seats: massing.seats, cost: massing.cost, perHome,
@@ -138,6 +162,7 @@ export class Developments {
       buildDays: Math.max(2, buildDays ?? Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(massing.height / 5))),
       built: 0, state: announceDays > 0 ? 'announced' : 'building', occupancy: 0, openDays: 0, source, contract, carP: 0, massing,
       partner: partner && { share: partner.share, rent: 0 }, ...(infill ? { infill: true } : {}), day: this.hooks.today?.() ?? 0,
+      ...(approval ? { approval: true } : {}), ...(custom ? livingOf(massing) : {}),
     };
     this.list.push(d);
     this.save();
@@ -165,7 +190,7 @@ export class Developments {
   // The totals the worker should bring development d up to (sim/growth.js).
   target(d) {
     return {
-      id: d.id, lon: d.lon, lat: d.lat, zone: d.zone, use: d.use, carP: d.carP,
+      id: d.id, lon: d.lon, lat: d.lat, zone: d.zone, use: d.use, carP: d.carP, bikeF: d.bikeF ?? 1, kids: d.kids ?? 0,
       res: Math.floor((d.occupancy * d.homes * d.perHome) / K),
       jobs: Math.floor((d.occupancy * d.jobs) / K),
       pupils: Math.floor((d.occupancy * (d.seats ?? 0)) / K),
@@ -196,7 +221,7 @@ export class Developments {
       const a = accessOf(d.zone);
       const before = this.target(d);
       d.occupancy = Math.min(1, d.occupancy + 1 / lerp(DEV.fillDays, a));
-      d.carP = Math.min(0.95, Math.min(0.95, (P.drive[d.zone] + P.passenger[d.zone]) / 1000 + 0.1) * lerp(DEV.carOdds, a));
+      d.carP = Math.min(0.95, Math.min(0.95, (P.drive[d.zone] + P.passenger[d.zone]) / 1000 + 0.1) * lerp(DEV.carOdds, a) * (d.carF ?? 1));
       const after = this.target(d);
       if (after.res !== before.res || after.jobs !== before.jobs || after.pupils !== before.pupils) out.changed.push(d);
       if (d.occupancy >= 1) out.full.push(d);

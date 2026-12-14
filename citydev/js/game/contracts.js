@@ -1338,7 +1338,7 @@ export class Contracts {
     c.dev = d.id;
     if (c.site) Object.assign(c.site, { homes: d.homes, jobs: d.jobs }); // as designed
     const weeks = c.family === 'connect' || c.family === 'civic' ? Math.ceil((d.announceDays + d.buildDays) / 7) + DEVS[c.family].afterOpen
-      : Math.ceil(d.buildDays / 7) + DEVS.partner.fillChecks;
+      : Math.ceil((d.announceDays + d.buildDays) / 7) + DEVS.partner.fillChecks; // (a partnership's announce days: its approval)
     c.checksLeft = weeks;
     c.deadline = weeks;
     this.save();

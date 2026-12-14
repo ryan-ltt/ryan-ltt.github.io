@@ -10,8 +10,8 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { formatClock, MAX_SPEED } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, pickDev, setDevGrowth, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
-import { design, FORMS, formsFor } from './game/designs.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
+import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
 import { ECONOMY, Finance, money } from './game/finance.js';
@@ -126,6 +126,7 @@ async function boot() {
   addZones(map, zones);
   addBuildings3D(map);
   addDevelopments(map);
+  setDesignHandles(map, null); // (its layer, for the drag listeners below)
   addDistricts(map);
   addRail(map, rail);
   addBusLayers(map, LINE_LAYERS[0]);
@@ -157,7 +158,7 @@ async function boot() {
   let selected = null;
   let lastStats = null;
   let openStop = null; // the stop or station whose panel is open (live numbers asked for each second)
-  let devPick = null; // a partnership's site and design being chosen (below): {c, seed, lon, lat, site, use, form, towers, budget, update}
+  let devPick = null; // a partnership's site and design being chosen (below): {c, seed, lon, lat, site, custom, sel, frame, update}
   const clear = () => {
     if (building()) return; // the route or plan being edited keeps the panel
     if (devPick) endDevPick();
@@ -277,7 +278,7 @@ async function boot() {
     selected = id;
     pickDev(map, id);
     showDevelopment(panel, d, {
-      useLabel: USES[d.use].label, formLabel: FORMS[d.brief.form].label, stage: stageText(d),
+      useLabel: USES[d.use].label, formLabel: FORMS[d.brief.form]?.label ?? 'Your own design', stage: stageText(d),
       contract: d.infill ? 'Infill: no contract' : d.source ?? 'None (placed for testing)', money,
       partner: d.partner ? `${Math.round(d.partner.share * 100)}% · ${money(d.partner.rent)} rent so far` : null,
       onContract: d.contract && findContract(d.contract) ? () => { setTab('contracts'); openContractDetail(d.contract); } : null,
@@ -319,14 +320,19 @@ async function boot() {
     sim.postMessage({ type: 'building', req: buildingReq, ids });
   };
 
-  // ---------------- a partnership's site and design (M6 stage 4): click inside the contract's area, then shape
-  // it in the side panel (use, form, towers, budget) with the massing previewed on the map; "Build it" pays your
-  // share and starts work.
-  const PICK_USES = [['homes', 'Homes'], ['mixed', 'Homes over shops']];
+  // ---------------- a partnership's site and design (M6 stage 4; your own design, development look stage 2b):
+  // click inside the contract's area, then shape the building in the side panel and with handles on the map, the
+  // massing previewed live; "Build it" pays your share and starts work (after approval if it goes over the site's
+  // limits).
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const SETTING = { station: 'By a rapid-transit station', arterial: 'On a main street', local: 'On a local street' };
+  const ADDS = [['block', 'Block'], ['wing', 'Wing'], ['tower', 'Tower'], ['row', 'Townhouse row']];
   const endDevPick = () => {
     devPick = null;
+    endDrag();
     map.getCanvas().style.cursor = '';
     drawDevelopments(map, developments.list);
+    setDesignHandles(map, null);
     showContractAreas(map);
   };
   const cancelDevPick = () => {
@@ -337,7 +343,9 @@ async function boot() {
   const pickHint = () => {
     const c = devPick.c;
     devPick.site = null;
+    devPick.custom = null;
     drawDevelopments(map, developments.list);
+    setDesignHandles(map, null);
     panel.innerHTML = `<button class="close back">Back</button><h2>${esc(c.title)}</h2><div class="kind">Pick the site</div>
       <p class="note">Click inside the purple area, within ${DEVS.partner.radiusM} m of ${esc(c.stations.join(', '))}. The lot
       faces the nearest street. Towers suit a station best; the better the transit, the faster it fills.</p>`;
@@ -346,7 +354,7 @@ async function boot() {
   };
   const startDevPick = (c) => {
     clear();
-    devPick = { c, seed: `${c.key}:${c.id}`, use: 'homes', budget: c.budget };
+    devPick = { c, seed: `${c.key}:${c.id}`, custom: null, sel: null };
     showContractAreas(map, [[c.zones, 'area']]);
     map.getCanvas().style.cursor = 'crosshair';
     const b = new maplibregl.LngLatBounds();
@@ -354,36 +362,154 @@ async function boot() {
     map.fitBounds(b, { padding: { top: 110, bottom: 80, left: fitLeft(), right: 80 }, maxZoom: 15.5, duration: 900 });
     pickHint();
   };
+  // The design to start from: a form for homes suiting the site, sized to the contract's budget.
+  const startFrom = (form) => {
+    const p = devPick;
+    p.custom = starter({ form, use: 'homes', budget: p.c.budget, room: p.site.frame.room, setting: p.site.setting, seed: p.seed });
+    p.sel = null;
+  };
+  // Parts kept on the block (3 m off its streets) and the lot round them.
+  const roomOf = () => devPick.site.frame.room ?? { left: 125, right: 125, back: 120 };
+  const keepIn = (q) => {
+    const R = roomOf();
+    const lo = -R.left + 3, hi = R.right - 3, back = Math.min(120, R.back) - 3;
+    q.w = Math.min(q.w, Math.max(8, hi - lo));
+    q.d = Math.min(q.d, Math.max(8, back));
+    q.x = clamp(q.x, lo + q.w / 2, Math.max(lo + q.w / 2, hi - q.w / 2));
+    q.y = clamp(q.y, 0, Math.max(0, back - q.d));
+  };
+  const fitLot = () => {
+    const c = devPick.custom;
+    const L = c.lot;
+    for (const q of c.parts) {
+      L.x0 = Math.min(L.x0, Math.floor(q.x - q.w / 2 - 3));
+      L.x1 = Math.max(L.x1, Math.ceil(q.x + q.w / 2 + 3));
+      L.y1 = Math.max(L.y1, Math.ceil(q.y + q.d + 3));
+    }
+  };
   const designView = () => {
     const p = devPick;
-    const m = design({ use: p.use, form: p.form, towers: p.form === 'towers' ? p.towers ?? undefined : undefined, budget: p.budget, seed: p.seed });
-    if (p.form === 'towers') p.towers = m.towers;
+    const c = p.custom;
+    const m = design({ custom: c, setting: p.site.setting, seed: p.seed });
     const share = m.cost * DEVS.partner.share;
-    const step = 1e7;
-    const SETTING = { station: 'By a rapid-transit station', arterial: 'On a main street', local: 'On a local street' };
-    return { title: p.c.title, note: SETTING[p.site.setting], uses: PICK_USES, use: p.use,
-      forms: formsFor(p.use, p.site.setting).map((f) => [f, FORMS[f].label]), form: p.form, towers: p.form === 'towers' ? p.towers : null,
-      budget: p.budget, range: [Math.max(step, Math.round(p.c.budget / 2 / step) * step), Math.round((p.c.budget * 2) / step) * step, step],
-      stats: { height: Math.round(m.height), storeys: Math.max(1, Math.round(m.height / 3.3)), homes: m.homes, jobs: m.jobs, cost: m.cost, share,
+    const total = Object.values(c.mix).reduce((a, b) => a + b, 0) || 1;
+    const part = p.sel != null ? c.parts[p.sel] : null;
+    const counts = {};
+    const parts = c.parts.map((q) => {
+      const carries = q.kind === 'block' && c.parts.some((t) => t.kind === 'tower' && baseOf(c, t) > 0
+        && Math.abs(t.x - q.x) <= q.w / 2 && t.y + t.d / 2 >= q.y && t.y + t.d / 2 <= q.y + q.d);
+      const label = carries ? 'Podium' : EDIT.kinds[q.kind].label;
+      counts[label] = (counts[label] ?? 0) + 1;
+      return { label: `${label} ${counts[label]}`, line: `${q.storeys} storey${q.storeys > 1 ? 's' : ''} · ${Math.round(q.w)} × ${Math.round(q.d)} m` };
+    });
+    return { title: p.c.title, note: SETTING[p.site.setting], starts: formsFor('homes', p.site.setting).map((f) => [f, FORMS[f].label]),
+      parts, sel: p.sel, part, kinds: EDIT.kinds, shapeLabels: EDIT.shapeLabels, mats: EDIT.mats, adds: ADDS,
+      canShop: !!part && part.kind !== 'row' && baseOf(c, part) === 0,
+      mix: c.mix, mixPct: Object.fromEntries(Object.entries(c.mix).map(([k, w]) => [k, Math.round((100 * w) / total)])),
+      unitLabels: Object.fromEntries(Object.entries(EDIT.units).map(([k, u]) => [k, u.label])), car: c.car, bike: c.bike,
+      stats: { height: Math.round(m.height), storeys: Math.max(1, Math.round(m.height / 3.3)), limitH: m.limit.heightM, floorM2: m.floorM2,
+        fsi: m.fsi, limitFsi: m.limit.fsi, homes: m.homes, byType: m.byType, units: m.units, people: m.people, jobs: m.jobs,
+        cars: m.cars, bikes: m.bikes, levels: m.levels, cost: m.cost, share, budget: p.c.budget,
+        approvalDays: m.approvalDays, standing: m.standing,
         buildDays: Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(m.height / 5)), rentYear: share * DEVS.partner.rentYield },
       money, canAfford: share <= finance.available, m };
   };
-  const preview = (m) => drawDevelopments(map, [...developments.list,
-    { id: 'preview', name: '', frame: devPick.site.frame, massing: m, state: 'open', openDays: 0, occupancy: 0 }]);
+  const preview = (m) => {
+    // (open for days: drawn in its materials, not the gold of a building just finished)
+    const d = { id: 'preview', name: '', frame: devPick.site.frame, massing: m, state: 'open', openDays: 2, occupancy: 0 };
+    devPick.frame = frameOf(d);
+    drawDevelopments(map, [...developments.list, d]);
+    setDesignHandles(map, d, devPick.custom, devPick.sel);
+  };
+  const quick = () => { const w = designView(); preview(w.m); devPick.update(w); }; // the map and numbers only
   const renderDesign = () => {
     const p = devPick;
     const v = designView();
     preview(v.m);
+    const part = () => p.custom.parts[p.sel];
     p.update = showDesign(panel, v, {
-      use: (u) => { p.use = u; p.form = formsFor(u, p.site.setting)[0]; p.towers = null; renderDesign(); },
-      form: (f) => { p.form = f; p.towers = null; renderDesign(); },
-      towers: (n) => { p.towers = n; renderDesign(); },
-      budget: (b) => { p.budget = b; const w = designView(); preview(w.m); p.update(w); },
+      start: (f) => { startFrom(f); renderDesign(); },
+      select: (k) => { p.sel = k; renderDesign(); },
+      add: (a) => {
+        const L = p.custom.lot;
+        const q = { ...EDIT.adds[a], x: Math.round((L.x0 + L.x1) / 2), y: 0, retail: false, mat: (part() ?? p.custom.parts.at(-1))?.mat ?? 'brick' };
+        q.y = Math.round(Math.max(3, L.y1 / 2 - q.d / 2));
+        keepIn(q);
+        p.custom.parts.push(q);
+        p.sel = p.custom.parts.length - 1;
+        fitLot();
+        renderDesign();
+      },
+      set: (key, val) => {
+        const q = part();
+        if (!q) return;
+        const K = EDIT.kinds[q.kind];
+        if (key === 'storeys') q.storeys = clamp(Math.round(val) || K.storeys[0], K.storeys[0], K.storeys[1]);
+        else if (key === 'step') q.step = clamp(Math.round(val) || 0, 0, q.storeys - 1);
+        else if (key === 'w' || key === 'd') q[key] = clamp(Math.round(val) || EDIT.minSize, EDIT.minSize, key === 'w' ? 250 : 120);
+        else q[key] = val;
+        q.step = Math.min(q.step, q.storeys - 1);
+        keepIn(q);
+        fitLot();
+        renderDesign();
+      },
+      remove: () => { p.custom.parts.splice(p.sel, 1); p.sel = null; renderDesign(); },
+      mix: (k, dd) => {
+        const mix = p.custom.mix;
+        mix[k] = clamp(mix[k] + dd, 0, 100);
+        if (!Object.values(mix).some((w) => w > 0)) mix[k] = 10; // some homes of some size
+        renderDesign();
+      },
+      parking: (k, val) => { p.custom[k] = val; quick(); },
       place: placeDev, move: pickHint, cancel: cancelDevPick,
     });
   };
+  // Dragging a handle (setDesignHandles): a part's middle or back corner, or one of the lot's edges.
+  let drag = null;
+  const endDrag = () => { if (drag) { drag = null; map.dragPan.enable(); } };
+  map.on('mousedown', 'dz-handle', (e) => {
+    if (!devPick?.custom) return;
+    e.preventDefault();
+    drag = e.features[0].properties.h;
+    map.dragPan.disable();
+  });
+  const dragTo = (e) => {
+    const p = devPick;
+    const c = p.custom;
+    const L = c.lot;
+    const R = roomOf();
+    const [x, y] = fromMap(p.frame, e.lngLat.lng, e.lngLat.lat);
+    const q = p.sel != null ? c.parts[p.sel] : null;
+    if (drag === 'move' && q) { q.x = Math.round(x); q.y = Math.round(y - q.d / 2); keepIn(q); }
+    else if (drag === 'size' && q) {
+      const x0 = q.x - q.w / 2;
+      q.w = clamp(Math.round(x - x0), EDIT.minSize, 250);
+      q.d = clamp(Math.round(y - q.y), EDIT.minSize, 120);
+      q.x = x0 + q.w / 2;
+      keepIn(q);
+    } else if (drag === 'lot-x0') {
+      const inner = Math.min(...c.parts.map((r) => r.x - r.w / 2 - 3), L.x1 - 20);
+      L.x0 = clamp(Math.round(x), Math.max(-R.left, L.x1 - 250), inner);
+    } else if (drag === 'lot-x1') {
+      const inner = Math.max(...c.parts.map((r) => r.x + r.w / 2 + 3), L.x0 + 20);
+      L.x1 = clamp(Math.round(x), inner, Math.min(R.right, L.x0 + 250));
+    } else if (drag === 'lot-y1') {
+      const inner = Math.max(...c.parts.map((r) => r.y + r.d + 3), 20);
+      L.y1 = clamp(Math.round(y), inner, Math.max(inner, Math.min(R.back, 120)));
+    }
+    fitLot();
+    quick();
+  };
+  map.on('mouseup', () => { if (drag) { endDrag(); renderDesign(); } });
+  // A click on the map while designing picks the part clicked (Pick another spot to move the site).
+  const designClick = (e) => {
+    const f = map.queryRenderedFeatures(e.point, { layers: [is3D ? 'dev-3d' : 'dev-flat'] }).find((x) => x.properties.dev === 'preview');
+    const k = f ? f.properties.part : -1;
+    if (k >= 0) { devPick.sel = k; renderDesign(); }
+  };
   const pickClick = async (e) => {
     const p = devPick;
+    if (p.custom) return designClick(e);
     const { lng, lat } = e.lngLat;
     if (!p.c.zones.includes(developments.zoneOf(lng, lat))) {
       toasts.show({ text: 'Pick a spot inside the purple area, near the stations.', tone: 'warn' });
@@ -391,7 +517,8 @@ async function boot() {
     }
     const site = await developments.site(lng, lat);
     if (devPick !== p) return;
-    Object.assign(p, { lon: lng, lat, site, form: formsFor(p.use, site.setting)[0], towers: null });
+    Object.assign(p, { lon: lng, lat, site });
+    startFrom(formsFor('homes', site.setting)[0]);
     renderDesign();
   };
   const placeDev = async () => {
@@ -403,11 +530,15 @@ async function boot() {
       const dd = Math.hypot((x - p.lon) * zones.hex.kx, (y - p.lat) * zones.hex.ky);
       return dd < best[1] ? [i, dd] : best;
     }, [0, Infinity])[0]]; // named for the station nearest it
-    const d = await developments.add({ name: `${near} ${p.use === 'mixed' ? 'Square' : 'Place'}`, lon: p.lon, lat: p.lat,
-      use: p.use, form: p.form, towers: p.form === 'towers' ? p.towers : undefined, budget: p.budget, seed: p.seed,
-      announceDays: 0, source: c.title, contract: c.id, partner: { share: DEVS.partner.share } });
+    const m = v.m;
+    const d = await developments.add({ name: `${near} ${m.use === 'mixed' ? 'Square' : 'Place'}`, lon: p.lon, lat: p.lat,
+      use: m.use, custom: structuredClone(p.custom), seed: p.seed, announceDays: m.approvalDays, approval: m.approvalDays > 0,
+      source: c.title, contract: c.id, partner: { share: DEVS.partner.share } });
     contracts.devStarted(c, d);
-    contracts.note(`Work started on ${d.name}: your ${Math.round(DEVS.partner.share * 100)}% share, ${money(v.stats.share)}.`, 'developers', 0, { dev: d.id });
+    const paid = `your ${Math.round(DEVS.partner.share * 100)}% share, ${money(v.stats.share)}`;
+    contracts.note(m.approvalDays ? `${d.name} is in approval for ${m.approvalDays} days before work starts: ${paid}.`
+      : `Work started on ${d.name}: ${paid}.`, 'developers', 0, { dev: d.id });
+    if (m.standing) contracts.adjust('community', -m.standing, `Neighbours object to ${d.name}, over what the site allows.`, { dev: d.id });
     showMoney();
     endDevPick();
     selectDev(d.id);
@@ -1234,7 +1365,7 @@ async function boot() {
 
   // ---------------- the Settings tab: choices about the game itself, kept in this browser
   const SETTINGS_KEY = 'citydev.settings.v1';
-  const settings = { dest: 'time', frames: 20, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+  const settings = { dest: 'time', frames: 20, look: 'simple', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
   // How often the simulation sends where everyone is to the map (it draws every screen refresh between them): more
   // often keeps stops, red lights and boarding exact at high speed; less often is lighter on the computer.
   const FRAME_RATES = [
@@ -1273,8 +1404,28 @@ async function boot() {
     sendSettings();
     drawFrames();
   };
+  // How new developments are drawn (development look stage 3): plain shapes, or our own detailed layer in 3D.
+  const LOOKS = [
+    ['simple', 'Simple', 'Plain shapes in their materials. Lightest on the computer.'],
+    ['detailed', 'Detailed', 'In 3D: floors and windows by material, pitched roofs on townhouses, a lattice crane. A little more work for the computer.'],
+  ];
+  const lookEl = document.getElementById('settings-look');
+  const drawLook = () => {
+    lookEl.innerHTML = LOOKS.map(([id, label, note]) => `<button class="tool-card" data-look="${id}" aria-pressed="${settings.look === id}">
+      <b>${label}</b><span>${note}</span></button>`).join('');
+  };
+  lookEl.onclick = (e) => {
+    const b = e.target.closest('[data-look]');
+    if (!b || b.dataset.look === settings.look) return;
+    settings.look = b.dataset.look;
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    setDevLook(map, settings.look === 'detailed');
+    drawLook();
+  };
+  setDevLook(map, settings.look === 'detailed');
   drawFrames();
   drawSettings();
+  drawLook();
   const settingsTabs = document.getElementById('settings-tabs');
   settingsTabs.onclick = (e) => {
     const sub = e.target.closest('[data-sub]')?.dataset.sub;
@@ -1861,7 +2012,12 @@ async function boot() {
     else selectLine(h.line);
   });
   map.on('mousemove', (e) => {
-    if (devPick) { map.getCanvas().style.cursor = 'crosshair'; return; }
+    if (devPick) {
+      if (drag) return dragTo(e);
+      const onHandle = devPick.custom && map.queryRenderedFeatures(e.point, { layers: ['dz-handle'] }).length;
+      map.getCanvas().style.cursor = devPick.custom ? (onHandle ? 'grab' : '') : 'crosshair';
+      return;
+    }
     if (editor.active) return editor.hover(e);
     if (railEditor.active) return railEditor.hover(e);
     if (changeEditor.active) return changeEditor.hover(e);

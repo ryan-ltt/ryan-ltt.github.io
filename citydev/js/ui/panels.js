@@ -145,53 +145,91 @@ export function showBuilding(panel, v, onClose) {
   panel.querySelector('.close').onclick = onClose;
 }
 
-// A partnership development's design (M6 stage 4): use, form and towers as buttons, the budget as a slider, and
-// what that builds. v: {title, note, uses: [[use, label]], use, forms: [[form, label]], form, towers (or null),
-// budget, range: [min, max, step], stats: {height, storeys, homes, jobs, cost, share, buildDays, rentYear},
-// money, canAfford}. on: {use, form, towers, budget (live), place, move, cancel}. Returns update(v) for the stats.
+// Your own design for a partnership (development look stage 2b): where to start from, its parts (each changed
+// here or dragged on the map), the mix of homes, parking, and live numbers against the site's as-of-right limits.
+// v: designView in main.js; on: {start, select, add, set, remove, mix, parking (live), place, move, cancel}.
+// Returns update(v) for the numbers alone (while a slider or a handle on the map moves).
 export function showDesign(panel, v, on) {
   const stats = (v) => {
     const t = v.stats;
+    const over = (x, lim) => (x > lim * 1.0001 ? ' class="neg"' : '');
+    const kinds = Object.entries(t.byType).filter(([, n]) => n > 0).map(([k, n]) => `${fmt(n)} ${v.unitLabels[k].toLowerCase()}`);
+    if (t.units) kinds.push(`${fmt(t.units)} townhouses`);
     return `<dl>
-      <dt>Height</dt><dd>${t.storeys} storey${t.storeys > 1 ? 's' : ''} (${t.height} m)</dd>
-      ${t.homes ? `<dt>Homes</dt><dd>${fmt(t.homes)}</dd>` : ''}
-      ${t.jobs ? `<dt>Jobs</dt><dd>${fmt(t.jobs)}</dd>` : ''}
-      <dt>Cost</dt><dd>${v.money(t.cost)}</dd>
+      <dt>Height</dt><dd${over(t.height, t.limitH)}>${t.storeys} storey${t.storeys > 1 ? 's' : ''} (${t.height} m)<small>as of right: ${t.limitH} m</small></dd>
+      <dt>Floor area</dt><dd${over(t.fsi, t.limitFsi)}>${fmt(t.floorM2)} m², ${t.fsi.toFixed(1)}× the lot<small>as of right: ${t.limitFsi}×</small></dd>
+      <dt>Homes</dt><dd>${fmt(t.homes)}${kinds.length ? `<small>${kinds.join(', ')}</small>` : ''}</dd>
+      <dt>Residents</dt><dd>about ${fmt(Math.round(t.people / 10) * 10)}</dd>
+      ${t.jobs ? `<dt>Jobs</dt><dd>${fmt(t.jobs)} in shops</dd>` : ''}
+      <dt>Parking</dt><dd>${fmt(t.cars)} car${t.cars === 1 ? '' : 's'}${t.levels ? ` (${t.levels} level${t.levels > 1 ? 's' : ''} underground)` : ''}, ${fmt(t.bikes)} bike${t.bikes === 1 ? '' : 's'}</dd>
+      <dt>Cost</dt><dd>${v.money(t.cost)}<small>suggested: ${v.money(t.budget)}</small></dd>
       <dt>Your share</dt><dd><b>${v.money(t.share)}</b> as work starts</dd>
+      <dt>Approval</dt><dd${t.approvalDays ? ' class="neg"' : ''}>${t.approvalDays ? `${t.approvalDays} days before work starts<small>Community standing −${t.standing}</small>` : 'None needed'}</dd>
       <dt>Build</dt><dd>${t.buildDays} days</dd>
       <dt>Your rent when full</dt><dd>${v.money(t.rentYear)} a year</dd>
     </dl>${v.canAfford ? '' : '<p class="note neg">Not enough money (with credit) for your share.</p>'}`;
   };
   const opt = (key, val, label, on2) => `<button data-${key}="${val}" aria-pressed="${on2}">${esc(label)}</button>`;
+  const num = (key, label, val, min, max, unit = '') => `<label class="dz-num"><span>${label}${unit ? ` (${unit})` : ''}</span>
+    <input type="number" data-set="${key}" value="${val}" min="${min}" max="${max}" step="1"></label>`;
+  const p = v.part;
+  const partEditor = p ? `<div class="dz-part">
+      <div class="dz-nums">
+        ${num('storeys', 'Storeys', p.storeys, v.kinds[p.kind].storeys[0], v.kinds[p.kind].storeys[1])}
+        ${p.kind === 'row' ? '' : num('step', 'Top storeys set back', p.step, 0, p.storeys - 1)}
+        ${num('w', p.kind === 'row' ? 'Length' : 'Width', Math.round(p.w), 8, 250, 'm')}
+        ${num('d', 'Depth', Math.round(p.d), 8, 120, 'm')}
+      </div>
+      ${v.kinds[p.kind].shapes.length > 1 ? `<div class="dz-opts">${v.kinds[p.kind].shapes.map((sh) => opt('shape', sh, v.shapeLabels[sh], sh === p.shape)).join('')}</div>` : ''}
+      <div class="dz-opts">${Object.entries(v.mats).map(([m, l]) => opt('mat', m, l, m === p.mat)).join('')}</div>
+      <div class="dz-opts">
+        ${v.canShop ? opt('retail', p.retail ? 0 : 1, 'Shops on the ground floor', !!p.retail) : ''}
+        <button data-remove>Remove this part</button>
+      </div>
+    </div>` : '<p class="note">Pick a part to change it, or click it on the map. On the map, drag a part\'s middle dot to move it, its corner dot to size it, and the lot\'s edge dots to move the lot\'s edges.</p>';
   panel.innerHTML = `
     <button class="close back">Back</button>
     <h2>${esc(v.title)}</h2>
     <div class="kind">${esc(v.note)}</div>
-    <div class="section">Use</div>
-    <div class="dz-opts">${v.uses.map(([u, l]) => opt('use', u, l, u === v.use)).join('')}</div>
-    <div class="section">Form</div>
-    <div class="dz-opts">${v.forms.map(([f, l], i) => opt('form', f, `${l}${i === 0 ? ' · suits the site' : ''}`, f === v.form)).join('')}</div>
-    ${v.towers ? `<div class="section">Towers</div>
-    <div class="dz-opts">${[1, 2, 3, 4].map((n) => opt('towers', n, String(n), n === v.towers)).join('')}</div>` : ''}
-    <div class="section">Budget <b class="dz-budget">${v.money(v.budget)}</b></div>
-    <input type="range" class="dz-range" min="${v.range[0]}" max="${v.range[1]}" step="${v.range[2]}" value="${v.budget}" aria-label="Budget">
+    <div class="section">Start from</div>
+    <div class="dz-opts">${v.starts.map(([f, l], i) => opt('start', f, `${l}${i === 0 ? ' · suits the site' : ''}`, false)).join('')}</div>
+    <div class="section">Parts</div>
+    <div class="dz-parts">${v.parts.map((x, k) => `<button data-sel="${k}" aria-pressed="${k === v.sel}"><b>${esc(x.label)}</b> ${esc(x.line)}</button>`).join('')}</div>
+    <div class="dz-opts">${v.adds.map(([a, l]) => `<button data-add="${a}">+ ${esc(l)}</button>`).join('')}</div>
+    ${partEditor}
+    <div class="section">Homes</div>
+    <div class="dz-mix">${Object.entries(v.mix).map(([k, w]) => `<span>${esc(v.unitLabels[k])}</span>
+      <button data-mix="${k}" data-d="-10" aria-label="Fewer">−</button><b>${v.mixPct[k]}%</b><button data-mix="${k}" data-d="10" aria-label="More">+</button>`).join('')}</div>
+    <div class="section">Parking <small>spaces a home</small></div>
+    <label class="dz-num wide"><span>Cars</span><b class="dz-car">${v.car.toFixed(1)}</b></label>
+    <input type="range" class="dz-range" data-park="car" min="0" max="1.5" step="0.1" value="${v.car}" aria-label="Car spaces a home">
+    <label class="dz-num wide"><span>Bikes</span><b class="dz-bike">${v.bike.toFixed(1)}</b></label>
+    <input type="range" class="dz-range" data-park="bike" min="0" max="2" step="0.1" value="${v.bike}" aria-label="Bike spaces a home">
     <div class="dz-stats">${stats(v)}</div>
     <div class="actions">
-      <button data-act="place" class="primary"${v.canAfford ? '' : ' disabled'}>Build it</button>
+      <button data-act="place" class="primary"${v.canAfford && v.parts.length ? '' : ' disabled'}>Build it</button>
       <button data-act="move">Pick another spot</button>
     </div>`;
   panel.hidden = false;
+  const q = (sel) => panel.querySelectorAll(sel);
   panel.querySelector('.close').onclick = on.cancel;
-  panel.querySelectorAll('[data-use]').forEach((b) => { b.onclick = () => on.use(b.dataset.use); });
-  panel.querySelectorAll('[data-form]').forEach((b) => { b.onclick = () => on.form(b.dataset.form); });
-  panel.querySelectorAll('[data-towers]').forEach((b) => { b.onclick = () => on.towers(+b.dataset.towers); });
-  panel.querySelector('.dz-range').oninput = (e) => on.budget(+e.target.value);
+  q('[data-start]').forEach((b) => { b.onclick = () => on.start(b.dataset.start); });
+  q('[data-sel]').forEach((b) => { b.onclick = () => on.select(+b.dataset.sel === v.sel ? null : +b.dataset.sel); });
+  q('[data-add]').forEach((b) => { b.onclick = () => on.add(b.dataset.add); });
+  q('[data-set]').forEach((el) => { el.onchange = () => on.set(el.dataset.set, +el.value); });
+  q('[data-shape]').forEach((b) => { b.onclick = () => on.set('shape', b.dataset.shape); });
+  q('[data-mat]').forEach((b) => { b.onclick = () => on.set('mat', b.dataset.mat); });
+  q('[data-retail]').forEach((b) => { b.onclick = () => on.set('retail', b.dataset.retail === '1'); });
+  q('[data-remove]').forEach((b) => { b.onclick = () => on.remove(); });
+  q('[data-mix]').forEach((b) => { b.onclick = () => on.mix(b.dataset.mix, +b.dataset.d); });
+  q('[data-park]').forEach((el) => {
+    el.oninput = () => { panel.querySelector(`.dz-${el.dataset.park}`).textContent = (+el.value).toFixed(1); on.parking(el.dataset.park, +el.value); };
+  });
   panel.querySelector('[data-act="place"]').onclick = on.place;
   panel.querySelector('[data-act="move"]').onclick = on.move;
   return (w) => {
-    panel.querySelector('.dz-budget').textContent = w.money(w.budget);
     panel.querySelector('.dz-stats').innerHTML = stats(w);
-    panel.querySelector('[data-act="place"]').disabled = !w.canAfford;
+    panel.querySelector('[data-act="place"]').disabled = !(w.canAfford && w.parts.length);
   };
 }
 

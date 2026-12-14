@@ -5,11 +5,17 @@
 
 import { firstSymbolLayer, PICKED } from './basemap.js';
 import { stageOf } from '../game/developments.js';
+import { detailLayer, setDetailGrowth, setDetailMeshes, setDetailOn, setDetailPicked } from './devdetail.js';
 
 const M_LAT = 110540; // metres per degree of latitude
 const mLon = (lat) => 111320 * Math.cos((lat * Math.PI) / 180);
 const COLOUR = { rising: '#f7f3ea', gold: '#e9c15a', crane: '#d99a2b', ground: '#d8c6a5', outline: '#9c7c4a', park: '#b9d9a4',
   landmark: '#c9d8e6' }; // a district's skyline (an arc's finale), glassy once open
+// A finished building's materials (designs.js), three tones each, kept soft beside the city's cream buildings.
+const MATERIAL = {
+  brick: ['#dbc3b2', '#d1b5a2', '#e3cfc0'], precast: ['#ede6d9', '#e4dccc', '#f1ebe0'], glass: ['#c8d6de', '#bccdd7', '#d3dee4'],
+  metal: ['#d6d7d5', '#cbcdcc', '#dedcd5'], retail: ['#e3c991'], roof: ['#d3ccbf'], park: [COLOUR.park],
+};
 const SEARCH_M = 150; // how far a site looks for its street
 const CELL = 0.002; // street index cell, degrees
 
@@ -47,7 +53,10 @@ function loadStreets() {
 // The street a site faces: the lot's frame, its origin on the street's edge nearest the site, x along the
 // street and y toward the site. {lon, lat, ux, uy, vx, vy, cls, highwayM}; with no street near, a north-facing
 // frame centred on the site. A lot never faces a motorway; highwayM is how far the site is from one (Infinity
-// past the search), so infill keeps off them.
+// past the search), so infill keeps off them. room: how far the block runs from the lot's origin to the next
+// streets, to each side and behind ({left, right, back} metres, at most ROOM_M), so a lot keeps off them.
+const ROOM_M = 250;
+const HALF = { motorway: 15, trunk: 12, primary: 10, secondary: 9, tertiary: 7 }; // half a street's width, metres
 export async function fitStreet(lon, lat) {
   const grid = await loadStreets();
   const kx = mLon(lat);
@@ -55,6 +64,7 @@ export async function fitStreet(lon, lat) {
   const cy = Math.floor(lat / CELL);
   let best = null;
   let highwayM = Infinity;
+  const near = []; // the street segments around, metres from the site: [ax, ay, bx, by, cls]
   for (let i = -2; i <= 2; i++) {
     for (let j = -2; j <= 2; j++) {
       for (const [x0, y0, x1, y1, cls] of grid.get(`${cx + i},${cy + j}`) ?? []) {
@@ -62,6 +72,7 @@ export async function fitStreet(lon, lat) {
         const ay = (y0 - lat) * M_LAT;
         const dx = (x1 - x0) * kx;
         const dy = (y1 - y0) * M_LAT;
+        near.push([ax, ay, ax + dx, ay + dy, cls]);
         const len2 = dx * dx + dy * dy;
         if (len2 < 1) continue;
         const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
@@ -82,19 +93,46 @@ export async function fitStreet(lon, lat) {
   let vy = ux;
   if (best.d > 1 && -best.px * vx - best.py * vy < 0) { vx = -vx; vy = -vy; ux = -ux; uy = -uy; }
   // The street's edge: a few metres off its centre line.
-  const half = { trunk: 12, primary: 10, secondary: 9, tertiary: 7 }[best.cls] ?? 5;
+  const half = HALF[best.cls] ?? 5;
   const ox = best.px + vx * half;
   const oy = best.py + vy * half;
-  return { lon: lon + ox / kx, lat: lat + oy / M_LAT, ux, uy, vx, vy, cls: best.cls, highwayM };
+  // The block: in the lot's frame, the nearest street crossing lines run back from the frontage (at x −15, 0,
+  // 15) and along it (8 m and 25 m in), less half that street's width.
+  const room = { left: ROOM_M, right: ROOM_M, back: ROOM_M };
+  const local = near.map(([ax, ay, bx, by, cls]) => [(ax - ox) * ux + (ay - oy) * uy, (ax - ox) * vx + (ay - oy) * vy,
+    (bx - ox) * ux + (by - oy) * uy, (bx - ox) * vx + (by - oy) * vy, HALF[cls] ?? 5]);
+  for (const [x0, y0, x1, y1, h] of local) {
+    for (const x of [-15, 0, 15]) {
+      if ((x0 - x) * (x1 - x) > 0 || x0 === x1) continue;
+      const y = y0 + ((x - x0) / (x1 - x0)) * (y1 - y0);
+      if (y > 6) room.back = Math.min(room.back, y - h);
+    }
+    for (const y of [8, 25]) {
+      if ((y0 - y) * (y1 - y) > 0 || y0 === y1) continue;
+      const x = x0 + ((y - y0) / (y1 - y0)) * (x1 - x0);
+      if (x > 0) room.right = Math.min(room.right, x - h);
+      else room.left = Math.min(room.left, -x - h);
+    }
+  }
+  for (const k in room) room[k] = Math.max(0, Math.round(room[k]));
+  return { lon: lon + ox / kx, lat: lat + oy / M_LAT, ux, uy, vx, vy, cls: best.cls, highwayM, room };
 }
 
 // ---------------------------------------------------------------- geometry
 
-// A point in a lot's frame (metres) on the map.
+// A point in a lot's frame (metres) on the map, and back.
 function toMap(f, x, y) {
   return [f.lon + (x * f.ux + y * f.vx) / mLon(f.lat), f.lat + (x * f.uy + y * f.vy) / M_LAT];
 }
+export function fromMap(f, lon, lat) {
+  const ex = (lon - f.lon) * mLon(f.lat);
+  const ey = (lat - f.lat) * M_LAT;
+  return [ex * f.ux + ey * f.uy, ex * f.vx + ey * f.vy];
+}
 const ring = (f, x0, y0, x1, y1) => [[toMap(f, x0, y0), toMap(f, x1, y0), toMap(f, x1, y1), toMap(f, x0, y1), toMap(f, x0, y0)]];
+const polyRing = (f, poly) => [[...poly.map(([x, y]) => toMap(f, x, y)), toMap(f, ...poly[0])]];
+const boxOf = (poly) => ({ x0: Math.min(...poly.map((p) => p[0])), x1: Math.max(...poly.map((p) => p[0])),
+  y0: Math.min(...poly.map((p) => p[1])), y1: Math.max(...poly.map((p) => p[1])) });
 // A frame centred on its site has its lot centred too.
 export const frameOf = (d) => (d.frame.centre ? { ...d.frame, lon: d.frame.lon, lat: d.frame.lat - (d.massing.lot.y1 / 2) / M_LAT } : d.frame);
 
@@ -102,6 +140,7 @@ export function devGeoJSON(list) {
   const lots = [];
   const parts = [];
   const signs = [];
+  const meshes = []; // for the Detailed look (devdetail.js)
   for (const d of list) {
     const f = frameOf(d);
     const { lot, parts: boxes, height } = d.massing;
@@ -114,29 +153,36 @@ export function devGeoJSON(list) {
     if (stage === 'announced' || stage === 'demolition') continue;
     // Rising: the whole building to the current floor.
     const now = stage === 'rising' ? Math.max(3, Math.floor((rise * height) / 3.2) * 3.2) : Infinity;
-    const colour = stage === 'rising' ? COLOUR.rising : stage === 'complete' ? COLOUR.gold : d.landmark ? COLOUR.landmark : '';
+    const colour = stage === 'rising' ? COLOUR.rising : stage === 'complete' ? COLOUR.gold : d.landmark ? COLOUR.landmark : null;
+    const mesh = { dev: d.id, frame: f, place: (x, y) => toMap(f, x, y), parts: [], crane: null };
+    meshes.push(mesh);
     for (const p of boxes) {
       if (p.base >= now) continue;
-      parts.push({ type: 'Feature', properties: { dev: d.id, base: p.base, top: Math.min(p.top, now), colour: p.park ? (stage === 'rising' ? COLOUR.ground : COLOUR.park) : colour },
-        geometry: { type: 'Polygon', coordinates: ring(f, p.x0, p.y0, p.x1, p.y1) } });
+      const mat = MATERIAL[p.mat] ?? MATERIAL.precast;
+      const c = p.mat === 'park' ? (stage === 'rising' ? COLOUR.ground : COLOUR.park) : colour ?? mat[p.shade % mat.length];
+      parts.push({ type: 'Feature', properties: { dev: d.id, base: p.base, top: Math.min(p.top, now), colour: c, part: p.src ?? -1 },
+        geometry: { type: 'Polygon', coordinates: polyRing(f, p.poly) } });
+      mesh.parts.push({ poly: p.poly, base: p.base, top: Math.min(p.top, now), fullTop: p.top, floors: p.floors, role: p.role,
+        mat: p.mat, shade: p.shade, colour: c, rising: stage === 'rising' });
     }
     // A crane on tall projects, beside the tallest part, a little above the work.
     if (stage === 'rising' && height > 30) {
-      const t = boxes.reduce((a, b) => (b.top > a.top ? b : a));
+      // (beside the body: a plant room or crown on top is smaller than the floors under it)
+      const tp = boxes.filter((p) => p.role !== 'plant' && p.role !== 'crown').reduce((a, b) => (b.top > a.top ? b : a), boxes[0]);
+      const t = { ...boxOf(tp.poly), top: tp.top };
       const x = t.x1 + 2;
       const y = (t.y0 + t.y1) / 2;
       const h = Math.min(now, t.top) + 12;
       parts.push({ type: 'Feature', properties: { dev: d.id, base: 0, top: h, colour: COLOUR.crane }, geometry: { type: 'Polygon', coordinates: ring(f, x, y - 1.5, x + 3, y + 1.5) } });
       parts.push({ type: 'Feature', properties: { dev: d.id, base: h - 2, top: h, colour: COLOUR.crane }, geometry: { type: 'Polygon', coordinates: ring(f, x - 35, y - 0.8, x + 12, y + 0.8) } });
+      mesh.crane = { x, y, h, colour: COLOUR.crane };
     }
   }
   const fc = (features) => ({ type: 'FeatureCollection', features });
-  return { lots: fc(lots), parts: fc(parts), signs: fc(signs) };
+  return { lots: fc(lots), parts: fc(parts), signs: fc(signs), meshes };
 }
 
 // ---------------------------------------------------------------- layers
-
-const HEIGHT_COLOUR = ['interpolate', ['linear'], ['get', 'top'], 0, '#f2ebdf', 30, '#ebe2d3', 120, '#e0d5c3', 250, '#d6cab6'];
 
 export function addDevelopments(map) {
   const empty = { type: 'FeatureCollection', features: [] };
@@ -150,10 +196,10 @@ export function addDevelopments(map) {
   map.addLayer({ id: 'dev-outline', type: 'line', source: 'dev-lots',
     paint: { 'line-color': COLOUR.outline, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 16, 2], 'line-dasharray': [2, 1.5] } }, before);
   map.addLayer({ id: 'dev-flat', type: 'fill', source: 'dev-parts',
-    paint: { 'fill-color': picked(['case', ['==', ['get', 'colour'], ''], '#e6dccb', ['get', 'colour']]), 'fill-outline-color': '#cdbfa8' } }, before);
+    paint: { 'fill-color': picked(['get', 'colour']), 'fill-outline-color': '#cdbfa8' } }, before);
   map.addLayer({ id: 'dev-3d', type: 'fill-extrusion', source: 'dev-parts', layout: { visibility: 'none' },
     paint: {
-      'fill-extrusion-color': picked(['case', ['==', ['get', 'colour'], ''], HEIGHT_COLOUR, ['get', 'colour']]),
+      'fill-extrusion-color': picked(['get', 'colour']),
       'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'],
       'fill-extrusion-opacity': 0.95, 'fill-extrusion-vertical-gradient': true,
     } }, before);
@@ -162,6 +208,22 @@ export function addDevelopments(map) {
   map.addLayer({ id: 'dev-label', type: 'symbol', source: 'dev-signs', minzoom: 13,
     layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.2], 'text-anchor': 'top' },
     paint: { 'text-color': '#6b5530', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
+  map.addLayer(detailLayer(), before); // after the 3D buildings (sharing their depth), under the labels
+  applyLook(map);
+}
+
+// The look (Settings → Display → Buildings): Simple draws the parts as MapLibre extrusions; Detailed, in 3D, draws
+// them with our own layer (devdetail.js) and keeps the extrusions at no opacity, still there to be clicked.
+const look = { three: false, detailed: false };
+function applyLook(map) {
+  if (!map.getLayer('dev-3d')) return;
+  const on = look.three && look.detailed;
+  map.setPaintProperty('dev-3d', 'fill-extrusion-opacity', on ? 0 : 0.95);
+  setDetailOn(on);
+}
+export function setDevLook(map, detailed) {
+  look.detailed = detailed;
+  applyLook(map);
 }
 // The development whose panel is open, highlighted (null: none).
 let pickedDev = null;
@@ -169,13 +231,44 @@ export function pickDev(map, id) {
   if (pickedDev !== null) map.setFeatureState({ source: 'dev-parts', id: pickedDev }, { pick: false });
   pickedDev = id;
   if (id !== null) map.setFeatureState({ source: 'dev-parts', id }, { pick: true });
+  setDetailPicked(id, PICKED);
 }
 
 export const DEV_LAYERS = ['dev-sign', 'dev-3d', 'dev-flat', 'dev-ground', 'dev-outline'];
 
+// The handles of your own design (development look stage 2b), dragged on the map: the lot's left, right and back
+// edges, and the picked part's middle (move) and back corner (size). d: the preview development; custom: its
+// design; sel: the picked part (or null). null d: none.
+export function setDesignHandles(map, d, custom, sel) {
+  if (!map.getSource('dz-handles')) {
+    map.addSource('dz-handles', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addLayer({ id: 'dz-handle', type: 'circle', source: 'dz-handles',
+      paint: { 'circle-radius': ['match', ['get', 'h'], 'move', 8, 7], 'circle-color': ['match', ['get', 'h'], 'move', '#2b2620', 'size', '#2b2620', '#fff'],
+        'circle-stroke-color': ['match', ['get', 'h'], 'move', '#fff', 'size', '#fff', COLOUR.outline], 'circle-stroke-width': 2.5 } });
+  }
+  const features = [];
+  if (d) {
+    map.moveLayer('dz-handle'); // over everything
+    const f = frameOf(d);
+    const L = custom.lot;
+    const pt = (h, x, y) => features.push({ type: 'Feature', properties: { h }, geometry: { type: 'Point', coordinates: toMap(f, x, y) } });
+    pt('lot-x0', L.x0, L.y1 / 2);
+    pt('lot-x1', L.x1, L.y1 / 2);
+    pt('lot-y1', (L.x0 + L.x1) / 2, L.y1);
+    const q = sel != null ? custom.parts[sel] : null;
+    if (q) {
+      pt('move', q.x, q.y + q.d / 2);
+      pt('size', q.x + q.w / 2, q.y + q.d);
+    }
+  }
+  map.getSource('dz-handles').setData({ type: 'FeatureCollection', features });
+}
+
 // The 3D view shows the massing extruded, the flat view its footprints. MapLibre draws flat fills over 3D
 // buildings, so in 3D the bare ground shows only while the lot is cleared, before anything rises.
 export function setDevView(map, three) {
+  look.three = three;
+  applyLook(map);
   map.setFilter('dev-ground', three ? ['==', ['get', 'stage'], 'demolition'] : ['get', 'bare']);
   map.setLayoutProperty('dev-3d', 'visibility', three ? 'visible' : 'none');
   map.setLayoutProperty('dev-flat', 'visibility', three ? 'none' : 'visible');
@@ -191,6 +284,7 @@ export function setDevGrowth(map, on) {
   const gold = ['match', ['get', 'colour'], COLOUR.park, COLOUR.park, COLOUR.crane, COLOUR.crane, GROWTH.gold];
   map.setPaintProperty('dev-3d', 'fill-extrusion-color', on ? gold : P.dev3d);
   map.setPaintProperty('dev-flat', 'fill-color', on ? gold : P.devFlat);
+  setDetailGrowth(on ? GROWTH.gold : null);
   map.setPaintProperty('buildings-3d', 'fill-extrusion-color', on ? GROWTH.grey : P.b3d);
   if (P.bFlat !== null) map.setPaintProperty('building', 'fill-color', on ? GROWTH.grey : P.bFlat);
 }
@@ -215,6 +309,7 @@ export function drawDevelopments(map, all) {
   map.getSource('dev-lots')?.setData(g.lots);
   map.getSource('dev-parts')?.setData(g.parts);
   map.getSource('dev-signs')?.setData(g.signs);
+  setDetailMeshes(g.meshes);
   cleared.list = list.filter((d) => stageOf(d).stage !== 'announced');
   hideCleared(map);
 }
