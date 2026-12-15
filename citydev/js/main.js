@@ -1177,9 +1177,30 @@ async function boot() {
       rows.push({ id: one ? s.id : s.mode, chip: one ? s.chip : '', name: one ? s.name : `All ${s.pool.lines.length} streetcar lines`,
         mode: s.mode, owned: s.pool.owned, onOrder: s.pool.onOrder, need: s.pool.need.max });
     }
-    return rows;
+    return [...rows, ...buildingRows()];
   };
-  const fleetFor = (id) => serviceOf(id)?.name ?? (id === 'streetcar' ? 'the streetcar lines' : id);
+  // Lines being built, so their trains can be on order before they open: a new line not yet open (what the whole
+  // line needs on its first timetable), and an LRT line being converted (the subway trains it will need).
+  const buildingRows = () => plans.plans.filter((p) => building_(p)).flatMap((p) => {
+    if (p.kind === 'change') {
+      if (p.change.type !== 'convert' || !track.lines[p.line]) return [];
+      const line = linesById[p.line];
+      const st = structuredClone(railService.lines[p.line] ?? { regrades: [], quad: [], added: [], closed: [], mode: null, platforms: [] });
+      railService.apply(p, evalOf(p), stretchesFor(p.line), st);
+      const exts = railPlans().filter((x) => x.extend?.line === line.id && openedTo(x)).map(extOf);
+      const run = cityLine(line, track.lines[line.id], st, exts);
+      const need = trainsNeeded(run, tphOf(line.tripsPerHour, railService.timetables[line.id] ?? null, trackLimit('subway', run.built)));
+      return [{ id: line.id, chip: chip(line), name: `${line.name} as subway`, mode: 'subway', owned: railService.owned(line.id, 'subway'),
+        onOrder: railService.onOrder(line.id, 'subway'), need: need.max, later: true }];
+    }
+    if (p.extend || openedTo(p)) return [];
+    const ev = evalOf(p);
+    const cap = trackLimit(p.mode, [{ grades: p.grades.map((g) => [0, 1, g]), tracks: 2 }]);
+    const need = trainsNeeded(newLine(p, ev, ev.m.at(-1)), tphOf(null, railService.timetables[p.id] ?? NEW_LINE_HEADWAYS[p.mode], cap));
+    return [{ id: p.id, chip: planChip(p), name: planName(p), mode: p.mode, owned: railService.owned(p.id, p.mode),
+      onOrder: railService.onOrder(p.id, p.mode), need: need.max, later: true }];
+  });
+  const fleetFor = (id) => serviceOf(id)?.name ?? (id === 'streetcar' ? 'the streetcar lines' : plans.get(id) ? planName(plans.get(id)) : id);
   const orderTrains = (id, mode, n) => {
     if (!finance.buyTrains(n * TRAINS[mode].price)) return;
     railService.order(id, mode, n);

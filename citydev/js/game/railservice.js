@@ -330,8 +330,10 @@ export class RailService {
   }
 
   // A finished change takes effect. ev: its evaluation; stretches: the line's (as built when it was planned).
-  apply(plan, ev, stretches) {
-    const st = this.st(plan.line);
+  // Given st (a copy), it takes effect there instead and nothing is saved: how the line would run once done.
+  apply(plan, ev, stretches, st = null) {
+    const keep = !st;
+    st ??= this.st(plan.line);
     const c = plan.change;
     const units = stretches.units;
     if (c.type === 'regrade') for (const w of ev.work) st.regrades.push([units[w.u].m0, units[w.u].m1, c.grade]);
@@ -345,7 +347,7 @@ export class RailService {
       st.mode = 'subway';
       for (const x of units) if (x.grade === 'surface') st.regrades.push([x.m0, x.m1, c.grade]);
     }
-    this.save();
+    if (keep) this.save();
   }
 
   owned(id, mode) { return this.bought[`${id}:${mode}`] ?? 0; }

@@ -54,7 +54,7 @@ export function timetableSection(panel, info, on) {
 }
 
 // Finance → Fleet: each subway and LRT line's trains, with orders. rows: [{id, chip, name, mode, owned, onOrder,
-// need}].
+// need, later (being built: needed once it opens)}].
 export function trainsHtml(rows, available) {
   return `<div class="section">Trains</div>
     ${rows.map((r) => {
@@ -62,7 +62,7 @@ export function trainsHtml(rows, available) {
       const short = Math.max(0, r.need - r.owned - r.onOrder);
       return `<div class="fleet-row">
         <div>${r.chip} <b>${r.name}</b><span class="soft">${t.label} · ${t.capacity} riders · ${money(t.price)} each</span></div>
-        <div class="fleet-count ${r.need > r.owned ? 'neg' : ''}">own ${r.owned}${r.onOrder ? ` (+${r.onOrder})` : ''} · need ${r.need}</div>
+        <div class="fleet-count ${r.need > r.owned && !r.later ? 'neg' : ''}">own ${r.owned}${r.onOrder ? ` (+${r.onOrder})` : ''} · need ${r.need}${r.later ? ' once open' : ''}</div>
         <div class="fleet-buy">
           ${short ? `<button data-train="${r.id}" data-mode="${r.mode}" data-n="${short}" class="primary"${short * t.price > available ? ' disabled' : ''}>Order ${short} · ${money(short * t.price)}</button>` : ''}
           <button data-train="${r.id}" data-mode="${r.mode}" data-n="1"${t.price > available ? ' disabled' : ''}>+1</button>
@@ -71,6 +71,7 @@ export function trainsHtml(rows, available) {
       </div>`;
     }).join('')}
     <p class="fin-note">Trains are paid when ordered and arrive after ${TRAINS.leadDays} days (about two seasons). A line
-      short of trains runs less often. The city's lines came with the trains they need for today's service. Streetcars
+      short of trains runs less often. The city's lines came with the trains they need for today's service. Lines being
+      built are listed too, so their trains can arrive by the time they open. Streetcars
       are one fleet: any of them runs on any streetcar line.</p>`;
 }
