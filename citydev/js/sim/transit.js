@@ -969,21 +969,24 @@ function pathGrid(net, sv) {
   return (sv.grid = { x, y, n, len, cells, box });
 }
 
-// Where vehicles of service u going its direction d are on a leg L of service svX (and FOLLOW.lookM past its end):
-// runs of {yp: their path metres, s: the leg's metres} where they share its lane, or null.
-function crossRuns(net, svX, L, u, d) {
+// Where vehicles of service u going its direction d are on a leg (legLights: shared by every vehicle on it, which
+// may start it short of its stop, behind another) of service svX, and FOLLOW.lookM either side of it: runs of
+// {yp: their path metres, x: svX's path metres} where they share its lane, or null. In path metres, not the leg's
+// own: each vehicle has its own start (L.p0).
+function crossRuns(net, svX, leg, u, d) {
   const svY = net.services[u];
   const dir = svY.dirs[d];
   const ysgn = Math.sign(dir.pos[dir.pos.length - 1] - dir.pos[0]) || 1;
   const G = pathGrid(net, svY);
   const lenX = svX.cum[svX.cum.length - 1];
+  const sgn = Math.sign(leg.p1 - leg.p0) || 1;
   const runs = [];
   let run = null;
-  for (let s = 0; s <= L.model.S + FOLLOW.lookM; s += NEAR.stepM) {
-    const p = L.p0 + L.sgn * s;
-    if (p < 0 || p > lenX) break;
+  for (let s = -FOLLOW.lookM; s <= Math.abs(leg.p1 - leg.p0) + FOLLOW.lookM; s += NEAR.stepM) {
+    const p = leg.p0 + sgn * s;
+    if (p < 0 || p > lenX) { run = null; continue; }
     const a = pointAt(svX, p);
-    const b = pointAt(svX, p + L.sgn * 2);
+    const b = pointAt(svX, p + sgn * 2);
     const x = a[0] * net.kx;
     const y = a[1] * net.ky;
     let hx = b[0] * net.kx - x;
@@ -1021,20 +1024,21 @@ function crossRuns(net, svX, L, u, d) {
     }
     // (a new run where their path jumps: it passes this lane again elsewhere)
     if (run && Math.abs(yp - run.yp[run.yp.length - 1]) > 3 * NEAR.stepM) run = null;
-    if (!run) { run = { yp: [], s: [] }; runs.push(run); }
+    if (!run) { run = { yp: [], x: [] }; runs.push(run); }
     run.yp.push(yp);
-    run.s.push(s);
+    run.x.push(p);
   }
-  const keep = runs.filter((r) => r.s.length > 1);
+  const keep = runs.filter((r) => r.x.length > 1);
   for (const r of keep) { r.lo = Math.min(r.yp[0], r.yp[r.yp.length - 1]); r.hi = Math.max(r.yp[0], r.yp[r.yp.length - 1]); }
   return keep.length ? keep : null;
 }
 
-// A leg's metres for path metres p of another service (its crossRuns), or null where they don't share its lane.
+// The leg's own path metres for path metres p of another service (its crossRuns), or null where they don't share
+// its lane.
 function crossAt(runs, p) {
   for (const r of runs) {
     if (p < r.lo - 1 || p > r.hi + 1) continue;
-    const { yp, s } = r;
+    const { yp, x: s } = r;
     const up = yp[yp.length - 1] >= yp[0];
     let a = 0;
     let b = yp.length - 1;
@@ -1054,8 +1058,11 @@ function legCross(net, v, L, key) {
   const lane = (line) => (line.mode === 'bus' ? 'bus' : ownWay(line) ? 'own' : 'rail');
   const own = lane(net.lines[svX.line]);
   const box = [Infinity, Infinity, -Infinity, -Infinity];
-  for (let s = 0; s <= L.model.S + FOLLOW.lookM; s += 50) {
-    const [lon, lat] = pointAt(svX, L.p0 + L.sgn * Math.min(s, L.model.S + FOLLOW.lookM));
+  const sgn = Math.sign(leg.p1 - leg.p0) || 1;
+  const lenX = svX.cum[svX.cum.length - 1];
+  const to = Math.abs(leg.p1 - leg.p0) + FOLLOW.lookM;
+  for (let s = -FOLLOW.lookM; s <= to; s += 50) {
+    const [lon, lat] = pointAt(svX, Math.min(lenX, Math.max(0, leg.p0 + sgn * Math.min(s, to))));
     box[0] = Math.min(box[0], lon * net.kx); box[1] = Math.min(box[1], lat * net.ky);
     box[2] = Math.max(box[2], lon * net.kx); box[3] = Math.max(box[3], lat * net.ky);
   }
@@ -1067,7 +1074,7 @@ function legCross(net, v, L, key) {
     const m = NEAR.withinM + 50;
     if (g[0] > box[2] + m || g[2] < box[0] - m || g[1] > box[3] + m || g[3] < box[1] - m) return;
     for (let d = 0; d < sv.dirs.length; d++) {
-      const runs = crossRuns(net, svX, L, u, d);
+      const runs = crossRuns(net, svX, leg, u, d);
       if (runs) out.push([u, d, runs]);
     }
   });
@@ -2101,7 +2108,7 @@ export class Trains {
       for (const Y of ys) {
         const yl = Y.legCtx?.leg; // (on the street, and its leg within the shared stretch)
         if (!yl || !runs.some((r) => Math.max(yl.p0, yl.p1) >= r.lo - 1 && Math.min(yl.p0, yl.p1) <= r.hi + 1)) continue;
-        look(Y, (p) => crossAt(runs, p));
+        look(Y, (p) => { const x = crossAt(runs, p); return x === null ? null : (x - L.p0) * L.sgn; });
       }
     }
     on.sort((a, b) => a.sy - b.sy);
