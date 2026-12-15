@@ -4,6 +4,7 @@
 
 import { EVENTS, FAMILIES, holdOf, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from '../game/contractdata.js';
 import { money } from '../game/finance.js';
+import { whereLeftHtml } from './panels.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const dots = (n) => `<span class="dots" title="Difficulty ${n} of 5">${'●'.repeat(n)}<i>${'●'.repeat(5 - n)}</i></span>`;
@@ -135,19 +136,8 @@ function grantSection(c, rail) {
 }
 
 // A contract's details, in the dock's details panel.
-// A relief contract: where along the line people were left behind on the last weekday measured (feedback after
-// M6), each direction's stops in order, the busiest few named with a bar; a click flies the map there.
-function whereLeft(C, c) {
-  const where = C.latest?.lines?.[c.line]?.where;
-  if (!where?.length) return '';
-  const total = where.reduce((a, w) => a + w.stops.reduce((s, x) => s + x[1], 0), 0);
-  const top = Math.max(...where.flatMap((w) => w.stops.map((x) => x[1])));
-  const dirs = where.filter((w) => w.stops.length).sort((a, b) => b.stops.reduce((s, x) => s + x[1], 0) - a.stops.reduce((s, x) => s + x[1], 0)).slice(0, 2);
-  return `<div class="section">Where people are left behind <span class="soft">(last weekday)</span></div>
-    ${dirs.map((w) => `<div class="lb-dir">Towards ${esc(w.to)}</div><ol class="lb-stops">${w.stops.filter((x) => x[1] >= total * 0.02)
-    .map(([name, n, lon, lat]) => `<li><a href="#" data-place="${lon},${lat}">${esc(name)}</a><i style="width:${Math.round((n / top) * 100)}%"></i>
-      <span>${Math.round(n).toLocaleString('en-CA')}</span></li>`).join('')}</ol>`).join('')}`;
-}
+// A relief contract: where along the line people were left behind on the last weekday measured (panels.js).
+const whereLeft = (C, c) => whereLeftHtml(C.latest?.lines?.[c.line]?.where);
 
 // A commute contract: last weekday's commuters on the trip, those on transit, and those within the time limit
 // (the measure), so a meter at 0 says why (feedback after M6).

@@ -9,7 +9,7 @@ import { Movers } from './map/movers.js';
 import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
-  updateStopLive, esc, showBuilding, showDesign, showDevelopment } from './ui/panels.js';
+  updateStopLive, esc, showBuilding, showDesign, showDevelopment, whereLeftHtml } from './ui/panels.js';
 import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
 import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
@@ -190,6 +190,17 @@ async function boot() {
   };
   const cityMinOf = (line) => Math.max(...line.services.map((s) => s.path.reduce((km, p, i) => (i && inCity(...p) && inCity(...s.path[i - 1])
     ? km + Math.hypot((p[0] - s.path[i - 1][0]) * 80470, (p[1] - s.path[i - 1][1]) * 111130) / 1000 : km), 0))) / 50 * 60;
+  // A line's or route's panel: where its riders were left behind on the last weekday, after Today.
+  const addWhereLeft = (id) => {
+    const el = document.createElement('div');
+    el.innerHTML = whereLeftHtml(contracts?.latest?.lines?.[id]?.where);
+    if (!el.innerHTML) return;
+    panel.querySelector('.line-live').after(el);
+    el.querySelectorAll('[data-place]').forEach((a) => { a.onclick = (e) => {
+      e.preventDefault();
+      map.flyTo({ center: a.dataset.place.split(',').map(Number), zoom: Math.max(map.getZoom(), 15), duration: 800 });
+    }; });
+  };
   const selectLine = (id, fly = false) => {
     if (building()) return;
     selected = id;
@@ -197,6 +208,7 @@ async function boot() {
     highlightLine(map, id);
     lineTable.select(id);
     showLine(panel, line, stationCount[id], clear);
+    addWhereLeft(id);
     // A subway or LRT line: the track it runs on, and Extend (Build → Extend, this line picked).
     const stretches = track.lines[id] && stretchesFor(id);
     if (stretches) {
@@ -618,6 +630,7 @@ async function boot() {
     lineTable.select(id);
     setBusRoutes(map, network.routes, { selected: id });
     showBusRoute(panel, r, { onEdit: () => editRoute(id), onClose: clear, fleetNote: fleetNote(r) });
+    addWhereLeft(id);
     if (lastStats) updateLineLive(panel, lastStats.lines[id]);
     if (fly) {
       const b = new maplibregl.LngLatBounds();

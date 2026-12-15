@@ -65,6 +65,21 @@ export function showLine(panel, line, stationCount, onClose) {
   panel.querySelector('.close').onclick = onClose;
 }
 
+// Where along a line people were left behind on the last weekday measured (feedback after M6; the worker's ledger
+// `where`): the two busiest directions' stops in order, those with 2%+ of the line's named with a bar; a click
+// (data-place) flies the map there. In a line's or route's panel and a relief contract's.
+export function whereLeftHtml(where) {
+  if (!where?.length) return '';
+  const total = where.reduce((a, w) => a + w.stops.reduce((s, x) => s + x[1], 0), 0);
+  const top = Math.max(...where.flatMap((w) => w.stops.map((x) => x[1])));
+  const dirs = where.filter((w) => w.stops.length).sort((a, b) => b.stops.reduce((s, x) => s + x[1], 0) - a.stops.reduce((s, x) => s + x[1], 0)).slice(0, 2);
+  if (!dirs.length) return '';
+  return `<div class="section">Where people are left behind <span class="soft">(last weekday)</span></div>
+    ${dirs.map((w) => `<div class="lb-dir">Towards ${esc(w.to)}</div><ol class="lb-stops">${w.stops.filter((x) => x[1] >= total * 0.02)
+    .map(([name, n, lon, lat]) => `<li><a href="#" data-place="${lon},${lat}">${esc(name)}</a><i style="width:${Math.round((n / top) * 100)}%"></i>
+      <span>${Math.round(n).toLocaleString('en-CA')}</span></li>`).join('')}</ol>`).join('')}`;
+}
+
 // Street lines' reliability rows (filled by updateLineLive).
 export const RELIABILITY = `
     <dt title="Timepoint departures from 1 min early to 5 min late (TTC's standard)">On time</dt><dd data-rel="onTime">…</dd>
