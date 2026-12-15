@@ -349,7 +349,7 @@ export class Arcs {
         if (car < v.min) return false;
         continue;
       }
-      if (k === 'crowding') { if (!d || !v.lines.some((l) => (d.lines[l]?.leftBehind ?? 0) >= v.leftBehind)) return false; continue; }
+      if (k === 'crowding') { if (!d || !v.lines.some((l) => C.typicalLeft(l) >= v.leftBehind)) return false; continue; } // a usual weekday's
       if (k === 'landValueRise') { // the area's average rise in land value since the start, %
         const zones = this.zonesOf(this.areas.get(id)[v.area]);
         const L = C.landValue;
@@ -468,7 +468,7 @@ export class Arcs {
     const mid = (nbs) => [nbs.reduce((a, n) => a + C.nb[n].x, 0) / nbs.length, nbs.reduce((a, n) => a + C.nb[n].y, 0) / nbs.length];
     const kmBetween = (a, b) => { const [x0, y0] = mid(a); const [x1, y1] = mid(b); return Math.hypot((x0 - x1) * C.kx, (y0 - y1) * C.ky) / 1000; };
     if (t.family === 'relief') {
-      const now = d.lines[t.line]?.leftBehind;
+      const now = C.typicalLeft(t.line); // a usual weekday's (the median of the last few)
       if (!now) return null;
       const line = C.rail.lines.find((l) => l.id === t.line);
       if (t.rail || t.order) { // rail-sized, with a grant

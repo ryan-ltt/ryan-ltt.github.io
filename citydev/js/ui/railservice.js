@@ -8,7 +8,8 @@ import { SERVICE_PERIODS } from '../sim/transit.js';
 const KIND_LABEL = { weekday: 'Weekday', saturday: 'Sat', sunday: 'Sun' };
 
 // The Timetable section, appended to a line's panel. info: {headways (as shown), custom (set by the player),
-// cap (trains an hour the track allows), need ({by, max, runMin}), owned, onOrder, scale (or null)};
+// cap (trains an hour the track allows), need ({by, max, runMin}), owned, onOrder, scale (or null); a streetcar
+// line: pool ({lines, need, owned, onOrder}) in place of owned and onOrder};
 // on: {set(headways), reset() (city lines), finance()}.
 export function timetableSection(panel, info, on) {
   const el = document.createElement('div');
@@ -16,7 +17,9 @@ export function timetableSection(panel, info, on) {
   const minH = 60 / info.cap;
   const opts = (sel) => RAIL_HEADWAYS.filter((h) => !h || h >= minH - 1e-9)
     .map((h) => `<option value="${h}"${h === sel ? ' selected' : ''}>${h ? `${h} min` : '—'}</option>`).join('');
-  const short = info.owned < info.need.max;
+  const fleet = info.pool ?? info; // a streetcar line draws on the pool its lines share
+  const short = fleet.owned < fleet.need.max;
+  const shared = info.pool?.lines.length > 1;
   el.innerHTML = `<div class="section">Timetable</div>
     <table class="headways"><thead><tr><th></th>${KINDS.map((k) => `<th>${KIND_LABEL[k]}</th>`).join('')}</tr></thead><tbody>
       ${SERVICE_PERIODS.map((P, p) => `<tr><th>${P.label}</th>${KINDS.map((k) => `<td><select data-kind="${k}" data-p="${p}"
@@ -30,8 +33,11 @@ export function timetableSection(panel, info, on) {
     : `<div class="note">Minutes between ${info.surface ? 'vehicles' : 'trains'}. ${info.surface ? `On the street it can run ${info.cap} an hour (every ${+minH.toFixed(1)} min)`
       : `The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.cap < 40 ? '; four tracks the whole way allow twice as many' : ''}`}.
       ${info.custom ? '' : 'This is today’s service.'} End to end about ${Math.round(info.need.runMin)} min.</div>
-    <div class="note${short ? ' warn' : ''}">${info.surface ? 'Vehicles' : 'Trains'}: needs ${info.need.max} at the busiest time, owns ${info.owned}${info.onOrder ? `, ${info.onOrder} on order` : ''}.
-      ${short ? 'Short of vehicles, it runs less often than this timetable.' : ''}</div>
+    <div class="note${short ? ' warn' : ''}">${shared
+      ? `Streetcars: this line needs ${info.need.max} at the busiest time. All ${info.pool.lines.length} streetcar lines share one fleet: together they need ${fleet.need.max}, you own ${fleet.owned}${fleet.onOrder ? `, ${fleet.onOrder} on order` : ''}.
+      ${short ? 'Short of streetcars, every streetcar line runs the same share of its timetable.' : ''}`
+      : `${info.surface ? 'Vehicles' : 'Trains'}: needs ${info.need.max} at the busiest time, owns ${fleet.owned}${fleet.onOrder ? `, ${fleet.onOrder} on order` : ''}.
+      ${short ? 'Short of vehicles, it runs less often than this timetable.' : ''}`}</div>
     <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Today’s service</button>' : ''}
       <button data-act="trains"${short ? ' class="primary"' : ''}>Order ${info.surface ? 'vehicles' : 'trains'}</button></div>`}`;
   el.querySelectorAll('select').forEach((s) => {
@@ -65,5 +71,6 @@ export function trainsHtml(rows, available) {
       </div>`;
     }).join('')}
     <p class="fin-note">Trains are paid when ordered and arrive after ${TRAINS.leadDays} days (about two seasons). A line
-      short of trains runs less often. The city's lines came with the trains they need for today's service.</p>`;
+      short of trains runs less often. The city's lines came with the trains they need for today's service. Streetcars
+      are one fleet: any of them runs on any streetcar line.</p>`;
 }

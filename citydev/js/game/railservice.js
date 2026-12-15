@@ -311,7 +311,7 @@ export class RailService {
   constructor() {
     this.lines = {}; // city line id → its finished changes {regrades, quad, added, closed, mode, platforms}
     this.timetables = {}; // line id (or a new line's plan id) → headways {kind: [per period]}
-    this.bought = {}; // `${id}:${mode}` → trains bought for that line, beyond what a city line had
+    this.bought = {}; // `${id}:${mode}` → trains bought for that line, beyond what a city line had (surface vehicles: pooled)
     this.orders = []; // [{line, mode, n, days}] trains on order, days to delivery
     try {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null');
@@ -351,6 +351,11 @@ export class RailService {
   owned(id, mode) { return this.bought[`${id}:${mode}`] ?? 0; }
 
   onOrder(id, mode) { return this.orders.filter((o) => o.line === id && o.mode === mode).reduce((t, o) => t + o.n, 0); }
+
+  // Streetcars (and the surface lines' buses) are one pool: every one bought or on order, whichever line ordered it.
+  pooled(mode) { return Object.entries(this.bought).reduce((t, [k, n]) => t + (k.endsWith(`:${mode}`) ? n : 0), 0); }
+
+  pooledOnOrder(mode) { return this.orders.filter((o) => o.mode === mode).reduce((t, o) => t + o.n, 0); }
 
   order(id, mode, n) {
     this.orders.push({ line: id, mode, n, days: TRAINS.leadDays });

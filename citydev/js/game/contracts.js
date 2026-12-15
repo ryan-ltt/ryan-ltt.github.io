@@ -38,6 +38,8 @@
 import { BONUS, holdOf, CONFLICT, DEVS, EVENTS, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
 import { design, pickForm } from './designs.js';
 import { money } from './finance.js';
+
+const median = (a) => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 import { guidedOffer } from './guided.js';
 import { routeName, shortage } from './network.js';
 import { dateOf, DAYS, formatClock, SEASONS } from '../sim/calendar.js';
@@ -137,6 +139,7 @@ export class Contracts {
     this.reach = new Map(); // centre key -> Float32Array of residents by ACCESS.binMin bins
     this.places = this.weekendPlaces();
     this.lineLeft = null; // the last weekday's {lineId: {boardings, leftBehind}}, until its trips arrive
+    this.leftDays = []; // riders left behind by line ({lineId: n}) on the last TUNING.relief.days weekdays: typicalLeft
     this.coverageCache = null;
     this.nextId = 1;
     this.board = [];
@@ -152,6 +155,7 @@ export class Contracts {
     this.completed = 0;
     this.log = []; // what happened, newest first: {check, text, issuer, delta}
     this.seenDay = false; // a weekday of this game has been measured (the baseline is no longer used)
+    this.cutShort = null; // the day the game was opened partway through (main.js): its trips are not a whole day's
     this.projected = {}; // contract id -> projected value while a route is drawn (the ghost bar)
     this.samples = {}; // contract id -> the sample points last sent to the worker
     // The guided first contracts (guided.js): on for a new game.
@@ -162,7 +166,7 @@ export class Contracts {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null');
       if (s) {
         Object.assign(this, { nextId: s.nextId, board: s.board, held: s.held, done: s.done, checks: s.checks });
-        for (const k of ['cooldown', 'neglect', 'motionCooldown', 'orderCooldown', 'completed', 'log', 'seenDay', 'day', 'eventCooldown']) if (s[k] !== undefined) this[k] = s[k];
+        for (const k of ['cooldown', 'neglect', 'motionCooldown', 'orderCooldown', 'completed', 'log', 'seenDay', 'day', 'eventCooldown', 'leftDays']) if (s[k] !== undefined) this[k] = s[k];
         this.tutorial = s.tutorial;
         Object.assign(this.standing, s.standing);
       }
@@ -177,7 +181,8 @@ export class Contracts {
       localStorage.setItem(KEY, JSON.stringify({ version: 1, nextId: this.nextId, board: this.board, held: this.held,
         done: this.done.slice(0, 30), checks: this.checks, standing: this.standing, cooldown: this.cooldown,
         neglect: this.neglect, motionCooldown: this.motionCooldown, completed: this.completed, log: this.log.slice(0, 40),
-        seenDay: this.seenDay, tutorial: this.tutorial, day: this.day, eventCooldown: this.eventCooldown }));
+        seenDay: this.seenDay, tutorial: this.tutorial, day: this.day, eventCooldown: this.eventCooldown,
+        leftDays: this.leftDays }));
     } catch (e) {
       console.warn('Could not save the contracts', e);
     }
@@ -455,6 +460,13 @@ export class Contracts {
     this.onChange?.();
   }
 
+  // A line's riders left behind on a usual weekday: the median of the last few (TUNING.relief.days), as one day
+  // swings a lot with bunching; before any weekday of this game, the first Monday's.
+  typicalLeft(id) {
+    const vals = this.leftDays.map((d) => d[id]).filter((v) => v !== undefined);
+    return vals.length ? median(vals) : this.latest?.lines[id]?.leftBehind ?? 0;
+  }
+
   // The latest weekday summary: this week's, last week's, or the baseline before any.
   get latest() {
     return this.days.at(-1) ?? this.lastWeek.at(-1) ?? (this.seenDay ? null : this.baseline) ?? null;
@@ -472,9 +484,18 @@ export class Contracts {
     this.season = dateOf(m.day * 1440).season;
     this.day = m.day;
     this.judgeEvents(m);
+    // Opened partway through, the day's trips and crowding count only from then: not judged or offered on.
+    if (m.day === this.cutShort) {
+      this.lineLeft = null;
+      if (m.kind === 'saturday') this.check();
+      this.onChange?.();
+      return;
+    }
     if (m.kind !== 'weekday') { this.weekend.push(this.weekendDay(m)); this.judgeDay(this.weekend.at(-1), true); }
     if (m.kind === 'weekday') {
       this.days.push(this.summarise(m));
+      const left = Object.fromEntries(Object.entries(this.days.at(-1).lines).map(([id, v]) => [id, v.leftBehind ?? 0]));
+      this.leftDays = [...this.leftDays, left].slice(-TUNING.relief.days);
       this.seenDay = true;
       this.projected = {}; // measured now
       this.judgeGuided(this.days.at(-1));
@@ -583,6 +604,10 @@ export class Contracts {
     if (c.family === 'coverage') return this.coverageFor(c);
     if (c.family === 'partner') return c.dev ? this.developments.get(c.dev)?.occupancy ?? 0 : null;
     if (c.family === 'event') return c.now ?? null;
+    if (c.family === 'relief') { // held, the median of its last days (what it is judged on); offered, a usual weekday's
+      if (c.history?.length) return median(c.history.slice(-holdOf(c)));
+      if (this.leftDays.length) return this.typicalLeft(c.line);
+    }
     if (c.family === 'jobs') return this.reach.has(c.centre) ? this.within(c.centre, c.maxMin) : c.now ?? null;
     if (c.family === 'weekend') { // this week's weekend days so far (of its season, if it names one), or last week's
       const of = (w) => w.filter((d) => c.season === undefined || d.season === c.season);
@@ -692,17 +717,25 @@ export class Contracts {
       if (v === null || v === undefined) continue;
       c.now = v;
       c.history = [...(c.history ?? []), v].slice(-12);
-      c.streak = this.meets(c, v) ? (c.streak ?? 0) + 1 : 0;
-      if (c.streak < holdOf(c)) continue;
-      // Beating the target: up to +50% at 150% of it over the days held (SPEC §7.10).
       const held = c.history.slice(-holdOf(c));
-      const avg = held.reduce((a, x) => a + x, 0) / held.length;
+      let avg;
+      if (c.family === 'relief') { // on the median of the last days (2 of 3 under the target): a line's count swings
+        c.streak = held.filter((x) => this.meets(c, x)).length;
+        avg = median(held);
+        if (held.length < holdOf(c) || !this.meets(c, avg)) continue;
+      } else {
+        c.streak = this.meets(c, v) ? (c.streak ?? 0) + 1 : 0;
+        if (c.streak < holdOf(c)) continue;
+        avg = held.reduce((a, x) => a + x, 0) / held.length;
+      }
+      // Beating the target: up to +50% at 150% of it over the days held (SPEC §7.10).
       const ratio = c.lower ? c.target / Math.max(1, avg) : avg / Math.max(1e-9, c.target);
       c.bonus = clamp(((ratio - 1) / (BONUS.at - 1)) * BONUS.max, 0, BONUS.max);
       const rest = c.pay.total - c.pay.advance;
       const extra = Math.round((c.pay.total * TUNING.split.sustain) * c.bonus);
       this.pay(c, rest + extra, c.bonus > 0.005 ? `target held, +${Math.round(c.bonus * 100)}% bonus` : 'target held');
-      this.note(`"${c.title}" held its target ${holdOf(c)} ${weekend ? 'weekend days' : 'days'} running: ${money(rest + extra)} paid`, c.issuer, 0, { id: c.id, tone: 'good' });
+      const how = c.family === 'relief' ? `on ${c.streak} of the last ${holdOf(c)} days` : `${holdOf(c)} ${weekend ? 'weekend days' : 'days'} running`;
+      this.note(`"${c.title}" held its target ${how}: ${money(rest + extra)} paid`, c.issuer, 0, { id: c.id, tone: 'good' });
       this.finish(c, 'completed');
     }
   }
@@ -1020,17 +1053,18 @@ export class Contracts {
   offerRelief(d) {
     const T = TUNING.relief;
     const out = [];
-    for (const [id, v] of Object.entries(d.lines)) {
-      if (v.leftBehind < T.minLeft) continue;
+    for (const id of Object.keys(d.lines)) {
+      const left = this.typicalLeft(id); // a usual weekday's
+      if (left < T.minLeft) continue;
       const line = this.rail.lines.find((l) => l.id === id);
       const route = line ? null : this.network.get(id);
       if (!line && !route) continue;
-      if ((line?.mode === 'subway' || line?.mode === 'lrt') && v.leftBehind >= RAIL.relief.minLeft) continue; // rail-sized (offerRail)
-      const target = round(v.leftBehind * T.keep, 100);
-      const gap = v.leftBehind - target;
+      if ((line?.mode === 'subway' || line?.mode === 'lrt') && left >= RAIL.relief.minLeft) continue; // rail-sized (offerRail)
+      const target = round(left * T.keep, 100);
+      const gap = left - target;
       const rapid = line && (line.mode === 'subway' || line.mode === 'lrt' || line.mode === 'regional');
-      out.push({ now: v.leftBehind, key: `relief:${id}`, family: 'relief', issuer: rapid ? 'metrolinx' : 'city', line: id, lower: true,
-        title: `Relieve ${line ? line.name : routeName(route)}`, start: v.leftBehind, target, gap, weight: gap,
+      out.push({ now: left, key: `relief:${id}`, family: 'relief', issuer: rapid ? 'metrolinx' : 'city', line: id, lower: true,
+        title: `Relieve ${line ? line.name : routeName(route)}`, start: left, target, gap, weight: gap,
         difficulty: Math.min(5, 1 + Math.round(gap / 8000)) });
     }
     return out;
@@ -1386,13 +1420,14 @@ export class Contracts {
       }
     }
     const R = RAIL.relief;
-    for (const [id, v] of Object.entries(d.lines)) {
+    for (const id of Object.keys(d.lines)) {
       const line = this.rail.lines.find((l) => l.id === id);
-      if (!line || (line.mode !== 'subway' && line.mode !== 'lrt') || v.leftBehind < R.minLeft) continue;
-      const target = round(v.leftBehind * R.keep, 100);
-      const gap = v.leftBehind - target;
-      out.push({ now: v.leftBehind, key: `rail:relief:${id}`, family: 'relief', rail: true, issuer: 'metrolinx', line: id, lower: true,
-        title: `Rapid transit: relieve ${line.name}`, start: v.leftBehind, target, gap, weight: gap,
+      const left = this.typicalLeft(id); // a usual weekday's
+      if (!line || (line.mode !== 'subway' && line.mode !== 'lrt') || left < R.minLeft) continue;
+      const target = round(left * R.keep, 100);
+      const gap = left - target;
+      out.push({ now: left, key: `rail:relief:${id}`, family: 'relief', rail: true, issuer: 'metrolinx', line: id, lower: true,
+        title: `Rapid transit: relieve ${line.name}`, start: left, target, gap, weight: gap,
         typical: (gap / R.perKm) * R.costPerKm, difficulty: Math.min(5, 3 + Math.round(gap / 15000)) });
     }
     return out;

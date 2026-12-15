@@ -7,7 +7,7 @@ import { DEV, Developments, stageText, USES } from './game/developments.js';
 import { LAND, LandValue } from './game/landvalue.js';
 import { Movers } from './map/movers.js';
 import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
-import { formatClock, MAX_SPEED } from './sim/calendar.js';
+import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment } from './ui/panels.js';
 import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
@@ -1020,22 +1020,39 @@ async function boot() {
   const baseNeed = new Map(); // city line → the trains it came with (today's service)
   // A city streetcar line (feedback after M6): its timetable and vehicles, run on its street (no track); the worker
   // keeps its own copy and only takes new trips an hour (closedLines' tph).
-  const surfaceOf = (line) => {
+  const vmOf = (line) => (line.vehicle?.code === 'TTC_BUS' ? 'surfaceBus' : 'streetcar');
+  const surfaceRuns = new Map(); // line → its run (fixed: the street doesn't change)
+  const surfaceRun = (line) => {
     const id = line.id;
-    const vm = line.vehicle?.code === 'TTC_BUS' ? 'surfaceBus' : 'streetcar';
-    const km = (path) => path.reduce((a, p, i) => (i ? a + Math.hypot((p[0] - path[i - 1][0]) * 80470, (p[1] - path[i - 1][1]) * 111130) / 1000 : 0), 0); // m per degree at 43.7°N
-    const lenKm = Math.max(...line.services.map((s) => km(s.path)));
-    const stops = Math.max(...line.services.map((s) => s.stops?.length ?? 2));
-    const run = { mode: 'streetcar', legMin: [(lenKm / 16) * 60], stops: new Array(stops) }; // transit.js MODE: 16 km/h
-    const cap = SURFACE_LIMIT;
+    if (!surfaceRuns.has(id)) {
+      const km = (path) => path.reduce((a, p, i) => (i ? a + Math.hypot((p[0] - path[i - 1][0]) * 80470, (p[1] - path[i - 1][1]) * 111130) / 1000 : 0), 0); // m per degree at 43.7°N
+      const lenKm = Math.max(...line.services.map((s) => km(s.path)));
+      const stops = Math.max(...line.services.map((s) => s.stops?.length ?? 2));
+      const run = { mode: 'streetcar', legMin: [(lenKm / 16) * 60], stops: new Array(stops) }; // transit.js MODE: 16 km/h
+      surfaceRuns.set(id, run);
+      baseNeed.set(id, trainsNeeded(run, tphOf(line.tripsPerHour, null, Infinity)).max);
+    }
+    const run = surfaceRuns.get(id);
     const custom = railService.timetables[id] ?? null;
-    const need = trainsNeeded(run, tphOf(line.tripsPerHour, custom, cap));
-    if (!baseNeed.has(id)) baseNeed.set(id, trainsNeeded(run, tphOf(line.tripsPerHour, null, Infinity)).max);
-    const owned = baseNeed.get(id) + railService.owned(id, vm);
-    const scale = trainScale(need, owned);
-    return { id, run, cap, custom, headways: custom ?? headwaysOf(line.tripsPerHour), native: line.tripsPerHour, need, owned,
-      onOrder: railService.onOrder(id, vm), scale, mode: vm, name: line.name, colour: line.colour, chip: chip(line),
-      managed: !!custom || !!scale, surface: true };
+    return { run, custom, need: trainsNeeded(run, tphOf(line.tripsPerHour, custom, SURFACE_LIMIT)) };
+  };
+  // The vehicles of the surface lines are one pool per kind (streetcars; 12 m buses on the bus-run 503): those the
+  // lines came with plus every one bought. Their needs add up by kind of day and period; short, every line runs the
+  // same share of its timetable (as buses do, network.js shortage()).
+  const surfacePool = (vm) => {
+    const lines = rail.lines.filter((l) => l.mode === 'streetcar' && vmOf(l) === vm);
+    const needs = lines.map((l) => surfaceRun(l).need);
+    const by = Object.fromEntries(KINDS.map((k) => [k, SERVICE_PERIODS.map((_, p) => needs.reduce((t, n) => t + n.by[k][p], 0))]));
+    return { lines, need: { by, max: Math.max(0, ...KINDS.flatMap((k) => by[k])) },
+      owned: lines.reduce((t, l) => t + baseNeed.get(l.id), 0) + railService.pooled(vm), onOrder: railService.pooledOnOrder(vm) };
+  };
+  const surfaceOf = (line) => {
+    const vm = vmOf(line);
+    const { run, custom, need } = surfaceRun(line);
+    const pool = surfacePool(vm);
+    const scale = trainScale(pool.need, pool.owned);
+    return { id: line.id, run, cap: SURFACE_LIMIT, custom, headways: custom ?? headwaysOf(line.tripsPerHour), native: line.tripsPerHour,
+      need, pool, scale, mode: vm, name: line.name, colour: line.colour, chip: chip(line), managed: !!custom || !!scale, surface: true };
   };
   // A GO line (feedback after M6): Metrolinx's timetable, with yours where it runs more often (your trains are
   // paid by the train-hour inside the city, like the line's others), and infill stations built through Change.
@@ -1134,12 +1151,26 @@ async function boot() {
       finance: () => { setTab('finance'); setFinanceSub('fleet'); },
     });
   };
-  const trainRows = () => railIds().map(serviceOf).filter((s) => s && !s.go).map((s) => ({ id: s.id, chip: s.chip, name: s.name, mode: s.mode,
-    owned: s.owned, onOrder: s.onOrder, need: s.need.max }));
+  // A row per line; the surface lines' pools a row each (ordered as 'streetcar', or as the line if it is the pool's only one).
+  const trainRows = () => {
+    const rows = [];
+    const pools = new Set();
+    for (const s of railIds().map(serviceOf)) {
+      if (!s || s.go) continue;
+      if (!s.surface) { rows.push({ id: s.id, chip: s.chip, name: s.name, mode: s.mode, owned: s.owned, onOrder: s.onOrder, need: s.need.max }); continue; }
+      if (pools.has(s.mode)) continue;
+      pools.add(s.mode);
+      const one = s.pool.lines.length === 1;
+      rows.push({ id: one ? s.id : s.mode, chip: one ? s.chip : '', name: one ? s.name : `All ${s.pool.lines.length} streetcar lines`,
+        mode: s.mode, owned: s.pool.owned, onOrder: s.pool.onOrder, need: s.pool.need.max });
+    }
+    return rows;
+  };
+  const fleetFor = (id) => serviceOf(id)?.name ?? (id === 'streetcar' ? 'the streetcar lines' : id);
   const orderTrains = (id, mode, n) => {
     if (!finance.buyTrains(n * TRAINS[mode].price)) return;
     railService.order(id, mode, n);
-    contracts.note(`${n} ${TRAINS[mode].label}${n > 1 ? 's' : ''} ordered for ${serviceOf(id)?.name ?? id}: they arrive in ${TRAINS.leadDays} days.`);
+    contracts.note(`${n} ${TRAINS[mode].label}${n > 1 ? 's' : ''} ordered for ${fleetFor(id)}: they arrive in ${TRAINS.leadDays} days.`);
     showMoney();
     drawFinance();
   };
@@ -1253,7 +1284,7 @@ async function boot() {
   const projectDay = () => {
     // Trains due today arrive.
     const came = railService.day();
-    for (const o of came) contracts.note(`${o.n} ${TRAINS[o.mode].label}${o.n > 1 ? 's' : ''} arrived for ${serviceOf(o.line)?.name ?? o.line}.`);
+    for (const o of came) contracts.note(`${o.n} ${TRAINS[o.mode].label}${o.n > 1 ? 's' : ''} arrived for ${o.mode === 'streetcar' ? 'the streetcar lines' : fleetFor(o.line)}.`);
     if (came.length) { applyNetwork(); drawFinance(); }
     const teamDay = (work) => {
       teamWork = work;
@@ -2083,7 +2114,10 @@ async function boot() {
   // 05:00 on day one in a new game. Saved every few seconds and as the page closes; a hard reset clears it.
   const CLOCK_KEY = 'citydev.clock.v1';
   let clockMinute = null;
-  sim.postMessage({ type: 'clock', minute: Number(localStorage.getItem(CLOCK_KEY)) || null });
+  const savedMinute = Number(localStorage.getItem(CLOCK_KEY)) || null;
+  sim.postMessage({ type: 'clock', minute: savedMinute });
+  // Opened partway through a day, its trips count only from now: contracts don't judge it.
+  if (savedMinute && savedMinute % DAY_MIN > START_MINUTE) contracts.cutShort = Math.floor(savedMinute / DAY_MIN);
   const saveClock = () => { if (clockMinute !== null) localStorage.setItem(CLOCK_KEY, String(Math.floor(clockMinute))); };
   setInterval(saveClock, 5000);
   addEventListener('pagehide', saveClock);

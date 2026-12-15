@@ -13,7 +13,7 @@ const familyLabel = (c) => (c.rail ? `Rapid transit · ${c.family === 'relief' ?
 
 const STATUS = {
   offered: (c) => (c.guided ? `${checks(c.deadline)} once taken` : `Expires in ${checks(c.expiresIn)}`),
-  active: (c) => (c.family === 'event' ? `On ${c.when}` : `${checks(c.checksLeft)} to reach the target${c.streak ? ` · on target ${c.streak} of ${holdOf(c)} days` : ''}`),
+  active: (c) => (c.family === 'event' ? `On ${c.when}` : `${checks(c.checksLeft)} to reach the target${c.streak ? ` · on target ${c.streak} of ${c.family === 'relief' ? 'the last ' : ''}${holdOf(c)} days` : ''}`),
   sustaining: (c) => (c.warned ? 'Below target: one more week to recover' : `Sustaining: ${checks(c.sustainLeft)} left`),
   completed: () => 'Completed',
   failed: (c) => `Failed: ${c.why}`,
@@ -103,7 +103,8 @@ export function renderContracts(el, C, sub, top = '') {
   const items = lists[sub];
   const html = sub === 'standing' ? renderStanding(C) : `${top}${items.length ? items.map((c) => card(C, c)).join('') : `<p class="fin-note">${empty[sub]}</p>`}
     ${sub === 'board' ? `<p class="fin-note">Results are judged at the end of every weekday: a contract is met once it
-      holds its target 3 weekdays in a row (2 for coverage and developments), and paid then. Contracts are judged on
+      holds its target 3 weekdays in a row (2 for coverage and developments; crowding relief, 2 of any 3 in a row, as a
+      line's crowding swings from day to day), and paid then. Contracts are judged on
       outcomes: any service that delivers counts.</p>` : ''}`;
   if (html !== el.drawnHtml) {
     el.innerHTML = html;
@@ -188,7 +189,7 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
     <p class="ct-target">${esc(C.targetText(c))}.</p>
     ${meter(C, c)}
     <dl>
-      ${c.family === 'event' ? '' : `<dt>When the offer came</dt><dd>${C.valueText(c, c.start)}</dd>`}
+      ${c.family === 'event' ? '' : `<dt>${c.family === 'relief' ? 'A usual weekday, when offered' : 'When the offer came'}</dt><dd>${C.valueText(c, c.start)}</dd>`}
       ${c.family === 'commute' ? `<dt>Commuters on that trip</dt><dd>${Math.round(c.commuters).toLocaleString('en-CA')}</dd>${commuteSplit(C, c)}` : ''}
       ${c.family === 'share' ? `<dt>Weekday trips there</dt><dd>${Math.round(c.trips).toLocaleString('en-CA')}</dd>` : ''}
       ${c.family === 'weekend' ? `<dt>Weekend trips there a day</dt><dd>${Math.round(c.trips).toLocaleString('en-CA')}</dd>` : ''}
@@ -205,7 +206,8 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
       <dt class="total">Paid if met</dt><dd class="total">${money(p.total)}</dd>
     </dl>` : `<dl>
       <dt>Reach the target within</dt><dd>${weeksYears(c.deadline)}</dd>
-      <dt>Hold it for</dt><dd>${holdOf(c)} ${c.family === 'weekend' ? 'weekend days' : 'weekdays'} in a row</dd>
+      <dt>Hold it for</dt><dd>${c.family === 'relief' ? `${Math.ceil(holdOf(c) / 2)} of any ${holdOf(c)} weekdays in a row`
+        : `${holdOf(c)} ${c.family === 'weekend' ? 'weekend days' : 'weekdays'} in a row`}</dd>
       <dt>Advance, on taking</dt><dd>${money(p.advance)}</dd>
       <dt>On holding the target</dt><dd>${money(p.total - p.advance)}<small> + up to ${money(Math.round(p.total * TUNING.split.sustain * 0.5))} for beating it</small></dd>
       <dt class="total">In all</dt><dd class="total">${money(p.total)}</dd>

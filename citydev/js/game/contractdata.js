@@ -105,7 +105,8 @@ export const TUNING = {
   coverage: { walkM: 400, maxHeadway: 10, minResidents: 8000, below: 55 }, // %; frequent = every 10 min or better
   commute: { minPeople: 400, minCarShare: 0.35, minKm: 3, amFrom: 5, amTo: 9, share: 0.2, minGap: 100 },
   share: { minTrips: 20000, below: 0.35 },
-  relief: { minLeft: 3000, keep: 0.5 },
+  // (a line's usual weekday: the median of the last `days` weekdays, as one day swings a lot with bunching)
+  relief: { minLeft: 3000, keep: 0.5, days: 5 },
   // Gateways (M6 stage 6): road crossings by side of the city; a side with this many people driving in a weekday
   // gets offers to cut that by `cut`.
   gateway: {
@@ -147,7 +148,8 @@ export const STANDING = {
 };
 
 // Daily judging (feedback after M6): a held contract is met once its target holds this many measured days in a
-// row (weekdays; a weekend contract, weekend days), then paid the rest at once. Deadlines still count weeks.
+// row (weekdays; a weekend contract, weekend days), then paid the rest at once. Deadlines still count weeks. Crowding
+// relief is held on the median of its last 3 weekdays instead (2 of 3 under the target): a line's count swings.
 export const HOLD = { days: 3, easy: 2, easyFamilies: ['coverage', 'partner', 'connect', 'civic'], weekend: 2 };
 export const holdOf = (c) => (c.family === 'weekend' ? HOLD.weekend : HOLD.easyFamilies.includes(c.family) ? HOLD.easy : HOLD.days);
 
