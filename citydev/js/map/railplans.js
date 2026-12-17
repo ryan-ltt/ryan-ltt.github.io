@@ -2,6 +2,8 @@
 // stations; the plan being drawn on top, by grade (surface solid, elevated with a dark edge, tunnel dashed),
 // red where there is a problem, with its stations, names and interchange links.
 
+import { CONNECTOR_OUTLINE, CONNECTOR_WIDTH } from './layers.js';
+
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const width = (extra = 0) => ['interpolate', ['exponential', 1.4], ['zoom'], ...[[9, 1.6], [12, 3.4], [14, 6], [17, 11]]
   .flatMap(([z, w]) => [z, w + extra])];
@@ -50,6 +52,15 @@ export function addPlanLayers(map, before) {
     layout: { 'line-cap': 'butt', 'line-join': 'round' },
     paint: { 'line-pattern': 'works-hatch', 'line-width': width(2.5) },
   }, before);
+  // Joined interchanges' connectors, as the city's (layers.js station-connectors).
+  map.addLayer({
+    id: 'works-connectors-outline', type: 'line', source: 'works', minzoom: 9.5, filter: ['==', ['get', 'state'], 'connector'],
+    layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2f2a24', 'line-width': CONNECTOR_OUTLINE },
+  }, before);
+  map.addLayer({
+    id: 'works-connectors', type: 'line', source: 'works', minzoom: 9.5, filter: ['==', ['get', 'state'], 'connector'],
+    layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': CONNECTOR_WIDTH },
+  }, before);
   // Stations of opened lines, extensions and infill stations (the city's own come from rail.json).
   map.addLayer({
     id: 'works-stations', type: 'circle', source: 'works', filter: ['==', ['get', 'state'], 'station'],
@@ -58,7 +69,7 @@ export function addPlanLayers(map, before) {
   }, before);
   // …and their names, as the city's stations have theirs (layers.js station-labels).
   map.addLayer({
-    id: 'works-names', type: 'symbol', source: 'works', minzoom: 12.5, filter: ['==', ['get', 'state'], 'station'],
+    id: 'works-names', type: 'symbol', source: 'works', minzoom: 12.5, filter: ['all', ['==', ['get', 'state'], 'station'], ['!', ['get', 'joined']]],
     layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'],
       'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10.5, 15, 13],
       'text-variable-anchor': ['left', 'right', 'top', 'bottom'],
@@ -242,6 +253,6 @@ function hatch() {
 export const WORKS_STATIONS = 'works-stations';
 export function setWorks(map, items) {
   map.getSource('works')?.setData({ type: 'FeatureCollection', features: items.flatMap((x) => (x.point
-    ? [point(x.point, { state: x.state, id: x.id, name: x.name ?? '', line: x.line })]
+    ? [point(x.point, { state: x.state, id: x.id, name: x.name ?? '', line: x.line, joined: !!x.joined })] // (joined: named by its interchange's other station)
     : x.coords.length > 1 ? [line(x.coords, { state: x.state, colour: x.colour })] : [])) });
 }

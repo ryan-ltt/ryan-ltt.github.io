@@ -364,11 +364,18 @@ function distToSeg(p, a, b) {
 }
 
 // The panel for a saved plan (not being edited).
-// onRename(j, name): a new station renamed (plan.stations[j]).
-export function showPlan(panel, p, ev, { onEdit, onClose, onRename }) {
+// onRename(j, name): a new station renamed (plan.stations[j]). join(k): the interchange choice for its k-th station
+// ({joined: name of the interchange or null, label, on}), or null.
+export function showPlan(panel, p, ev, { onEdit, onClose, onRename, join }) {
   const M = RAIL_MODES[p.mode];
-  const names = `<ol class="station-list">${ev.stations.map((s) => (s.terminal ? `<li>${esc(s.name)} <span class="soft">(existing)</span></li>`
-    : `<li><input class="name-edit small" data-j="${s.j}" value="${esc(s.name)}" aria-label="Station name" title="Rename this station"></li>`)).join('')}</ol>`;
+  const joins = ev.stations.map((s, k) => (s.terminal ? null : join?.(k) ?? null));
+  const names = `<ol class="station-list">${ev.stations.map((s, k) => {
+    if (s.terminal) return `<li>${esc(s.name)} <span class="soft">(existing)</span></li>`;
+    const J = joins[k];
+    const btn = J ? ` <button class="link-btn" data-join="${k}">${esc(J.label)}</button>` : '';
+    return J?.joined ? `<li>${esc(J.joined)} <span class="soft">(interchange)</span>${btn}</li>`
+      : `<li><input class="name-edit small" data-j="${s.j}" value="${esc(s.name)}" aria-label="Station name" title="Rename this station">${btn}</li>`;
+  }).join('')}</ol>`;
   panel.innerHTML = `
     <button class="close back">Back</button>
     <h2>${planChip(p)} ${esc(planName(p))}</h2>
@@ -384,6 +391,7 @@ export function showPlan(panel, p, ev, { onEdit, onClose, onRename }) {
   panel.querySelector('.close').onclick = onClose;
   panel.querySelector('[data-act="edit"]').onclick = onEdit;
   panel.querySelectorAll('.station-list input').forEach((el) => nameField(el, (name) => onRename?.(Number(el.dataset.j), name)));
+  panel.querySelectorAll('.station-list [data-join]').forEach((b) => { b.onclick = () => joins[Number(b.dataset.join)].on(); });
 }
 
 // A name typed in a field: kept on Enter or leaving it (empty: as it was), Escape puts it back.

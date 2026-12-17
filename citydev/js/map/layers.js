@@ -183,7 +183,7 @@ export function addRail(map, rail) {
   }
 
   // Interchange connectors: a white band with a dark outline joining a station's markers.
-  const connectorWidth = zoomCurve(WIDTH_STOPS.subway, (w) => w * 0.9);
+  const connectorWidth = CONNECTOR_WIDTH;
   map.addLayer({
     id: 'station-connectors-outline',
     type: 'line',
@@ -192,7 +192,7 @@ export function addRail(map, rail) {
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
       'line-color': '#2f2a24',
-      'line-width': zoomCurve(WIDTH_STOPS.subway, (w) => w * (0.9 + 2 * PILL_STROKE)),
+      'line-width': CONNECTOR_OUTLINE,
     },
   });
   map.addLayer({
@@ -261,4 +261,7 @@ export function highlightLine(map, lineId) {
 }
 
 export const STATION_LAYERS = ['station-markers', 'station-connectors'];
+// (also joined stations' connectors: railplans.js)
+export const CONNECTOR_WIDTH = zoomCurve(WIDTH_STOPS.subway, (w) => w * 0.9);
+export const CONNECTOR_OUTLINE = zoomCurve(WIDTH_STOPS.subway, (w) => w * (0.9 + 2 * PILL_STROKE));
 export { LINE_LAYERS };

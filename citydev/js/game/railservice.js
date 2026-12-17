@@ -313,16 +313,17 @@ export class RailService {
     this.timetables = {}; // line id (or a new line's plan id) → headways {kind: [per period]}
     this.bought = {}; // `${id}:${mode}` → trains bought for that line, beyond what a city line had (surface vehicles: pooled)
     this.orders = []; // [{line, mode, n, days}] trains on order, days to delivery
+    this.joined = {}; // station id → the station it was joined to as one interchange (main.js join)
     try {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null');
-      if (s) Object.assign(this, { lines: s.lines ?? {}, timetables: s.timetables ?? {}, bought: s.bought ?? {}, orders: s.orders ?? [] });
+      if (s) Object.assign(this, { lines: s.lines ?? {}, timetables: s.timetables ?? {}, bought: s.bought ?? {}, orders: s.orders ?? [], joined: s.joined ?? {} });
     } catch (e) {
       console.warn('Could not read the saved rail service', e);
     }
   }
 
   save() {
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders}));
+    localStorage.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders, joined: this.joined }));
   }
 
   st(id) {

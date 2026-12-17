@@ -333,17 +333,23 @@ export function updateVehicle(panel, m, now, onPick) {
 
 // A station the player added (a new line's, an extension's or an infill station): its name, which can be changed,
 // its line, and live numbers as for the city's stations.
-export function showNewStation(panel, name, line, { onRename, onPickLine, onClose }, nameField) {
+// A station you built: its lines (more than one once joined as an interchange), its name (fixed when it joined a
+// city station: onRename null) and the interchange choices, joins: [{label, on}].
+export function showNewStation(panel, name, lines, { onRename, onPickLine, onClose, joined, joins }, nameField) {
   panel.innerHTML = `
     <button class="close back">Back</button>
-    <h2><input class="name-edit" value="${esc(name)}" aria-label="Station name" title="Rename this station"></h2>
-    <div class="kind">New station</div>
-    <div class="lines"><button data-line="${line.id}" title="${esc(line.name)}">${chip(line)}</button></div>
+    <h2>${onRename ? `<input class="name-edit" value="${esc(name)}" aria-label="Station name" title="Rename this station">` : esc(name)}</h2>
+    <div class="kind">${joined ? 'Interchange' : 'New station'}</div>
+    <div class="lines">${lines.map((l) => `<button data-line="${l.id}" title="${esc(l.name)}">${chip(l)}</button>`).join('')}</div>
+    ${joins.length ? `<div class="note">${joined ? 'Joined as one station: riders change lines here without a walk.'
+      : 'Another line\'s station is close by: riders walk between them. Joined, they are one station.'}</div>
+    <div class="actions">${joins.map((j, k) => `<button data-join="${k}">${esc(j.label)}</button>`).join('')}</div>` : ''}
     ${STOP_LIVE}`;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
-  panel.querySelector('.lines button').onclick = () => onPickLine(line.id);
-  nameField(panel.querySelector('.name-edit'), onRename);
+  panel.querySelectorAll('.lines button').forEach((b) => { b.onclick = () => onPickLine(b.dataset.line); });
+  panel.querySelectorAll('[data-join]').forEach((b) => { b.onclick = () => joins[Number(b.dataset.join)].on(); });
+  if (onRename) nameField(panel.querySelector('.name-edit'), onRename);
 }
 
 export function hidePanel(panel) {

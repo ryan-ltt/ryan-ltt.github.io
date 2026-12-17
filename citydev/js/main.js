@@ -267,12 +267,21 @@ async function boot() {
     const name = stationNameOf(id);
     if (name === null) return;
     clear();
-    const p = plans.get(lineId);
-    const line = p ? { id: p.id, ref: p.ref, mode: p.mode, colour: p.colour, name: planName(p) } : linesById[lineId];
+    const group = groupOf(id);
+    const lineIds = [...new Set([lineId, ...group.flatMap((x) => stationInfo(x)?.lines ?? [])])].filter((l) => plans.get(l) || linesById[l]);
     highlightLine(map, linesById[lineId] ? lineId : null);
-    showNewStation(panel, name, line, { onRename: (n) => renameStation(id, n), onClose: clear,
-      onPickLine: (l) => (linesById[l] ? selectLine(l) : selectPlan(l)) }, nameField);
-    openStop = id;
+    const again = () => selectNewStation(id, lineId);
+    const joins = [
+      ...(group.length > 1 ? [{ label: 'Separate this station', on: () => { separate(id); again(); } }] : []),
+      ...joinable(id).map((b) => ({ label: `Join as interchange with ${b.name}`, on: () => { join(id, b.id); again(); } })),
+    ];
+    showNewStation(panel, name, lineIds.map(lineObj), { onRename: stationsById[canonOf(id)] ? null : (n) => renameStation(id, n), onClose: clear,
+      onPickLine: (l) => (linesById[l] ? selectLine(l) : selectPlan(l)), joined: group.length > 1, joins }, nameField);
+    openStop = canonOf(id); // (the simulation knows a joined station by its interchange's id)
+  };
+  const lineObj = (lid) => {
+    const p = plans.get(lid);
+    return p ? { id: p.id, ref: p.ref, mode: p.mode, colour: p.colour, name: planName(p) } : linesById[lid];
   };
   const stationRef = (id) => {
     const m = /^(.+?)(:|s)(\d+)$/.exec(id);
@@ -283,10 +292,89 @@ async function boot() {
     const s = p.kind === 'change' ? null : evalOf(p).stations[k];
     return s && !s.terminal ? { p, s: p.stations[s.j] } : null;
   };
-  const stationNameOf = (id) => { const r = stationRef(id); return r ? (r.s ?? r.add).name : null; };
+  const ownName = (id) => { const r = stationRef(id); return r ? (r.s ?? r.add).name : null; };
+  // A station you built, by its name: its interchange's, once joined.
+  const stationNameOf = (id) => (ownName(id) === null ? null : stationInfo(canonOf(id))?.name ?? ownName(id));
+
+  // ---------------- interchanges you join (user's ask, after M6): a station you built and another line's station
+  // within JOIN_M become one station: one stop in the simulation (no walk between them), one name, every line.
+  // railService.joined: {station id: the station it joined}. The older station is kept, with its name: a city
+  // station, else the one whose project started first.
+  const JOIN_M = 150;
+  const canonOf = (id) => {
+    let x = id;
+    for (let i = 0; i < 8 && railService.joined[x]; i++) x = railService.joined[x];
+    return x;
+  };
+  const groupOf = (id) => {
+    const c = canonOf(id);
+    return [c, ...Object.keys(railService.joined).filter((k) => k !== c && canonOf(k) === c)];
+  };
+  // A city station, or one of a plan's: {id, name, lon, lat, lines, p}, or null.
+  const stationInfo = (id) => {
+    const c = stationsById[id];
+    if (c) return { id, name: c.name, lon: c.lon, lat: c.lat, lines: c.lines, p: null };
+    const r = stationRef(id);
+    if (!r) return null;
+    const at = r.add ?? evalOf(r.p).stations[Number(/\d+$/.exec(id)[0])];
+    const line = r.p.kind === 'change' ? r.p.line : r.p.extend ? r.p.extend.line : r.p.id;
+    return { id, name: (r.s ?? r.add).name, lon: at.lon, lat: at.lat, lines: [line], p: r.p };
+  };
+  // The stations a plan adds (built or not).
+  const stationIdsOf = (p) => (p.kind === 'change' ? (p.change.add ?? []).map((_, i) => `${p.id}s${i}`)
+    : evalOf(p).stations.map((s, k) => (s.terminal ? null : `${p.id}:${k}`)).filter(Boolean));
+  const age = (id) => (stationsById[id] ? -1 : stationInfo(id)?.p?.project?.order ?? Infinity);
+  // Other lines' stations within JOIN_M of a station you built, not in its interchange already.
+  const joinable = (id) => {
+    const a = stationInfo(id);
+    if (!a) return [];
+    const group = groupOf(id);
+    const lines = new Set(group.flatMap((x) => stationInfo(x)?.lines ?? []));
+    const cityKept = !!stationsById[canonOf(id)];
+    const near = (b) => Math.hypot((b.lon - a.lon) * 80470, (b.lat - a.lat) * 111130) <= JOIN_M;
+    const all = [...rail.stations.map((s) => s.id), ...plans.plans.flatMap(stationIdsOf)];
+    return all.map(stationInfo).filter((b) => b && !group.includes(b.id) && !b.lines.some((l) => lines.has(l))
+      && !(cityKept && stationsById[canonOf(b.id)]) && near(b))
+      .filter((b, i, xs) => xs.findIndex((x) => canonOf(x.id) === canonOf(b.id)) === i);
+  };
+  // Where a joined station's connector meets the station it joined: its marker nearest, for a city station.
+  const joinPoint = (c, d) => {
+    const ms = stationsById[c]?.markers;
+    if (ms?.length) {
+      const m = ms.reduce((a, b) => (Math.hypot(b.lon - d.lon, b.lat - d.lat) < Math.hypot(a.lon - d.lon, a.lat - d.lat) ? b : a));
+      return [m.lon, m.lat];
+    }
+    const info = stationInfo(c);
+    return [info.lon, info.lat];
+  };
+  const joinsChanged = () => {
+    railService.save();
+    drawPlans(selected ? { selected } : {});
+    syncWorks();
+    applyNetwork();
+    listPlans();
+  };
+  const join = (a, b) => {
+    const [ca, cb] = [canonOf(a), canonOf(b)];
+    if (age(cb) <= age(ca)) railService.joined[ca] = cb; else railService.joined[cb] = ca;
+    joinsChanged();
+  };
+  // A station leaves its interchange; the others stay joined (the oldest of them kept, if it was the kept one).
+  const separate = (id) => {
+    const J = railService.joined;
+    const direct = Object.keys(J).filter((k) => J[k] === id);
+    delete J[id];
+    if (direct.length) {
+      const keep = direct.sort((x, y) => age(x) - age(y))[0];
+      delete J[keep];
+      for (const k of direct) if (k !== keep) J[k] = keep;
+    }
+    joinsChanged();
+  };
   // A new station renamed: in its plan (and, for an infill station already open, in the line's finished changes),
   // then on the map and in the simulation.
   const renameStation = (id, name) => {
+    id = canonOf(id); // (a joined station is named by its interchange)
     const r = stationRef(id);
     if (!r) return;
     (r.s ?? r.add).name = name;
@@ -307,7 +395,7 @@ async function boot() {
   };
   const vehicleLine = (id) => {
     const r = linesById[id] ? null : network.get(id);
-    return r ? { id: r.id, ref: r.ref, name: routeName(r), mode: 'bus', colour: r.colour } : linesById[id];
+    return r ? { id: r.id, ref: r.ref, name: routeName(r), mode: 'bus', colour: r.colour } : linesById[id] ?? (plans.get(id) ? lineObj(id) : null);
   };
 
   // Zones are named after the nearest station within 1 km.
@@ -845,7 +933,14 @@ async function boot() {
     if (p.kind === 'change') {
       showChange(panel, p, lineFor(p.line), ev, changeName(p), { onEdit: () => editPlan(p.id), onClose: clear, busInfo });
     } else {
+      const redraw = () => renderPlanPanel(p);
       showPlan(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear,
+        join: (k) => {
+          const id = `${p.id}:${k}`;
+          if (groupOf(id).length > 1) return { joined: stationNameOf(id), label: 'Separate', on: () => { separate(id); redraw(); } };
+          const b = joinable(id)[0];
+          return b ? { joined: null, label: `Join with ${b.name}`, on: () => { join(id, b.id); redraw(); } } : null;
+        },
         onRename: (j, name) => {
           p.stations[j].name = name;
           planEvals.delete(p.id);
@@ -1243,6 +1338,17 @@ async function boot() {
       const tph_ = s.go ? goTph(s.native, s.custom, s.cap) : tphOf(s.native, s.custom ?? (s.native ? null : s.headways), s.cap, s.scale);
       lines.push(...railDefs(id, s.name, s.colour, s.run, tph_, ranges));
     }
+    // Joined stations: one stop, the interchange's (its id, name and place).
+    if (Object.keys(railService.joined).length) {
+      for (const def of lines) {
+        def.stops = (def.stops ?? []).map((d) => {
+          const c = canonOf(d.id);
+          const info = c !== d.id && stationInfo(c);
+          return info ? { id: c, name: info.name, lon: info.lon, lat: info.lat } : d;
+        });
+        for (const sv of def.services) sv.stops = sv.stops.map(([s, m]) => [canonOf(s), m]);
+      }
+    }
     finance.newStationsYear = upkeep;
     builtStations = extra.map((d) => [d.lon, d.lat]);
     planCtx.stations = [...ctxStations, ...[...extra, ...stops].filter((d) => !ctxStations.some((c) => c.id === d.id))];
@@ -1332,7 +1438,13 @@ async function boot() {
     // Stations of opened lines and extensions, and infill stations.
     for (const id of railIds()) {
       const s = serviceOf(id);
-      if (s && !s.surface) for (const d of s.run.stopDefs) items.push({ state: 'station', point: [d.lon, d.lat], id: d.id, name: d.name, line: id });
+      if (s && !s.surface) {
+        for (const d of s.run.stopDefs) {
+          const c = canonOf(d.id);
+          items.push({ state: 'station', point: [d.lon, d.lat], id: d.id, name: c === d.id ? d.name : stationInfo(c)?.name, line: id, joined: c !== d.id });
+          if (c !== d.id) items.push({ state: 'connector', coords: [joinPoint(c, d), [d.lon, d.lat]] });
+        }
+      }
     }
     setWorks(map, items);
     const key = JSON.stringify(sites);
@@ -2354,7 +2466,7 @@ async function boot() {
     } else if (m.type === 'vehicle') {
       if (m.id === openVehicle && !building()) {
         if (vehicleShown !== m.id && !m.gone) {
-          showVehicle(panel, m.id, vehicleLine(m.line), (id) => (linesById[id] ? selectLine(id) : selectBus(id)), clear);
+          showVehicle(panel, m.id, vehicleLine(m.line), (id) => (linesById[id] ? selectLine(id) : plans.get(id) ? selectPlan(id) : selectBus(id)), clear);
           vehicleShown = m.id;
         }
         if (vehicleShown === m.id) updateVehicle(panel, m, clockMinute, selectVehicle);
