@@ -70,6 +70,7 @@ if (sessionStorage.getItem('citydev.reset')) {
   sessionStorage.removeItem('citydev.reset');
   const keep = new Set(['citydev.settings.v1', 'citydev.legend.open']);
   for (const k of Object.keys(localStorage)) if (k.startsWith('citydev.') && !keep.has(k)) localStorage.removeItem(k);
+  indexedDB.deleteDatabase('citydev'); // the day so far (below, saveDay)
 }
 
 async function boot() {
@@ -740,6 +741,7 @@ async function boot() {
 
   // ---------------- the player's bus routes (M3): listed in the dock, drawn under the rail, edited in place
   let sim = null;
+  let saveDay = null; // (the day so far, saved: see saveClock)
   let contracts = null; // set up below
   // The Arcs tab's elements and subtab (drawArcs, below).
   const arcsList = document.getElementById('arcs-list');
@@ -2401,6 +2403,31 @@ async function boot() {
   const saveClock = () => { if (clockMinute !== null) localStorage.setItem(CLOCK_KEY, String(Math.floor(clockMinute))); };
   setInterval(saveClock, 5000);
   addEventListener('pagehide', saveClock);
+  // The day so far (the worker's trips and ledger: worker.js daySnapshot), saved with the clock in IndexedDB (a few MB,
+  // too much for localStorage): reopened the same day, the worker takes it back and contracts judge the day whole
+  // (player's report, 2026-12-17). Saving starts once it is back, so an empty day never overwrites it.
+  const dayDB = new Promise((res) => {
+    try {
+      const r = indexedDB.open('citydev', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => res(null);
+    } catch { res(null); }
+  });
+  const dayStore = (mode) => dayDB.then((db) => db?.transaction('kv', mode).objectStore('kv'));
+  saveDay = (m) => dayStore('readwrite').then((s) => s?.put(m, 'day')).catch((e) => console.warn('Could not save the day', e));
+  dayStore('readonly').then((s) => new Promise((res) => {
+    if (!s) return res(null);
+    const q = s.get('day');
+    q.onsuccess = () => res(q.result ?? null);
+    q.onerror = () => res(null);
+  })).catch(() => null).then((day) => {
+    if (day && savedMinute && day.day === Math.floor(savedMinute / DAY_MIN)) {
+      sim.postMessage({ type: 'restoreDay', day });
+      if (day.whole) contracts.cutShort = null; // (a day itself opened partway through stays cut short)
+    }
+    setInterval(() => sim.postMessage({ type: 'daySnapshot' }), 5000);
+  });
   // People already in developments move back in before the first day is planned.
   sim.postMessage({ type: 'develop', devs: developments.list.filter((d) => d.state === 'open').map((d) => developments.target(d)) });
   // The fare policy from the start. A change left waiting for midnight is in effect at once after a reload (the
@@ -2517,6 +2544,8 @@ async function boot() {
       landValue.setAccess(m, plannedStations());
       contracts.setReach(m.centres);
       if (density === 'value' || density === 'valueChange') setLandValue(map, landValue);
+    } else if (m.type === 'day') {
+      saveDay?.({ ...m, whole: contracts.cutShort !== m.day });
     } else if (m.type === 'trips') {
       contracts.onTrips(m);
       if (density === 'stranded') setStranded(map, contracts.stranded);

@@ -175,6 +175,11 @@ const WORK_PURPOSE = 1; // trips.js PURPOSES
 let pendingFares = null; // a fare policy waiting for midnight (SPEC §8.1)
 let lastMinute = START_MINUTE; // for vehicle-hours
 let modesToday = new Float64Array(MODES.length);
+// The day so far, saved by the game (main.js, IndexedDB) so a reload mid-day carries on with it (player's report,
+// 2026-12-17: contracts skipped the day): its trips for contracts, fares and the lines' riders, crowding and hours.
+// The lines' part is kept by line id (the network is rebuilt on load) and added to the day's ledger.
+let restored = null; // {day, lines: {id: {boardings, leftBehind, vh}}}
+let pendingRestore = null; // sent before the city was ready
 // Roads: learned car times per kind of day and period, last occurrence's car flows, this occurrence's.
 let roads;
 let works = []; // construction sites closing road lanes (the 'works' message)
@@ -286,6 +291,7 @@ async function boot() {
   for (let i = 0; i < A.n; i++) where[i] = A.zone[i];
   today = Math.floor(minute / DAY_MIN);
   money = newMoney();
+  if (pendingRestore) { restoreDay(pendingRestore); pendingRestore = null; }
   lastMinute = minute;
   travel.counts = new TripCounts(A.home.length);
   if (pendingFares) { travel.fares = pendingFares; pendingFares = null; }
@@ -1318,6 +1324,7 @@ function signalsForMap(P) {
 function hoursByLine() {
   const out = {};
   net.lines.forEach((l, i) => { if (money.vh[i]) out[l.id] = (out[l.id] ?? 0) + money.vh[i] / 60; });
+  if (restored?.day === today) for (const [id, r] of Object.entries(restored.lines)) if (r.vh) out[id] = (out[id] ?? 0) + r.vh / 60;
   return out;
 }
 
@@ -1329,6 +1336,13 @@ function postLedger(day) {
     o.boardings += trains.boardings[i] ?? 0;
     o.leftBehind += trains.leftBehind[i] ?? 0;
   });
+  if (restored?.day === day) {
+    for (const [id, r] of Object.entries(restored.lines)) {
+      const o = (lines[id] ??= { boardings: 0, leftBehind: 0 });
+      o.boardings += r.boardings;
+      o.leftBehind += r.leftBehind;
+    }
+  }
   // Where along each line people were left behind (feedback after M6): by direction (named for its last stop),
   // the stops in order with how many were first left there; a line's versions and branches merge by name.
   net.services.forEach((s, v) => {
@@ -1351,6 +1365,37 @@ function postLedger(day) {
   });
   postMessage({ type: 'ledger', day, kind: kindOf(day * DAY_MIN), fares: money.fares, trips: money.trips, vehicleHours: hoursByLine(),
     capped: travel.counts.capped((travel.fares ?? normalizeFares()).cap) * K, lines });
+}
+
+// The day so far, for the game to save: everything restoreDay takes back.
+function daySnapshot() {
+  const lines = {};
+  const add = (id, b, l, vh) => {
+    const o = (lines[id] ??= { boardings: 0, leftBehind: 0, vh: 0 });
+    o.boardings += b;
+    o.leftBehind += l;
+    o.vh += vh;
+  };
+  net.lines.forEach((l, i) => add(l.id, trains.boardings[i] ?? 0, trains.leftBehind[i] ?? 0, money.vh[i] ?? 0));
+  if (restored?.day === today) for (const [id, r] of Object.entries(restored.lines)) add(id, r.boardings, r.leftBehind, r.vh);
+  return { day: today, trips: tripLog.copy(), devs: [...devTrips], events: [...eventTrips], gates: gateIn ? [...gateIn] : null,
+    fares: money.fares, paid: money.trips, modes: [...modesToday], lines };
+}
+
+function restoreDay(s) {
+  if (s.day !== today) return;
+  tripLog.append(s.trips);
+  const merge = (map, rows) => { for (const [k, [a, b]] of rows) { const v = map.get(k) ?? [0, 0]; v[0] += a; v[1] += b; map.set(k, v); } };
+  merge(devTrips, s.devs);
+  merge(eventTrips, s.events);
+  if (s.gates) {
+    gateIn ??= new Float64Array(2 * city.gateways.length);
+    s.gates.forEach((v, i) => { if (i < gateIn.length) gateIn[i] += v; });
+  }
+  money.fares += s.fares;
+  money.trips += s.paid;
+  s.modes.forEach((v, i) => { modesToday[i] += v; });
+  restored = { day: s.day, lines: s.lines };
 }
 
 // The day's finished trips (triplog.js), K people each.
@@ -1376,6 +1421,12 @@ function presence() {
 onmessage = (e) => {
   const m = e.data;
   if (m.type === 'clock') clockSet(m.minute);
+  if (m.type === 'restoreDay') { if (money) restoreDay(m.day); else pendingRestore = m.day; }
+  if (m.type === 'daySnapshot' && money && trains) {
+    const s = daySnapshot();
+    postMessage({ type: 'day', ...s }, [s.trips.from.buffer, s.trips.to.buffer, s.trips.mode.buffer, s.trips.purpose.buffer,
+      s.trips.hour.buffer, s.trips.min.buffer]);
+  }
   if (m.type === 'speed') speed = m.value;
   if (m.type === 'pause') paused = m.value;
   if (m.type === 'settings') {

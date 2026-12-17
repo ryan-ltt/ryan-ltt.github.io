@@ -39,6 +39,20 @@ export class TripLog {
     this.min[i] = Math.min(65535, Math.round(minutes));
   }
 
+  // Rows saved earlier in the day (a reload mid-day: main.js), added as they were.
+  append(t) {
+    while (this.n + t.n > this.from.length) this.alloc(this.from.length * 2);
+    for (const k of ['from', 'to', 'mode', 'purpose', 'hour', 'min']) this[k].set(t[k].subarray(0, t.n), this.n);
+    this.n += t.n;
+  }
+
+  // The day's rows so far, copied (saved with the game), the log kept.
+  copy() {
+    const n = this.n;
+    return { n, from: this.from.slice(0, n), to: this.to.slice(0, n), mode: this.mode.slice(0, n),
+      purpose: this.purpose.slice(0, n), hour: this.hour.slice(0, n), min: this.min.slice(0, n) };
+  }
+
   // The day's rows as their own arrays (to transfer), and a fresh log at the same size.
   take() {
     const n = this.n;
