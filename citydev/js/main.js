@@ -1,6 +1,7 @@
 // CityDev: the Toronto map with the inherited rail network, the zones, and the people simulation (in a worker).
 
 import { loadBasemapStyle } from './map/basemap.js';
+import { setTheme, themeMap, themeStyle } from './map/theme.js';
 import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, STATION_LAYERS } from './map/layers.js';
 import { addZones, DENSITY_MODES, densityInfo, refreshZones, selectZone, setDensity, setLandValue, setPresence, setStranded, zoneAt } from './map/zones.js';
 import { DEV, Developments, stageText, USES } from './game/developments.js';
@@ -73,7 +74,7 @@ if (sessionStorage.getItem('citydev.reset')) {
 
 async function boot() {
   const [style, rail, boundary, zones, track] = await Promise.all([
-    loadBasemapStyle(),
+    loadBasemapStyle().then(themeStyle),
     loadJSON('data/toronto/rail.json'),
     loadJSON('data/toronto/boundary.geojson'),
     loadJSON('data/toronto/zones.json'),
@@ -105,6 +106,7 @@ async function boot() {
     attributionControl: { compact: true, customAttribution: ['Transit: OpenStreetMap, TTC / Metrolinx GTFS',
       'Buildings: City of Toronto 3D Massing. Contains information licensed under the Open Government Licence – Toronto'] },
   });
+  themeMap(map); // dark mode: our layers drawn in the theme too
   map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'bottom-right');
   // 2D / 3D: a map control above the zoom buttons (V).
   const viewBtn = document.createElement('button');
@@ -1430,7 +1432,7 @@ async function boot() {
 
   // ---------------- the Settings tab: choices about the game itself, kept in this browser
   const SETTINGS_KEY = 'citydev.settings.v1';
-  const settings = { dest: 'time', frames: 20, look: 'simple', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+  const settings = { dest: 'time', frames: 20, look: 'simple', theme: 'system', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
   // How often the simulation sends where everyone is to the map (it draws every screen refresh between them): more
   // often keeps stops, red lights and boarding exact at high speed; less often is lighter on the computer.
   const FRAME_RATES = [
@@ -1488,6 +1490,27 @@ async function boot() {
     drawLook();
   };
   setDevLook(map, settings.look === 'detailed');
+  // Light or dark (index.html sets it before the page draws); "As your computer" follows it when it changes.
+  const THEMES = [
+    ['system', 'As your computer', 'Light or dark as your computer is set, changing with it.'],
+    ['light', 'Light', 'Warm paper.'],
+    ['dark', 'Dark', 'A dark map and panels; lines, stations and vehicles keep their colours.'],
+  ];
+  const themeEl = document.getElementById('settings-theme');
+  const drawTheme = () => {
+    themeEl.innerHTML = THEMES.map(([id, label, note]) => `<button class="tool-card" data-theme="${id}" aria-pressed="${settings.theme === id}">
+      <b>${label}</b><span>${note}</span></button>`).join('');
+  };
+  themeEl.onclick = (e) => {
+    const b = e.target.closest('[data-theme]');
+    if (!b || b.dataset.theme === settings.theme) return;
+    settings.theme = b.dataset.theme;
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    setTheme(settings.theme, map);
+    drawTheme();
+  };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (settings.theme === 'system') setTheme('system', map); });
+  drawTheme();
   drawFrames();
   drawSettings();
   drawLook();

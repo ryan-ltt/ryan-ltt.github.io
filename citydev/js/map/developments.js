@@ -207,7 +207,7 @@ export function addDevelopments(map) {
     paint: { 'circle-radius': 6, 'circle-color': COLOUR.crane, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
   map.addLayer({ id: 'dev-label', type: 'symbol', source: 'dev-signs', minzoom: 13,
     layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.2], 'text-anchor': 'top' },
-    paint: { 'text-color': '#6b5530', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
+    paint: { 'text-color': '#6b5530', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.5 } });
   map.addLayer(detailLayer(), before); // after the 3D buildings (sharing their depth), under the labels
   applyLook(map);
 }

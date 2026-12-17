@@ -6,6 +6,13 @@
   <title>CityDev · Toronto</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.7.0/dist/maplibre-gl.css">
   <link rel="stylesheet" href="citydev.css">
+  <script>
+    // Dark mode before anything draws (Settings → Display → Theme; js/map/theme.js keeps it after).
+    try {
+      const t = JSON.parse(localStorage.getItem('citydev.settings.v1') || '{}').theme || 'system';
+      if (t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.dataset.theme = 'dark';
+    } catch (e) {}
+  </script>
   <script src="https://unpkg.com/maplibre-gl@5.7.0/dist/maplibre-gl.js"></script>
 </head>
 <body>
@@ -135,6 +142,8 @@
         <div id="settings-dest"></div>
       </div>
       <div data-subpane="display" hidden>
+        <div class="set-label">Theme</div>
+        <div id="settings-theme"></div>
         <div class="set-label">Motion updates: how often the map learns where everyone is</div>
         <div id="settings-frames"></div>
         <div class="set-label">Buildings: how new developments are drawn</div>

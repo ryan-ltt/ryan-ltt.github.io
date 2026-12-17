@@ -29,7 +29,7 @@ function hourChart(values, colour) {
     return `<rect x="${h * w + 0.4}" y="${50 - height}" width="${w - 0.8}" height="${height}" rx="0.8" fill="${colour}"><title>${h}:00 · ${v} trips</title></rect>`;
   }).join('');
   return `<svg viewBox="0 0 100 56" preserveAspectRatio="none">${bars}
-    <line x1="0" y1="50.5" x2="100" y2="50.5" stroke="#e2d8c8" stroke-width="0.6"/></svg>`;
+    <line x1="0" y1="50.5" x2="100" y2="50.5" style="stroke: var(--border)" stroke-width="0.6"/></svg>`;
 }
 
 const fmt = (n) => n.toLocaleString('en-CA');
