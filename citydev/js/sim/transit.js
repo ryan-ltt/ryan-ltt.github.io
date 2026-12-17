@@ -1950,7 +1950,7 @@ export class Trains {
 
   // A vehicle at stop k: its dwell there if it stops (on streets, by the people who just got on and off, holding if
   // early at a timepoint; a train on its own track, its timetable's), and its leg on to the next stop, planned now (driveLeg): whether it stops there (someone to get off,
-  // someone waiting who can get on, early at a timepoint, the end of the line) and how it drives, added to its
+  // someone waiting who can get on, early at a timepoint, the end of the line; an LRT always) and how it drives, added to its
   // motion profile. Later stops' times shift with it, as the forecast.
   onward(tr, dir) {
     const net = this.net;
@@ -2000,9 +2000,10 @@ export class Trains {
     const incident = u < INCIDENT.chance ? INCIDENT.min + (INCIDENT.max - INCIDENT.min) * (u / INCIDENT.chance) : 0;
     // A leg off the street (a train on its own track; LRT in a tunnel or up on a structure): its timetable's minutes.
     const f = tr.live ? dir.fixed?.[k] ?? NaN : dir.arrive[k + 1] - dir.depart[k];
-    // Whether it stops at the next stop: decided now, so it brakes for it in time (a train stops at every station).
+    // Whether it stops at the next stop: decided now, so it brakes for it in time (a train stops at every station,
+    // an LRT's too, on the street or not: only buses and streetcars pass a stop no one wants).
     const next = k + 1;
-    let stop = next === last || !tr.live;
+    let stop = next === last || !tr.live || mode === MODE.lrt;
     for (const r of tr.riders) if (r.legs[r.leg].to === next) stop = true;
     if (!stop && tr.riders.length < tr.room) {
       const eta = tr.t0 + tr.arrive[next];

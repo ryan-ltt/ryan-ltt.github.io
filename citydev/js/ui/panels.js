@@ -112,6 +112,13 @@ export function updateStopLive(panel, m) {
   for (const el of panel.querySelectorAll('[data-stop]')) el.textContent = fmt(Math.round(m[el.dataset.stop]));
 }
 
+// A development's people (homes × people a home × how full it is, rounded to tens; user's ask, 2026-12-17).
+const residentsText = (d) => {
+  const full = Math.round((d.homes * d.perHome) / 10) * 10;
+  const now = Math.round((d.homes * d.perHome * d.occupancy) / 10) * 10;
+  return d.occupancy >= 1 ? `about ${fmt(full)}` : d.occupancy > 0 ? `about ${fmt(now)} now, ${fmt(full)} when full` : `about ${fmt(full)} when full`;
+};
+
 // A development (M6 stage 3): what it is, where it is in its construction, and what it holds.
 export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract, money, partner, onContract }, onGo, onClose) {
   const storeys = Math.round(d.massing.height / 3.3);
@@ -122,7 +129,7 @@ export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract
     <dl>
       <dt>Stage</dt><dd>${esc(stage)}</dd>
       ${d.seats ? `<dt>Pupils</dt><dd>${fmt(d.seats)}</dd>` : ''}
-      ${d.homes ? `<dt>Homes</dt><dd>${fmt(d.homes)}</dd>` : ''}
+      ${d.homes ? `<dt>Homes</dt><dd>${fmt(d.homes)}</dd><dt>Residents</dt><dd>${residentsText(d)}</dd>` : ''}
       ${d.jobs ? `<dt>Jobs</dt><dd>${fmt(d.jobs)}</dd>` : ''}
       <dt>Height</dt><dd>${storeys} storey${storeys > 1 ? 's' : ''} (${Math.round(d.massing.height)} m)</dd>
       <dt>Floor area</dt><dd>${fmt(Math.round(d.massing.floorM2 / 100) * 100)} m²</dd>
