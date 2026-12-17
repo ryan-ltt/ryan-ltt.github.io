@@ -202,6 +202,7 @@ let accessState = null; // transit access by zone, for land value (access.js), w
 let bootMinute = START_MINUTE;
 let busGraph = null; // streets buses may use, for the route tool
 let railStops = []; // rail stations and streetcar stops, where bus routes get a shared stop
+let cityRailStops = []; // of them, the city's own (the rest: stations the player built, sent with 'lines')
 let walkGraph = null; // streets for drawing walkers and cyclists
 let view = null; // {w, s, e, n, zoom}, from the map
 
@@ -247,7 +248,7 @@ async function boot() {
   busGraph = buildBusGraph(busStreets, city.kx, city.ky);
   trackGraph = buildBusGraph(streets, city.kx, city.ky, false); // track ignores one-way rules
   walkGraph = buildStreetPaths(streets, city.kx, city.ky);
-  railStops = [...rail.stations.filter((s) => s.inCity !== false),
+  railStops = cityRailStops = [...rail.stations.filter((s) => s.inCity !== false),
     ...rail.stops.filter((s) => s.id.startsWith('SC')).map((s) => ({ ...s, streetcar: true }))];
   // Congestion learned offline (pipeline/warm_traffic.mjs), if it was built for this street graph.
   const warm = await data('traffic.json').catch(() => null);
@@ -1436,7 +1437,7 @@ onmessage = (e) => {
   // Developments' totals (game/developments.js); people move in before the next day is planned.
   if (m.type === 'events') { events = m.events; if (city) city.events = events; }
   if (m.type === 'develop') for (const d of m.devs) pendingDevs.set(d.id, d);
-  if (m.type === 'lines' && city) setLines(m.lines, m.suspend ?? []);
+  if (m.type === 'lines' && city) { railStops = [...cityRailStops, ...(m.stations ?? [])]; setLines(m.lines, m.suspend ?? []); }
   // The city's streetcar lines on the player's timetable (feedback after M6): {lineId: {weekday: [24], …}}; a line
   // left out goes back to its own service. Dispatch reads trips an hour as it goes, so it takes effect at once.
   if (m.type === 'tph' && city) {

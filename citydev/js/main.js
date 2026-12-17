@@ -756,7 +756,7 @@ async function boot() {
   let railInfo = () => null; // a rapid-transit contract's grant and attachable plans (set with the projects)
   const applyNetwork = () => {
     const closed = closedLines();
-    sim?.postMessage({ type: 'lines', lines: [...network.lineDefs(finance.fleet), ...closed.lines], suspend: closed.suspend });
+    sim?.postMessage({ type: 'lines', lines: [...network.lineDefs(finance.fleet), ...closed.lines], suspend: closed.suspend, stations: closed.stations ?? [] });
     sim?.postMessage({ type: 'tph', lines: closed.tph ?? {} });
     contracts?.networkChanged(); // coverage is measured from the network
     if (contracts) drawContracts();
@@ -1375,7 +1375,9 @@ async function boot() {
     finance.newStationsYear = upkeep;
     builtStations = extra.map((d) => [d.lon, d.lat]);
     planCtx.stations = [...ctxStations, ...[...extra, ...stops].filter((d) => !ctxStations.some((c) => c.id === d.id))];
-    return { lines, suspend, tph };
+    // Stations you built and opened, not joined to another: a bus route drawn past one stops there (worker railStops).
+    const stations = extra.filter((d) => canonOf(d.id) === d.id).map(({ id, name, lon, lat }) => ({ id, name, lon, lat }));
+    return { lines, suspend, tph, stations };
   };
   const ctxStations = planCtx.stations.slice();
   // A line's Timetable section in its panel.
