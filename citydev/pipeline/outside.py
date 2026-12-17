@@ -8,7 +8,8 @@ the traffic sim keep to streets.json). An edge is kept if any of it lies outside
 graph has no edge between its ends (streets.json leaves out pieces on the boundary), cut where it meets any
 node of the city's street graph (where streets-bike.json's raw ways meet or end), so the two join there.
 
-Output (`outside.json`): {hubs: [{name, lon, lat}], classes, names, nodes, edges, geom}, as streets.json.
+Output (`outside.json`): {hubs: [{name, lon, lat}], classes, names, nodes, edges, geom}, as streets.json, with
+edges.busonly (1: a bus-only road).
 """
 
 import math
@@ -152,7 +153,7 @@ def build_outside(raw, city_raw, to_xy, inside, city_graph):
                     name_idx[name] = len(names)
                     names.append(name)
                 edges.append([node(seg[0]), node(seg[-1]), length, cls, lanes, kmh, cap, 1 if oneway else 0,
-                              name_idx[name], pts[1:-1]])
+                              name_idx[name], pts[1:-1], 1 if bus else 0])
 
     for n in joins:
         for w, i in on_city[n]:
@@ -176,7 +177,7 @@ def build_outside(raw, city_raw, to_xy, inside, city_graph):
                 length = sum(math.dist(to_xy(*p), to_xy(*q)) for p, q in zip(pts, pts[1:]))
                 if length > 0.5:
                     edges.append([node(seg[0]), node(seg[-1]), length, cls, lanes, kmh, cap, 1 if oneway else 0,
-                                  name_idx[name], pts[1:-1]])
+                                  name_idx[name], pts[1:-1], 0])
 
     q = lambda v: round(v * 1e5)
     geom = []
@@ -195,7 +196,7 @@ def build_outside(raw, city_raw, to_xy, inside, city_graph):
             "a": [e[0] for e in edges], "b": [e[1] for e in edges], "len": [round(e[2]) for e in edges],
             "cls": [e[3] for e in edges], "lanes": [e[4] for e in edges], "kmh": [e[5] for e in edges],
             "cap": [e[6] for e in edges], "oneway": [e[7] for e in edges], "name": [e[8] for e in edges],
-            "bike": [0] * len(edges),
+            "bike": [0] * len(edges), "busonly": [e[10] for e in edges],  # 1: a bus-only road (BUS_ROADS)
         },
         "geom": geom,
     }

@@ -1506,7 +1506,7 @@ onmessage = (e) => {
   }
   if (m.type === 'place' && busGraph)postMessage({ type: 'place', req: m.req, name: placeName(busGraph, m.lon, m.lat, m.bearing) });
   if (m.type === 'route' && busGraph) {
-    const r = routeThrough(busGraph, m.waypoints);
+    const r = routeThrough(busGraph, m.waypoints, railStops);
     if (r.error) { postMessage({ type: 'route', req: m.req, error: r.error }); return; }
     const removed = m.removed ?? [];
     const added = m.added ?? [];

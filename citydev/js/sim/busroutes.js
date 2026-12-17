@@ -24,6 +24,8 @@ const SNAP_M = 400; // a waypoint farther than this from any street is refused
 const WAYPOINT_M = 150; // a direction may pass any street node this close to a waypoint…
 const PENALTY_PER_M = 0.01; // …at this many minutes per metre from it
 const MAX_CANDIDATES = 16;
+const STATION_CLICK_M = 60; // a waypoint this close to a station…
+const LOOP_M = 300; // …goes to bus-only road this close to it (its loop), if there is any
 const STOP_SPACING_M = 400;
 const STOP_WINDOW = [300, 550]; // metres after the last stop where the next one may go
 const STATION_NEAR_M = 150; // a station this close to the route gets a stop
@@ -57,7 +59,8 @@ export function withOutside(streets, outside) {
       : f === 'cls' ? cls : O[f] ?? new Array(O.a.length).fill(0);
     edges[f] = [...S[f], ...extra];
   }
-  return { ...streets, names, nodes, edges, geom: [...streets.geom, ...outside.geom], cityEdges: S.a.length, hubs: outside.hubs };
+  const busOnly = Uint8Array.from([...new Array(S.a.length).fill(0), ...(O.busonly ?? O.a.map(() => 0))]);
+  return { ...streets, names, nodes, edges, geom: [...streets.geom, ...outside.geom], cityEdges: S.a.length, hubs: outside.hubs, busOnly };
 }
 
 // oneWays: false ignores one-way rules (streetcar track, which is matched to the streets it runs on).
@@ -98,12 +101,12 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
     inc[ifill[E.a[k]]++] = k;
     inc[ifill[E.b[k]]++] = k;
   }
-  // Nodes only on roads past the city's streets (outside.json: bus-only roads, roads beyond the boundary).
+  // Nodes only on bus-only roads (outside.json's busonly: stations' loops, busways).
   const own = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
-    if (inc0[i + 1] === inc0[i]) continue;
+    if (inc0[i + 1] === inc0[i] || !streets.busOnly) continue;
     own[i] = 1;
-    for (let j = inc0[i]; j < inc0[i + 1]; j++) if (inc[j] < (streets.cityEdges ?? Infinity)) { own[i] = 0; break; }
+    for (let j = inc0[i]; j < inc0[i + 1]; j++) if (!streets.busOnly[inc[j]]) { own[i] = 0; break; }
   }
   // Junctions: three or more distinct neighbouring nodes.
   const junction = new Uint8Array(N);
@@ -145,7 +148,11 @@ function near(G, lon, lat, radius) {
 }
 
 // The nodes a direction may pass for a waypoint: Map node -> penalty minutes, or null if no street is near.
-function candidates(G, lon, lat) {
+function candidates(G, lon, lat, stations) {
+  // On a station (its marker, which may be over the platforms, away from the street): its bus loop, if it has one.
+  const st = stations.find((s) => !s.streetcar && Math.hypot((s.lon - lon) * G.kx, (s.lat - lat) * G.ky) < STATION_CLICK_M);
+  const loop = st ? near(G, st.lon, st.lat, LOOP_M).filter(([n]) => G.own[n]) : [];
+  if (loop.length) return new Map(loop.slice(0, MAX_CANDIDATES).map(([n, m]) => [n, (m - loop[0][1]) * PENALTY_PER_M]));
   let all = near(G, lon, lat, SNAP_M);
   if (!all.length) return null;
   // Nearest a bus-only road (a station's loop, between two of a street's nodes): held to it, or the street wins.
@@ -267,9 +274,10 @@ function direction(G, cands, points) {
 }
 
 // Both directions through the waypoints ([lon, lat] each): {out, back} (see direction()), or {error}.
-export function routeThrough(G, waypoints) {
+// stations: rail stations and streetcar stops ([{lon, lat, streetcar}]); a point on a station takes its bus loop.
+export function routeThrough(G, waypoints, stations = []) {
   if (waypoints.length < 2) return { error: 'The route needs two points.' };
-  const cands = waypoints.map(([lo, la]) => candidates(G, lo, la));
+  const cands = waypoints.map(([lo, la]) => candidates(G, lo, la, stations));
   const bad = cands.indexOf(null);
   if (bad >= 0) return { error: `Point ${bad + 1} is not near a street buses can use.` };
   const out = direction(G, cands, waypoints);
