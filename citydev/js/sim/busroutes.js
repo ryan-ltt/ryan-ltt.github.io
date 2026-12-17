@@ -98,6 +98,13 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
     inc[ifill[E.a[k]]++] = k;
     inc[ifill[E.b[k]]++] = k;
   }
+  // Nodes only on roads past the city's streets (outside.json: bus-only roads, roads beyond the boundary).
+  const own = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    if (inc0[i + 1] === inc0[i]) continue;
+    own[i] = 1;
+    for (let j = inc0[i]; j < inc0[i + 1]; j++) if (inc[j] < (streets.cityEdges ?? Infinity)) { own[i] = 0; break; }
+  }
   // Junctions: three or more distinct neighbouring nodes.
   const junction = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
@@ -112,7 +119,7 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
     if (!grid.has(key)) grid.set(key, []);
     grid.get(key).push(i);
   }
-  return { streets, N, lon, lat, kx, ky, start: deg, to, edge, w, inc0, inc, junction, grid, minPerM: 60 / 1000 / vmax,
+  return { streets, N, lon, lat, kx, ky, start: deg, to, edge, w, inc0, inc, own, junction, grid, minPerM: 60 / 1000 / vmax,
     dist: new Float64Array(N).fill(Infinity), pred: new Int32Array(N).fill(-1), touched: [], heap: new Heap(1024) };
 }
 
@@ -139,8 +146,10 @@ function near(G, lon, lat, radius) {
 
 // The nodes a direction may pass for a waypoint: Map node -> penalty minutes, or null if no street is near.
 function candidates(G, lon, lat) {
-  const all = near(G, lon, lat, SNAP_M);
+  let all = near(G, lon, lat, SNAP_M);
   if (!all.length) return null;
+  // Nearest a bus-only road (a station's loop, between two of a street's nodes): held to it, or the street wins.
+  if (G.own[all[0][0]]) all = all.filter(([n]) => G.own[n]);
   const reach = all[0][1] + WAYPOINT_M;
   const c = new Map();
   for (const [n, m] of all) {
