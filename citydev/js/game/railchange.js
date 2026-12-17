@@ -23,7 +23,7 @@ const FIT_OUT = { track: 0.3, station: 0.4 }; // LRT tunnel or viaduct made fit 
 const LENGTHEN = 0.3; // longer platforms: a share of a new station
 const DENSE = { from: 1000, span: 2500 };
 export const CHANGE_LABEL = { regrade: 'Re-grade', tracks: 'Add tracks', stations: 'Stations', convert: 'Convert' };
-// A GO infill station: about $100M with the density factor (×1–2), open in 14 days, 1 km from the next station.
+// A GO or UP Express infill station: about $100M with the density factor (×1–2), open in 14 days, 1 km from the next station.
 const GO_CHANGE = { perStation: { surface: 60e6 }, daysPerStation: { surface: 3 }, spacing: 2000 };
 
 const LAT0 = 43.7;

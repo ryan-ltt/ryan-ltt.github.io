@@ -7,7 +7,8 @@
 // Families (contractdata.js; areas are Toronto's 158 neighbourhoods):
 // - coverage:  share of an area's residents within 400 m of a stop with service every 10 min or better (weekday
 //              morning). Higher is better.
-// - commute:   people living in area A who ride transit to work in area B on weekday mornings within a time limit.
+// - commute:   people living in area A who ride transit to work in area B on weekday mornings within a time limit (as a share
+//              of that day's commuters, times the usual number: measureDay).
 // - share:     transit share of weekday trips into an area (any purpose but going home).
 // - relief:    people a line leaves on the platform on a weekday. Lower is better.
 // - connect:   a developer's project (taken, it is built): transit share of its people's weekday trips, once open.
@@ -35,7 +36,7 @@
 // the grant and what was paid, at a cost in standing. The Province also hands down orders now and then: the same
 // with the whole typical cost as a grant, but non-refusable and taking no slot (§7.6).
 
-import { BONUS, holdOf, CONFLICT, DEVS, EVENTS, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
+import { BONUS, holdOf, onMedian, CONFLICT, DEVS, EVENTS, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
 import { design, pickForm } from './designs.js';
 import { money } from './finance.js';
 
@@ -580,12 +581,11 @@ export class Contracts {
   // A contract's measure on one day's summary.
   measureDay(c, d) {
     if (c.family === 'commute') {
-      let n = 0;
-      for (const f of c.fromSet ?? [c.from]) for (const t of c.toSet ?? [c.to]) {
-        const p = d.pairs.get(f * 1000 + t);
-        if (p) for (let b = 0; b * BIN_MIN + BIN_MIN <= c.maxMin && b < BINS; b++) n += p.hist[b];
-      }
-      return n;
+      // Those within the limit as a share of the day's commuters, times the usual number of them (the last five
+      // weekdays'): who goes in to the office swings by a third from day to day (trips.js WORK_DAYS), which hid what
+      // the network did (feedback after M6).
+      const t = this.commuteOn(c, d);
+      return t.all ? (t.within / t.all) * (this.usualCommuters(c) ?? t.all) : 0;
     }
     if (c.family === 'share') return d.destAll[c.area] ? d.destTransit[c.area] / d.destAll[c.area] : 0;
     if (c.family === 'relief') return d.lines[c.line]?.leftBehind ?? 0;
@@ -598,9 +598,47 @@ export class Contracts {
     return 0;
   }
 
-  // The contract's value now: coverage from the network; the rest the average of this week's weekdays so far,
-  // or last week's before any, or the last value kept (c.now). null before anything was measured.
-  measure(c, days = this.days.length ? this.days : this.lastWeek) {
+  // The last five weekdays (this week's so far, then last week's): each day of the week once, so the midweek office
+  // peak and the quieter Mondays and Fridays even out (feedback after M6).
+  recentDays() { return [...this.lastWeek, ...this.days].slice(-5); }
+
+  // A commute's trip on one day's summary: its commuters, those by transit, those within the limit and those just
+  // over it (up to 10 min), the median transit trip (to its 5-minute bin's middle) and the mean car trip, in minutes.
+  commuteOn(c, d) {
+    const r = { all: 0, transit: 0, within: 0, over: 0, transitMin: null, carMin: null };
+    const hist = new Float64Array(BINS);
+    let car = 0;
+    let carMin = 0;
+    for (const f of c.fromSet ?? [c.from]) for (const t of c.toSet ?? [c.to]) {
+      const p = d?.pairs?.get(f * 1000 + t);
+      if (!p) continue;
+      r.all += p.all;
+      r.transit += p.transit;
+      car += p.car;
+      carMin += p.carMin;
+      for (let b = 0; b < BINS; b++) hist[b] += p.hist[b];
+    }
+    let seen = 0;
+    for (let b = 0; b < BINS; b++) {
+      const to = b * BIN_MIN + BIN_MIN;
+      if (to <= c.maxMin) r.within += hist[b];
+      else if (to <= c.maxMin + 10) r.over += hist[b];
+      seen += hist[b];
+      if (r.transitMin === null && r.transit && seen >= r.transit / 2) r.transitMin = b * BIN_MIN + BIN_MIN / 2;
+    }
+    if (car) r.carMin = carMin / car;
+    return r;
+  }
+
+  // A commute's usual commuters: the average over the last five weekdays, or null before any.
+  usualCommuters(c) {
+    const n = this.recentDays().map((d) => this.commuteOn(c, d).all).filter((x) => x > 0);
+    return n.length ? n.reduce((a, b) => a + b, 0) / n.length : null;
+  }
+
+  // The contract's value now: coverage from the network; the rest the average of the last five weekdays, or the
+  // last value kept (c.now). null before anything was measured.
+  measure(c, days = this.recentDays()) {
     if (c.family === 'coverage') return this.coverageFor(c);
     if (c.family === 'partner') return c.dev ? this.developments.get(c.dev)?.occupancy ?? 0 : null;
     if (c.family === 'event') return c.now ?? null;
@@ -719,7 +757,7 @@ export class Contracts {
       c.history = [...(c.history ?? []), v].slice(-12);
       const held = c.history.slice(-holdOf(c));
       let avg;
-      if (c.family === 'relief') { // on the median of the last days (2 of 3 under the target): a line's count swings
+      if (onMedian(c)) { // on the median of the last days (2 of 3 on target): a line's or a commute's count swings
         c.streak = held.filter((x) => this.meets(c, x)).length;
         avg = median(held);
         if (held.length < holdOf(c) || !this.meets(c, avg)) continue;
@@ -734,7 +772,7 @@ export class Contracts {
       const rest = c.pay.total - c.pay.advance;
       const extra = Math.round((c.pay.total * TUNING.split.sustain) * c.bonus);
       this.pay(c, rest + extra, c.bonus > 0.005 ? `target held, +${Math.round(c.bonus * 100)}% bonus` : 'target held');
-      const how = c.family === 'relief' ? `on ${c.streak} of the last ${holdOf(c)} days` : `${holdOf(c)} ${weekend ? 'weekend days' : 'days'} running`;
+      const how = onMedian(c) ? `on ${c.streak} of the last ${holdOf(c)} days` : `${holdOf(c)} ${weekend ? 'weekend days' : 'days'} running`;
       this.note(`"${c.title}" held its target ${how}: ${money(rest + extra)} paid`, c.issuer, 0, { id: c.id, tone: 'good' });
       this.finish(c, 'completed');
     }
@@ -885,7 +923,7 @@ export class Contracts {
     this.save();
   }
 
-  // Offers are worked out on the latest weekday, but judged on the average of the week's (feedback after M6: a
+  // Offers are worked out on the latest weekday, but shown as the average of the last five (feedback after M6: a
   // day's swing, 10% or more at a gateway, left offers met the day they came). These start from the average
   // instead, the target moved with it: by the same ratio for a cut (gateway, relief), by the same step for a gain.
   rebase(c) {
@@ -900,7 +938,7 @@ export class Contracts {
     return { ...c, start: v, now: v, target };
   }
 
-  // An offer the measure it is judged on (the week's average) already meets, or half meets: not worth offering.
+  // An offer its measure (the last five weekdays' average) already meets, or half meets: not worth offering.
   ripe(c) {
     if (c.start === null || c.start === undefined || c.target === undefined) return false;
     const v = this.measure(c);
@@ -1023,12 +1061,14 @@ export class Contracts {
       const maxMin = Math.max(tighter < 1.5 ? 25 : 30, ceilTo(carMin * tighter + (tighter < 1.5 ? 5 : 10), 5));
       const c = { family: 'commute', from, to, maxMin };
       const now = this.measureDay(c, d);
-      const gap = Math.max(T.minGap, round(T.share * p.all, 20));
+      const all = this.usualCommuters(c) ?? p.all;
+      // A share of those not yet within the limit (riding already, but too slowly, or not riding).
+      const gap = Math.max(T.minGap, round(T.share * (all - now), 20));
       const target = round(now + gap, 20);
-      if (target > p.all * 0.85) continue;
+      if (target > all * 0.85) continue;
       out.push({ ...c, now, key: `commute:${from}:${to}`, issuer: 'employers', title: `${A.name} to ${B.name}`,
-        start: now, target, gap, commuters: p.all, weight: p.car,
-        difficulty: Math.min(5, 1 + Math.round(((target - now) / p.all) * 6 + km / 15)) });
+        start: now, target, gap, commuters: all, weight: p.car,
+        difficulty: Math.min(5, 1 + Math.round(((target - now) / all) * 6 + km / 15)) });
     }
     return out;
   }
@@ -1411,11 +1451,13 @@ export class Contracts {
         const maxMin = Math.max(35, ceilTo((car ? carMin / car : 30) * 1.3 + 10, 5));
         const c = { family: 'commute', rail: true, from: o, to: hub, fromSet, toSet, maxMin };
         const now = this.measureDay(c, d);
-        const gap = Math.max(T.minGap, round(T.share * all, 50));
+        const usual = this.usualCommuters(c) ?? all;
+        // A share of those not yet within the limit (riding already, but too slowly, or not riding).
+        const gap = Math.max(T.minGap, round(T.share * (usual - now), 50));
         const target = round(now + gap, 50);
-        if (target > all * 0.8) continue;
+        if (target > usual * 0.8) continue;
         out.push({ ...c, now, key: `rail:commute:${o}:${hub}`, issuer: 'metrolinx',
-          title: `Rapid transit: around ${this.nb[o].name} to ${this.nb[hub].name}`, start: now, target, gap, commuters: all,
+          title: `Rapid transit: around ${this.nb[o].name} to ${this.nb[hub].name}`, start: now, target, gap, commuters: usual,
           weight: car, typical: km * T.costPerKm, difficulty: Math.min(5, 3 + Math.round(km / 15)) });
       }
     }
@@ -1511,9 +1553,9 @@ export class Contracts {
     if (c.family === 'coverage') return `${c.target}% of ${this.nb[c.area].name}'s ${fmt(this.nb[c.area].residents)} residents within ${TUNING.coverage.walkM} m of a stop with service every ${TUNING.coverage.maxHeadway} min or better on weekday mornings`;
     if (c.family === 'commute' && c.fromSet) {
       const set = (ids, n) => (ids.length === 1 ? `in ${this.nb[ids[0]].name}` : `around ${this.nb[n].name} (${ids.length} neighbourhoods)`);
-      return `${fmt(c.target)} people living ${set(c.fromSet, c.from)} and working ${set(c.toSet, c.to)} take transit there on weekday mornings, in ${c.maxMin} min or less`;
+      return `${fmt(c.target)} people living ${set(c.fromSet, c.from)} and working ${set(c.toSet, c.to)} take transit there on a usual weekday morning, in ${c.maxMin} min or less`;
     }
-    if (c.family === 'commute') return `${fmt(c.target)} people living in ${this.nb[c.from].name} and working in ${this.nb[c.to].name} take transit there on weekday mornings, in ${c.maxMin} min or less`;
+    if (c.family === 'commute') return `${fmt(c.target)} people living in ${this.nb[c.from].name} and working in ${this.nb[c.to].name} take transit there on a usual weekday morning, in ${c.maxMin} min or less`;
     if (c.family === 'share') return `${Math.round(c.target * 100)}% of weekday trips into ${this.nb[c.area].name} by transit`;
     if (c.family === 'event') return `${Math.round(c.target * 100)}% of the fans' trips to and from ${c.venue} by transit on ${c.when} (about ${fmt(c.fans)} fans, ${EVENTS.hours} hours)`;
     if (c.family === 'jobs') return `${fmt(c.target)} residents within ${c.maxMin} min of the jobs in ${c.title.replace(/^Reach the jobs in /, '')} (${fmt(c.jobs)} jobs) by transit or on foot on a weekday morning, door to door. Checked each Monday`;

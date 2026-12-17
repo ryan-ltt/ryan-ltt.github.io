@@ -428,8 +428,9 @@ function markStreetLegs(rail, track) {
   }
 }
 
-// The player's LRT lines with legs at street level (railservice.js cityLine: Lines 5 and 6 as changed): their
-// services given streets, as a bus route's are (kept by stop list, since lines are sent again on every change).
+// The player's LRT lines with legs at street level (railservice.js cityLine: Lines 5 and 6 as changed) and
+// streetcar lines (extended): their services given streets, as a bus route's are (kept by stop list, since lines
+// are sent again on every change).
 const streetCache = new Map();
 const turnCache = new Map();
 function withStreets(defs) {
@@ -444,10 +445,10 @@ function withStreets(defs) {
         if (turn) sv.turn = turn;
       });
     }
-    if (def.mode !== 'lrt') continue;
+    if (def.mode !== 'lrt' && def.mode !== 'streetcar') continue;
     const own = new Map((def.stops ?? []).map((s) => [s.id, s]));
     for (const sv of def.services) {
-      if (!sv.street?.some(Boolean) || sv.road) continue;
+      if ((def.mode === 'lrt' && !sv.street?.some(Boolean)) || sv.road) continue;
       const key = JSON.stringify([sv.stops, sv.street]);
       if (!streetCache.has(key)) {
         const pts = sv.stops.map(([id]) => own.get(id) ?? net.info.get(id)).map((s) => (s ? [s.lon, s.lat] : null));

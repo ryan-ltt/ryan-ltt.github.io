@@ -2,7 +2,7 @@
 // cards with a now-vs-target meter; your standing with each issuer; and a contract's details (in the dock's
 // details panel) with its terms, negotiation and Take or Abandon.
 
-import { EVENTS, FAMILIES, holdOf, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from '../game/contractdata.js';
+import { EVENTS, FAMILIES, holdOf, ISSUERS, onMedian, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from '../game/contractdata.js';
 import { money } from '../game/finance.js';
 import { whereLeftHtml } from './panels.js';
 
@@ -14,7 +14,7 @@ const familyLabel = (c) => (c.rail ? `Rapid transit · ${c.family === 'relief' ?
 
 const STATUS = {
   offered: (c) => (c.guided ? `${checks(c.deadline)} once taken` : `Expires in ${checks(c.expiresIn)}`),
-  active: (c) => (c.family === 'event' ? `On ${c.when}` : `${checks(c.checksLeft)} to reach the target${c.streak ? ` · on target ${c.streak} of ${c.family === 'relief' ? 'the last ' : ''}${holdOf(c)} days` : ''}`),
+  active: (c) => (c.family === 'event' ? `On ${c.when}` : `${checks(c.checksLeft)} to reach the target${c.streak ? ` · on target ${c.streak} of ${onMedian(c) ? 'the last ' : ''}${holdOf(c)} days` : ''}`),
   sustaining: (c) => (c.warned ? 'Below target: one more week to recover' : `Sustaining: ${checks(c.sustainLeft)} left`),
   completed: () => 'Completed',
   failed: (c) => `Failed: ${c.why}`,
@@ -104,8 +104,8 @@ export function renderContracts(el, C, sub, top = '') {
   const items = lists[sub];
   const html = sub === 'standing' ? renderStanding(C) : `${top}${items.length ? items.map((c) => card(C, c)).join('') : `<p class="fin-note">${empty[sub]}</p>`}
     ${sub === 'board' ? `<p class="fin-note">Results are judged at the end of every weekday: a contract is met once it
-      holds its target 3 weekdays in a row (2 for coverage and developments; crowding relief, 2 of any 3 in a row, as a
-      line's crowding swings from day to day), and paid then. Contracts are judged on
+      holds its target 3 weekdays in a row (2 for coverage and developments; crowding relief and commutes, 2 of any 3
+      in a row, as a line's crowding and who goes in to the office swing from day to day), and paid then. Contracts are judged on
       outcomes: any service that delivers counts.</p>` : ''}`;
   if (html !== el.drawnHtml) {
     el.innerHTML = html;
@@ -139,16 +139,19 @@ function grantSection(c, rail) {
 // A relief contract: where along the line people were left behind on the last weekday measured (panels.js).
 const whereLeft = (C, c) => whereLeftHtml(C.latest?.lines?.[c.line]?.where);
 
-// A commute contract: last weekday's commuters on the trip, those on transit, and those within the time limit
-// (the measure), so a meter at 0 says why (feedback after M6).
+// A commute contract: last weekday's commuters on the trip, those on transit, those within the time limit and just
+// over it, and how long the trip takes by transit and by car, so the card says where the gap is: riders, or speed
+// (feedback after M6).
 function commuteSplit(C, c) {
-  const d = C.latest;
-  if (!d?.pairs) return '';
-  let all = 0, transit = 0;
-  for (const f of c.fromSet ?? [c.from]) for (const t of c.toSet ?? [c.to]) { const p = d.pairs.get(f * 1000 + t); if (p) { all += p.all; transit += p.transit; } }
-  const within = C.measureDay(c, d);
+  const t = C.commuteOn(c, C.latest);
+  if (!t.all) return '';
   const fmtN = (n) => Math.round(n).toLocaleString('en-CA');
-  return `<dt>Last weekday</dt><dd>${fmtN(all)} commuters, ${fmtN(transit)} by transit, ${fmtN(within)} of them within ${c.maxMin} min</dd>`;
+  const pct = (n) => `${Math.round((100 * n) / t.all)}%`;
+  return `<dt>Last weekday</dt><dd>${fmtN(t.all)} commuters</dd>
+    <dt>By transit</dt><dd>${fmtN(t.transit)} (${pct(t.transit)})</dd>
+    <dt>Within ${c.maxMin} min</dt><dd>${fmtN(t.within)} (${pct(t.within)})</dd>
+    <dt>Up to 10 min over</dt><dd>${fmtN(t.over)}</dd>
+    <dt>Usual trip</dt><dd>${t.transitMin !== null ? `transit ${Math.round(t.transitMin)} min` : 'no transit'}${t.carMin !== null ? ` · car ${Math.round(t.carMin)} min` : ''}</dd>`;
 }
 
 export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onClose, rail, onAttach, onDetach, dev, onArc, onPlace }) {
@@ -180,7 +183,7 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
     ${meter(C, c)}
     <dl>
       ${c.family === 'event' ? '' : `<dt>${c.family === 'relief' ? 'A usual weekday, when offered' : 'When the offer came'}</dt><dd>${C.valueText(c, c.start)}</dd>`}
-      ${c.family === 'commute' ? `<dt>Commuters on that trip</dt><dd>${Math.round(c.commuters).toLocaleString('en-CA')}</dd>${commuteSplit(C, c)}` : ''}
+      ${c.family === 'commute' ? `<dt>Commuters on that trip, usually</dt><dd>${Math.round(c.commuters).toLocaleString('en-CA')}</dd>${commuteSplit(C, c)}` : ''}
       ${c.family === 'share' ? `<dt>Weekday trips there</dt><dd>${Math.round(c.trips).toLocaleString('en-CA')}</dd>` : ''}
       ${c.family === 'weekend' ? `<dt>Weekend trips there a day</dt><dd>${Math.round(c.trips).toLocaleString('en-CA')}</dd>` : ''}
       ${c.history?.length ? `<dt>Daily results</dt><dd>${c.history.slice(-6).map((x) => C.valueText(c, x)).join(' · ')}</dd>` : ''}
@@ -196,7 +199,7 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
       <dt class="total">Paid if met</dt><dd class="total">${money(p.total)}</dd>
     </dl>` : `<dl>
       <dt>Reach the target within</dt><dd>${weeksYears(c.deadline)}</dd>
-      <dt>Hold it for</dt><dd>${c.family === 'relief' ? `${Math.ceil(holdOf(c) / 2)} of any ${holdOf(c)} weekdays in a row`
+      <dt>Hold it for</dt><dd>${onMedian(c) ? `${Math.ceil(holdOf(c) / 2)} of any ${holdOf(c)} weekdays in a row`
         : `${holdOf(c)} ${c.family === 'weekend' ? 'weekend days' : 'weekdays'} in a row`}</dd>
       <dt>Advance, on taking</dt><dd>${money(p.advance)}</dd>
       <dt>On holding the target</dt><dd>${money(p.total - p.advance)}<small> + up to ${money(Math.round(p.total * TUNING.split.sustain * 0.5))} for beating it</small></dd>

@@ -1,7 +1,7 @@
 // Rail plans (SPEC §6.1, §12.3 stage 1): subway and LRT lines the player draws, or extensions of a line from one
-// of its ends, with grades and stations. A plan is costed and timed here; nothing is built yet (stage 2).
+// of its ends (a streetcar line's too, on the street), with grades and stations. A plan is costed and timed here; nothing is built yet (stage 2).
 //
-// A plan: {id, ref, name, mode ('subway' | 'lrt'), colour, extend, waypoints: [[lon, lat]], grades: [grade of
+// A plan: {id, ref, name, mode ('subway' | 'lrt' | 'streetcar', an extension only), colour, extend, waypoints: [[lon, lat]], grades: [grade of
 // each stretch between waypoints], stations: [{lon, lat, name}]}. `extend` is null for a new line, or the line
 // end it continues from: {line, station, name, lon, lat, dir: [east, north] unit heading out of the line, grade
 // (the line's track there)}; the plan's first waypoint is that station.
@@ -18,6 +18,7 @@ export const GRADES = ['surface', 'elevated', 'tunnel'];
 export const GRADE_LABEL = { surface: 'Surface', elevated: 'Elevated', tunnel: 'Tunnel' };
 
 // Placeholder numbers, Toronto-calibrated (SPEC §12.3), before the in-house team's cut (§6.9).
+const each = (v) => ({ surface: v, elevated: v, tunnel: v });
 export const RAIL_MODES = {
   subway: {
     label: 'Subway', grade: 'tunnel',
@@ -40,6 +41,19 @@ export const RAIL_MODES = {
     perStation: { surface: 20e6, elevated: 80e6, tunnel: 250e6 },
     portal: 40e6,
     daysPerKm: { surface: 1.2, elevated: 2.5, tunnel: 5 }, daysPerStation: { surface: 0.4, elevated: 1.5, tunnel: 4 },
+  },
+  // Streetcar track in the street (user's ask, after M6): only to extend a streetcar line from its end. Turns at
+  // corners, a stop at a cross street every 200 m or more, track and overhead wire cheap beside an LRT's.
+  // (Only ever on the surface: every grade has the surface's numbers.)
+  streetcar: {
+    label: 'Streetcar', grade: 'surface', grades: ['surface'], extendOnly: true,
+    minR: each(11), designR: each(25),
+    platformM: 30, platformR: 0, spacing: 200,
+    kmh: each(40), accel: 1.0, dwellSec: 20, signalSecPerKm: each(45),
+    perKm: each(45e6),
+    perStation: each(2e6),
+    portal: 0,
+    daysPerKm: each(0.8), daysPerStation: each(0.1),
   },
 };
 export const SETUP_DAYS = 8; // design, utilities, mobilizing: before the first metre
@@ -155,9 +169,10 @@ export function planContext(rail, zones, boundary, track = null) {
   return { stations: rail.stations, lines: rail.lines, track, density, inside };
 }
 
-// The ends of a subway or LRT line that can be extended: in the city, with the heading out of the line.
+// The ends of a subway, LRT or streetcar line that can be extended: in the city, with the heading out of the line.
+// stations: rail.json's stations and, for streetcars, its stops. A streetcar line with branches or a loop has none.
 export function lineEnds(line, stations, track = null) {
-  if (line.mode !== 'subway' && line.mode !== 'lrt') return [];
+  if (line.mode === 'streetcar' ? line.services.length > 1 || line.services[0].loop : line.mode !== 'subway' && line.mode !== 'lrt') return [];
   const byId = Object.fromEntries(stations.map((s) => [s.id, s]));
   const sv = line.services[0];
   const path = sv.path;
@@ -167,22 +182,42 @@ export function lineEnds(line, stations, track = null) {
     path.forEach((p, i) => { const d = metresBetween(p, [s.lon, s.lat]); if (d < bd) { bd = d; best = i; } });
     return best;
   };
+  // The point on the line's own track nearest a station: an interchange's position can be the middle of the
+  // complex (Kennedy), away from this line's platform.
+  const onTrack = (s) => {
+    const P = toXY([s.lon, s.lat]);
+    let best = P;
+    let bd = Infinity;
+    for (let i = 1; i < path.length; i++) {
+      const A = toXY(path[i - 1]);
+      const B = toXY(path[i]);
+      const dx = B[0] - A[0];
+      const dy = B[1] - A[1];
+      const t = Math.max(0, Math.min(1, ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / (dx * dx + dy * dy || 1)));
+      const Q = [A[0] + dx * t, A[1] + dy * t];
+      const d = Math.hypot(Q[0] - P[0], Q[1] - P[1]);
+      if (d < bd) { bd = d; best = Q; }
+    }
+    return best;
+  };
   const ends = [];
   for (const [end, next] of [[sv.stops[0][0], sv.stops[1][0]], [sv.stops.at(-1)[0], sv.stops.at(-2)[0]]]) {
     const s = byId[end];
-    if (!s?.inCity || ends.some((e) => e.station === end)) continue;
+    if (!s || !(s.inCity ?? !s.outside) || ends.some((e) => e.station === end)) continue;
     const k = nearest(s);
     const toward = Math.sign(nearest(byId[next]) - k) || 1; // along the path toward the next station
     let j = k;
     while (j + toward >= 0 && j + toward < path.length && metresBetween(path[j], path[k]) < 200) j += toward;
-    const [x0, y0] = toXY(path[j]);
-    const [x1, y1] = toXY([s.lon, s.lat]);
+    // (a streetcar's track turns back round a loop at its end: heading on from the stop before instead)
+    const [x0, y0] = toXY(line.mode === 'streetcar' && byId[next] ? [byId[next].lon, byId[next].lat] : path[j]);
+    const [x1, y1] = onTrack(s);
+    const [lon, lat] = toLL([x1, y1]);
     const l = Math.hypot(x1 - x0, y1 - y0) || 1;
     // The grade of the line's track at this end (the end of its first or last stretch).
     const st = track?.lines[line.id];
     const first = end === sv.stops[0][0];
     const g = st?.length ? (first ? st[0].grades[0]?.[2] : st.at(-1).grades.at(-1)?.[2]) : null;
-    ends.push({ line: line.id, station: s.id, name: s.name, lon: s.lon, lat: s.lat, dir: [(x1 - x0) / l, (y1 - y0) / l],
+    ends.push({ line: line.id, station: s.id, name: s.name, lon, lat, dir: [(x1 - x0) / l, (y1 - y0) / l],
       grade: g ?? RAIL_MODES[line.mode].grade });
   }
   return ends;
@@ -250,7 +285,7 @@ export function evaluatePlan(plan, ctx) {
   let outside = false;
   for (let i = 0; i < N; i += 3) if (!ctx.inside(ll[i][0], ll[i][1])) { bad[i] = 'outside'; if (bad[i + 1] === '') bad[i + 1] = 'outside'; if (i > 0 && bad[i - 1] === '') bad[i - 1] = 'outside'; outside = true; }
   if (outside) problems.push('Track leaves the city');
-  if (plan.extend) {
+  if (plan.extend && plan.mode !== 'streetcar') { // (a streetcar turns at the corner)
     const [x0, y0] = toXY(plan.waypoints[0]);
     const [x1, y1] = toXY(plan.waypoints[1]);
     const l = Math.hypot(x1 - x0, y1 - y0) || 1;

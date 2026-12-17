@@ -165,7 +165,7 @@ export class ChangeEditor {
     const d = this.draft;
     const c = d.change;
     const lrt = this.line.mode === 'lrt';
-    const go = this.line.mode === 'regional'; // a GO line: infill stations only (feedback after M6)
+    const go = this.line.mode === 'regional'; // a GO line or UP Express: infill stations only (feedback after M6)
     const types = Object.entries(CHANGE_LABEL).filter(([k]) => (go ? k === 'stations' : k !== 'convert' || lrt));
     const options = {
       regrade: `<div class="seg plain" role="group" aria-label="New grade" data-grades>${GRADES.map((g) =>

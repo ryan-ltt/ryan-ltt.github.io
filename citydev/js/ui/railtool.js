@@ -233,12 +233,12 @@ export class RailEditor {
         <span data-chip>${planChip(d)}</span>
         ${d.extend ? `<span class="pal-title">${esc(d.name)}</span>`
           : `<input class="route-name" value="${esc(d.name)}" placeholder="${esc(planName(d))}" aria-label="Line name">
-        <div class="seg plain" role="group" aria-label="Mode">${Object.entries(RAIL_MODES).map(([k, M]) =>
+        <div class="seg plain" role="group" aria-label="Mode">${Object.entries(RAIL_MODES).filter(([, M]) => !M.extendOnly).map(([k, M]) =>
           `<button data-mode="${k}"${d.mode === k ? ' class="on"' : ''}>${M.label}</button>`).join('')}</div>
         <div class="swatches" role="group" aria-label="Colour">${RAIL_COLOURS.map((c) => `<button data-colour="${c}" style="background:${c}"${c === d.colour ? ' class="on"' : ''} aria-label="Colour ${c}"></button>`).join('')}</div>`}
         <div class="seg plain" role="group" aria-label="Click to place" data-clicks>${Object.entries(CLICKS).map(([k, l]) =>
           `<button data-click="${k}">${l}</button>`).join('')}</div>
-        <div class="seg plain" role="group" aria-label="Grade" data-grades>${GRADES.map((g) =>
+        <div class="seg plain" role="group" aria-label="Grade" data-grades${RAIL_MODES[d.mode].grades ? ' hidden' : ''}>${GRADES.map((g) =>
           `<button data-grade="${g}"><i class="grade-sw ${g}"></i>${GRADE_LABEL[g]}</button>`).join('')}</div>
         <button class="pal-btn" data-act="details" aria-expanded="false">Details</button>
       </div>

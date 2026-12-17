@@ -80,15 +80,17 @@ async function boot() {
     loadJSON('data/toronto/zones.json'),
     loadJSON('data/toronto/track.json'), // the track under the subway and LRT lines (SPEC §12.3 stage 1b)
   ]);
-  // GO lines (feedback after M6): a surface stretch between each two of their stations in the city, so Build →
-  // Change can add infill stations to them like any line's.
+  // GO lines and UP Express (feedback after M6): a surface stretch between each two of their stations in the city, so
+  // Build → Change can add infill stations to them like any line's.
   const cityStation = new Set(rail.stations.filter((s) => s.inCity !== false).map((s) => s.id));
-  for (const l of rail.lines.filter((x) => x.mode === 'regional' && x.id.startsWith('GO-'))) {
+  for (const l of rail.lines.filter((x) => x.mode === 'regional')) {
     const sts = l.services[0].stops;
     track.lines[l.id] = sts.slice(1).map(([to, m1], k) => [sts[k][0], sts[k][1], to, m1])
       .filter(([from, , to]) => cityStation.has(from) && cityStation.has(to))
       .map(([from, m0, to, m1]) => ({ from, to, m0, m1, grades: [[m0, m1, 'surface']], tracks: 2 }));
   }
+  // Where a line can be extended from: its end station, or a streetcar line's end stop.
+  const endStations = [...rail.stations, ...rail.stops];
   // Each zone's residents and jobs as the game began, before any development's people move in (the growth overlay).
   zones.start = Float64Array.from(zones.residents, (r, i) => r + zones.jobsTotal[i]);
 
@@ -226,7 +228,7 @@ async function boot() {
       const dl = panel.querySelector('dl');
       dl.insertAdjacentHTML('beforeend', `<dt>Track</dt><dd>${GRADES.filter((g) => km[g] >= 0.05)
         .map((g) => `${GRADE_LABEL[g]} ${km[g].toFixed(1)} km`).join(' · ')}; double${quad >= 0.1 ? `, ${quad.toFixed(1)} km of four tracks` : ''}</dd>`);
-      if (lineEnds(line, rail.stations).length) {
+      if (lineEnds(line, endStations).length) {
         panel.insertAdjacentHTML('beforeend', '<div class="actions"><button data-act="extend">Extend this line</button></div>');
         panel.querySelector('[data-act="extend"]').onclick = () => openExtend(id);
       }
@@ -972,12 +974,14 @@ async function boot() {
   // Build → Extend (SPEC §12.3 stage 1b): pick a subway or LRT line (inherited, or a plan for a new one), then a
   // + at one of its ends on the map. An end that already has a planned extension carries on from that plan.
   const extendables = () => [
-    ...rail.lines.filter((l) => lineEnds(l, rail.stations).length).map((l) => ({ key: l.id, chip: chip(l), name: l.name, colour: l.colour,
-      handles: lineEnds(l, rail.stations, track).map((end) => {
+    ...rail.lines.filter((l) => lineEnds(l, endStations).length).map((l) => ({ key: l.id, chip: chip(l), name: l.name, colour: l.colour,
+      handles: lineEnds(l, endStations, track).map((end) => {
         const p = railPlans().find((x) => x.extend?.station === end.station);
         if (p?.project) return null; // being built: no more track from that end until it opens
         const pe = p && planEnds(p).find((e) => e.at === 'end');
-        return pe ? { ...pe, plan: p.id, label: `Carry on ${planName(p)}` } : { ...end, end, label: `Extend ${l.name} from ${end.name}` };
+        // (a streetcar's end stop is named for a cross street, or "End of the line": its direction says more)
+        return pe ? { ...pe, plan: p.id, label: `Carry on ${planName(p)}` }
+          : { ...end, end, label: l.mode === 'streetcar' ? `Extend ${l.name} at its ${compass(end.dir)} end` : `Extend ${l.name} from ${end.name}` };
       }).filter(Boolean) })),
     ...railPlans().filter((p) => !p.extend && !p.project && p.waypoints.length >= 2).map((p) => ({ key: p.id, chip: planChip(p), name: `${planName(p)} (plan)`,
       colour: p.colour, handles: planEnds(p).map((e) => ({ ...e, plan: p.id, label: `Extend ${planName(p)} at its ${compass(e.dir)} end` })) })),
@@ -1111,9 +1115,12 @@ async function boot() {
   // A city streetcar line (feedback after M6): its timetable and vehicles, run on its street (no track); the worker
   // keeps its own copy and only takes new trips an hour (closedLines' tph).
   const vmOf = (line) => (line.vehicle?.code === 'TTC_BUS' ? 'surfaceBus' : 'streetcar');
-  const surfaceRuns = new Map(); // line → its run (fixed: the street doesn't change)
+  const surfaceRuns = new Map(); // line → its run as it came (fixed: the street doesn't change)
+  // A streetcar line's opened extensions lengthen its run (so it needs more cars) and add stops: then the worker runs
+  // the line as yours (closedLines), extended, instead of its own copy.
   const surfaceRun = (line) => {
     const id = line.id;
+    const exts = railPlans().filter((p) => p.extend?.line === id && openedTo(p)).map(extOf);
     if (!surfaceRuns.has(id)) {
       const km = (path) => path.reduce((a, p, i) => (i ? a + Math.hypot((p[0] - path[i - 1][0]) * 80470, (p[1] - path[i - 1][1]) * 111130) / 1000 : 0), 0); // m per degree at 43.7°N
       const lenKm = Math.max(...line.services.map((s) => km(s.path)));
@@ -1122,7 +1129,9 @@ async function boot() {
       surfaceRuns.set(id, run);
       baseNeed.set(id, trainsNeeded(run, tphOf(line.tripsPerHour, null, Infinity)).max);
     }
-    const run = surfaceRuns.get(id);
+    const base = surfaceRuns.get(id);
+    const run = exts.length ? { ...base, exts, legMin: [base.legMin[0] + exts.reduce((t, e) => t + (e.lengthM / 1000 / 16) * 60, 0)],
+      stops: new Array(base.stops.length + exts.reduce((t, e) => t + e.stations.length - 1, 0)) } : base;
     const custom = railService.timetables[id] ?? null;
     return { run, custom, need: trainsNeeded(run, tphOf(line.tripsPerHour, custom, SURFACE_LIMIT)) };
   };
@@ -1142,10 +1151,10 @@ async function boot() {
     const pool = surfacePool(vm);
     const scale = trainScale(pool.need, pool.owned);
     return { id: line.id, run, cap: SURFACE_LIMIT, custom, headways: custom ?? headwaysOf(line.tripsPerHour), native: line.tripsPerHour,
-      need, pool, scale, mode: vm, name: line.name, colour: line.colour, chip: chip(line), managed: !!custom || !!scale, surface: true };
+      need, pool, scale, mode: vm, name: line.name, colour: line.colour, chip: chip(line), managed: !!custom || !!scale || !!run.exts, surface: true };
   };
-  // A GO line (feedback after M6): Metrolinx's timetable, with yours where it runs more often (your trains are
-  // paid by the train-hour inside the city, like the line's others), and infill stations built through Change.
+  // A GO line or UP Express (feedback after M6): Metrolinx's timetable, with yours where it runs more often (your
+  // trains are paid by the train-hour inside the city, like the line's others), and infill stations built through Change.
   const goServiceOf = (line) => {
     const id = line.id;
     const st = railService.lines[id];
@@ -1162,8 +1171,8 @@ async function boot() {
     const extraTrips = custom ? t.weekday.reduce((a, x, h) => a + x - (line.tripsPerHour.weekday[h] ?? 0), 0) * 2 : 0;
     const cityMin = cityMinOf(line);
     return { id, run, cap, custom, headways: custom ?? zero, native: line.tripsPerHour, need: { max: 0, runMin: cityMin }, owned: 0, onOrder: 0,
-      scale: null, mode: 'regional', name: line.name, colour: line.colour, chip: chip(line), go: true, cityMin, extraTrips,
-      weekdayCost: extraTrips * (cityMin / 60) * ECONOMY.hourly.regional * ECONOMY.bookScale,
+      scale: null, mode: 'regional', name: line.name, colour: line.colour, chip: chip(line), go: line.id === 'UP' ? 'UP' : 'GO', cityMin, extraTrips,
+      weekdayCost: extraTrips * (cityMin / 60) * (line.id === 'UP' ? ECONOMY.hourly.UP : ECONOMY.hourly.regional) * ECONOMY.bookScale,
       managed: !!custom || stopDefs.length > 0 || !!st?.closed.length };
   };
   // Everything about how a subway or LRT line runs now (a city line's id, or a new line's plan id), or null.
@@ -1211,9 +1220,18 @@ async function boot() {
     let upkeep = 0;
     const extra = [];
     const tph = {}; // streetcar lines on a timetable of yours, or short of cars: trips an hour for the worker's copy
+    const stops = []; // new streetcar stops (no value capture)
     for (const id of railIds()) {
       const s = serviceOf(id);
       if (!s) continue;
+      if (s.surface && s.run.exts) {
+        // Extended: run as yours, on the streets (the worker matches them through the stops), the city's copy suspended.
+        const run = cityLine(linesById[id], null, null, s.run.exts);
+        suspend.push(id);
+        lines.push(...railDefs(id, s.name, s.colour, run, tphOf(s.native, s.custom, s.cap, s.scale)));
+        for (const d of run.stopDefs) { upkeep += ECONOMY.stationYear.streetcar; stops.push({ ...d, lines: [id] }); }
+        continue;
+      }
       if (s.surface) { if (s.managed) tph[id] = tphOf(s.native, s.custom, s.cap, s.scale); continue; }
       finance.modeOf[id] = s.mode;
       const ks = shut.get(id) ?? [];
@@ -1227,7 +1245,7 @@ async function boot() {
     }
     finance.newStationsYear = upkeep;
     builtStations = extra.map((d) => [d.lon, d.lat]);
-    planCtx.stations = [...ctxStations, ...extra.filter((d) => !ctxStations.some((c) => c.id === d.id))];
+    planCtx.stations = [...ctxStations, ...[...extra, ...stops].filter((d) => !ctxStations.some((c) => c.id === d.id))];
     return { lines, suspend, tph };
   };
   const ctxStations = planCtx.stations.slice();

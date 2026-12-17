@@ -69,8 +69,8 @@ export const RAIL = {
     minKm: 7, // between them
     minPeople: 2500, // commuters between the two
     minCarShare: 0.3,
-    share: 0.25, // the target adds this share of the commuters (at least minGap)
-    minGap: 800,
+    share: 0.25, // the target adds this share of the commuters not yet within the limit (at least minGap)
+    minGap: 500,
     unit: 90000, // per extra commuter on transit
     costPerKm: 350e6, // a typical solution, for the grant
   },
@@ -151,6 +151,9 @@ export const STANDING = {
 // row (weekdays; a weekend contract, weekend days), then paid the rest at once. Deadlines still count weeks. Crowding
 // relief is held on the median of its last 3 weekdays instead (2 of 3 under the target): a line's count swings.
 export const HOLD = { days: 3, easy: 2, easyFamilies: ['coverage', 'partner', 'connect', 'civic'], weekend: 2 };
+// Judged on the median of the last days held (2 of any 3 on target): their counts swing from day to day, a line's
+// with bunching, a commute's with who goes in to the office that day.
+export const onMedian = (c) => c.family === 'relief' || c.family === 'commute';
 export const holdOf = (c) => (c.family === 'weekend' ? HOLD.weekend : HOLD.easyFamilies.includes(c.family) ? HOLD.easy : HOLD.days);
 
 // Overachievement (SPEC §7.10): the held part of the pay × (1 + bonus), the bonus growing to `max` at `at` × the

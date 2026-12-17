@@ -24,7 +24,7 @@ export const ECONOMY = {
   subsidyPerTrip: 1.1, // the City's, per transit trip (scaled by City standing from stage 5); sets recovery ≈ 84%
   // Running cost per vehicle-hour (a train is the whole train).
   hourly: { subway: 1800, lrt: 700, streetcar: 300, regional: 3000, UP: 1500, standard: 185, articulated: 210 },
-  stationYear: { subway: 3e6, lrt: 1e6, regional: 1.5e6 }, // upkeep per in-city station
+  stationYear: { subway: 3e6, lrt: 1e6, regional: 1.5e6, streetcar: 0.1e6 }, // upkeep per in-city station
   busYear: 25e3, // per bus owned: storage, insurance, upkeep not tied to hours
   busPrice: { standard: 1.0e6, articulated: 1.4e6 },
 };
