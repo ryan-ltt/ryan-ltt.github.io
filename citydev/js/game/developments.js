@@ -54,7 +54,10 @@ export function stageOf(d) {
   if (d.state === 'announced') return { stage: 'announced', rise: 0 };
   if (d.state === 'open') return { stage: d.openDays < 2 ? 'complete' : 'open', rise: 1 };
   const demo = Math.max(1, Math.round(d.buildDays * 0.15));
-  if (d.built < demo) return { stage: 'demolition', rise: 0 };
+  // The site's days: the first half clearing it, the rest digging the foundations (dig: how far down, 0–1).
+  const clear = Math.max(1, Math.round(demo / 2));
+  if (d.built < clear) return { stage: 'demolition', rise: 0 };
+  if (d.built < demo) return { stage: 'excavation', rise: 0, dig: (d.built - clear + 1) / (demo - clear) };
   return { stage: 'rising', rise: (d.built - demo + 1) / (d.buildDays - demo + 1) };
 }
 
@@ -63,6 +66,7 @@ export function stageText(d) {
   const { stage, rise } = stageOf(d);
   if (stage === 'announced') return `${d.approval ? 'In approval' : 'Announced'}: work starts in ${d.announceDays - d.announced} days`;
   if (stage === 'demolition') return `Clearing the site: opens in ${d.buildDays - d.built} days`;
+  if (stage === 'excavation') return `Digging the foundations: opens in ${d.buildDays - d.built} days`;
   if (stage === 'rising') return `Rising, ${Math.round(rise * 100)}%: opens in ${d.buildDays - d.built} days`;
   return d.occupancy >= 1 ? 'Open and full' : `Open: people moving in, ${Math.round(d.occupancy * 100)}% full`;
 }

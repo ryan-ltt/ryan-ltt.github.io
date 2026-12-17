@@ -11,7 +11,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
 import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
@@ -2204,6 +2204,7 @@ async function boot() {
     btnPause.innerHTML = p ? PLAY_ICON : PAUSE_ICON;
     btnPause.setAttribute('aria-label', p ? 'Resume' : 'Pause');
     sim.postMessage({ type: 'pause', value: p });
+    setCraneMotion(!p);
   };
   speedInput.oninput = setSpeed;
   btnPause.onclick = () => setPaused(!paused);

@@ -1,16 +1,19 @@
 // Developments on the map (SPEC §6.6, M6 stage 3): each project's lot, fitted to its street, and its massing
-// going through the construction stages: announced (outline and sign), demolition (the old buildings go and
-// the lot turns to bare ground), rising (pale, floor by floor, a crane on tall ones), complete (gold for a
-// couple of days), then its normal colour while people move in.
+// going through the construction stages: announced (outline and sign), demolition (hoarding goes up, the old
+// buildings go and the lot turns to bare ground), excavation (a pit), rising (floor by floor, bare frame over the
+// cladding, a crane on tall ones), complete (gold for a couple of days), then its normal colour while people move in.
 
 import { firstSymbolLayer, PICKED } from './basemap.js';
 import { stageOf } from '../game/developments.js';
 import { detailLayer, setDetailGrowth, setDetailMeshes, setDetailOn, setDetailPicked } from './devdetail.js';
 
+export { setCraneMotion } from './devdetail.js';
+
 const M_LAT = 110540; // metres per degree of latitude
 const mLon = (lat) => 111320 * Math.cos((lat * Math.PI) / 180);
 const COLOUR = { rising: '#f7f3ea', gold: '#e9c15a', crane: '#d99a2b', ground: '#d8c6a5', outline: '#9c7c4a', park: '#b9d9a4',
-  landmark: '#c9d8e6' }; // a district's skyline (an arc's finale), glassy once open
+  landmark: '#c9d8e6', // a district's skyline (an arc's finale), glassy once open
+  pit: '#a88f6a', hoarding: '#3f4a55' };
 // A finished building's materials (designs.js), three tones each, kept soft beside the city's cream buildings.
 const MATERIAL = {
   brick: ['#dbc3b2', '#d1b5a2', '#e3cfc0'], precast: ['#ede6d9', '#e4dccc', '#f1ebe0'], glass: ['#c8d6de', '#bccdd7', '#d3dee4'],
@@ -136,34 +139,65 @@ const boxOf = (poly) => ({ x0: Math.min(...poly.map((p) => p[0])), x1: Math.max(
 // A frame centred on its site has its lot centred too.
 export const frameOf = (d) => (d.frame.centre ? { ...d.frame, lon: d.frame.lon, lat: d.frame.lat - (d.massing.lot.y1 / 2) / M_LAT } : d.frame);
 
+// Construction you can see (development look stage 4): hoarding round the lot once work starts, a pit while the
+// foundations are dug, then the structure rising as bare slabs and columns with the cladding CLAD_LAG floors
+// behind, and a crane on tall projects.
+const CLAD_LAG = 3; // floors of bare frame over the cladding
+const STOREY = 3.2; // metres a floor while rising
+const PIT_M = { low: 4, tall: 9 }; // how deep the foundations are dug, a building up to 30 m and taller
+const STAGE_WORD = { announced: 'Announced', demolition: 'Clearing the site', excavation: 'Digging', rising: 'Rising' };
+
 export function devGeoJSON(list) {
   const lots = [];
   const parts = [];
   const signs = [];
-  const meshes = []; // for the Detailed look (devdetail.js)
+  const cranes = []; // the flat view's crane icons
+  const meshes = []; // drawn by our own layer in 3D (devdetail.js): the construction in both looks, the parts in Detailed
   for (const d of list) {
     const f = frameOf(d);
     const { lot, parts: boxes, height } = d.massing;
-    const { stage, rise } = stageOf(d);
+    const { stage, rise, dig } = stageOf(d);
     const centre = toMap(f, (lot.x0 + lot.x1) / 2, lot.y1 / 2);
+    const working = stage === 'demolition' || stage === 'excavation' || stage === 'rising';
     if (stage !== 'open' && stage !== 'complete') {
-      lots.push({ type: 'Feature', properties: { dev: d.id, bare: stage !== 'announced', stage }, geometry: { type: 'Polygon', coordinates: ring(f, lot.x0, lot.y0 + 1, lot.x1, lot.y1) } });
-      signs.push({ type: 'Feature', properties: { dev: d.id, label: d.name }, geometry: { type: 'Point', coordinates: centre } });
+      const L = { x0: lot.x0, y0: lot.y0 + 1, x1: lot.x1, y1: lot.y1 };
+      lots.push({ type: 'Feature', properties: { dev: d.id, bare: working, stage }, geometry: { type: 'Polygon', coordinates: ring(f, L.x0, L.y0, L.x1, L.y1) } });
+      if (stage === 'excavation') lots.push({ type: 'Feature', properties: { dev: d.id, pit: true, stage }, geometry: { type: 'Polygon', coordinates: ring(f, L.x0 + 2, L.y0 + 2, L.x1 - 2, L.y1 - 2) } });
+      // The hoarding's sign: the project's name and how far along it is.
+      const word = stage === 'announced' && d.approval ? 'In approval' : STAGE_WORD[stage];
+      const label = working ? `${d.name}\n${word} · ${Math.round((100 * d.built) / d.buildDays)}%` : `${d.name}\n${word}`;
+      signs.push({ type: 'Feature', properties: { dev: d.id, label }, geometry: { type: 'Point', coordinates: centre } });
     }
-    if (stage === 'announced' || stage === 'demolition') continue;
-    // Rising: the whole building to the current floor.
-    const now = stage === 'rising' ? Math.max(3, Math.floor((rise * height) / 3.2) * 3.2) : Infinity;
-    const colour = stage === 'rising' ? COLOUR.rising : stage === 'complete' ? COLOUR.gold : d.landmark ? COLOUR.landmark : null;
-    const mesh = { dev: d.id, frame: f, place: (x, y) => toMap(f, x, y), parts: [], crane: null };
+    if (stage === 'announced') continue;
+    const mesh = { dev: d.id, frame: f, place: (x, y) => toMap(f, x, y), parts: [], frames: [], crane: null,
+      hoarding: working ? { x0: lot.x0, y0: lot.y0 + 1, x1: lot.x1, y1: lot.y1 } : null,
+      ground: stage === 'demolition' || stage === 'excavation' ? { x0: lot.x0, y0: lot.y0 + 1, x1: lot.x1, y1: lot.y1, colour: COLOUR.ground } : null,
+      pit: stage === 'excavation' ? { x0: lot.x0 + 2, y0: lot.y0 + 3, x1: lot.x1 - 2, y1: lot.y1 - 2, depth: dig * (height > 30 ? PIT_M.tall : PIT_M.low) } : null };
     meshes.push(mesh);
+    if (stage === 'demolition' || stage === 'excavation') continue;
+    // Rising: the frame to the current floor, clad to a few floors under it.
+    const now = stage === 'rising' ? Math.max(STOREY, Math.floor((rise * height) / STOREY) * STOREY) : Infinity;
+    const clad = stage === 'rising' ? now - CLAD_LAG * STOREY : Infinity;
+    const colour = stage === 'complete' ? COLOUR.gold : stage === 'open' && d.landmark ? COLOUR.landmark : null;
     for (const p of boxes) {
       if (p.base >= now) continue;
       const mat = MATERIAL[p.mat] ?? MATERIAL.precast;
-      const c = p.mat === 'park' ? (stage === 'rising' ? COLOUR.ground : COLOUR.park) : colour ?? mat[p.shade % mat.length];
-      parts.push({ type: 'Feature', properties: { dev: d.id, base: p.base, top: Math.min(p.top, now), colour: c, part: p.src ?? -1 },
+      const park = p.mat === 'park';
+      const c = park ? (stage === 'rising' ? COLOUR.ground : COLOUR.park) : colour ?? mat[p.shade % mat.length];
+      const flat = stage === 'rising' && !park ? COLOUR.rising : c; // seen from above while rising: its slabs
+      const top = park ? Math.min(p.top, now) : Math.min(p.top, clad);
+      const feature = (base, t, frame) => parts.push({ type: 'Feature', properties: { dev: d.id, base, top: t, colour: c, flat, part: p.src ?? -1, frame },
         geometry: { type: 'Polygon', coordinates: polyRing(f, p.poly) } });
-      mesh.parts.push({ poly: p.poly, base: p.base, top: Math.min(p.top, now), fullTop: p.top, floors: p.floors, role: p.role,
-        mat: p.mat, shade: p.shade, colour: c, rising: stage === 'rising' });
+      if (top > p.base) {
+        feature(p.base, top, false);
+        mesh.parts.push({ poly: p.poly, base: p.base, top, fullTop: p.top, floors: p.floors, role: p.role, mat: p.mat, shade: p.shade, colour: c });
+      }
+      const fb = Math.max(p.base, top);
+      const ft = Math.min(p.top, now);
+      if (!park && ft > fb) {
+        feature(fb, ft, true); // (the flat view's footprint; in 3D the frame is our own layer's)
+        mesh.frames.push({ poly: p.poly, base: fb, top: ft });
+      }
     }
     // A crane on tall projects, beside the tallest part, a little above the work.
     if (stage === 'rising' && height > 30) {
@@ -172,32 +206,68 @@ export function devGeoJSON(list) {
       const t = { ...boxOf(tp.poly), top: tp.top };
       const x = t.x1 + 2;
       const y = (t.y0 + t.y1) / 2;
-      const h = Math.min(now, t.top) + 12;
-      parts.push({ type: 'Feature', properties: { dev: d.id, base: 0, top: h, colour: COLOUR.crane }, geometry: { type: 'Polygon', coordinates: ring(f, x, y - 1.5, x + 3, y + 1.5) } });
-      parts.push({ type: 'Feature', properties: { dev: d.id, base: h - 2, top: h, colour: COLOUR.crane }, geometry: { type: 'Polygon', coordinates: ring(f, x - 35, y - 0.8, x + 12, y + 0.8) } });
-      mesh.crane = { x, y, h, colour: COLOUR.crane };
+      mesh.crane = { x, y, h: Math.min(now, t.top) + 12, colour: COLOUR.crane, phase: ((parseInt(String(d.id).replace(/\D/g, ''), 10) || 0) * 2.39996) % (2 * Math.PI) }; // (ids are D1, D2…)
+      cranes.push({ type: 'Feature', properties: { dev: d.id }, geometry: { type: 'Point', coordinates: toMap(f, x + 1.5, y) } });
     }
   }
   const fc = (features) => ({ type: 'FeatureCollection', features });
-  return { lots: fc(lots), parts: fc(parts), signs: fc(signs), meshes };
+  return { lots: fc(lots), parts: fc(parts), signs: fc(signs), cranes: fc(cranes), meshes };
+}
+
+// The flat view's crane: a tower crane side on, in the crane's colour with a dark edge.
+function craneIcon() {
+  const r = 2;
+  const W = 30;
+  const H = 30;
+  const c = document.createElement('canvas');
+  c.width = W * r;
+  c.height = H * r;
+  const g = c.getContext('2d');
+  g.scale(r, r);
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  const draw = (w, colour) => {
+    g.strokeStyle = colour;
+    g.lineWidth = w;
+    g.beginPath();
+    g.moveTo(19, 28); g.lineTo(19, 7); // mast
+    g.moveTo(3, 8); g.lineTo(27, 8); // jib and counter-jib
+    g.moveTo(19, 3); g.lineTo(19, 8); // peak
+    g.moveTo(19, 3); g.lineTo(5, 8); g.moveTo(19, 3); g.lineTo(26, 8); // ties
+    g.moveTo(8, 8); g.lineTo(8, 15); // hook line
+    g.stroke();
+  };
+  draw(4.5, '#3a2a12');
+  draw(2.2, COLOUR.crane);
+  g.fillStyle = '#3a2a12';
+  g.fillRect(23.5, 8.5, 4, 3.5); // counterweight
+  g.fillRect(6.5, 14.5, 3, 2.5); // hook
+  return { image: g.getImageData(0, 0, W * r, H * r), pixelRatio: r };
 }
 
 // ---------------------------------------------------------------- layers
 
 export function addDevelopments(map) {
   const empty = { type: 'FeatureCollection', features: [] };
-  for (const id of ['dev-lots', 'dev-signs']) map.addSource(id, { type: 'geojson', data: empty });
+  for (const id of ['dev-lots', 'dev-signs', 'dev-cranes']) map.addSource(id, { type: 'geojson', data: empty });
   map.addSource('dev-parts', { type: 'geojson', data: empty, promoteId: 'dev' }); // (by development, for pickDev)
-  // A development whose panel is open: gold like a city building's (its crane stays the crane's colour).
-  const picked = (normal) => ['case', ['all', ['boolean', ['feature-state', 'pick'], false], ['!=', ['get', 'colour'], COLOUR.crane]], PICKED, normal];
+  map.addImage('dev-crane', craneIcon().image, { pixelRatio: 2 });
+  // A development whose panel is open: gold like a city building's.
+  const picked = (normal) => ['case', ['boolean', ['feature-state', 'pick'], false], PICKED, normal];
   const before = firstSymbolLayer(map);
-  map.addLayer({ id: 'dev-ground', type: 'fill', source: 'dev-lots', filter: ['get', 'bare'],
+  const lotOnly = ['!', ['has', 'pit']];
+  map.addLayer({ id: 'dev-ground', type: 'fill', source: 'dev-lots', filter: ['all', lotOnly, ['get', 'bare']],
     paint: { 'fill-color': COLOUR.ground } }, before);
-  map.addLayer({ id: 'dev-outline', type: 'line', source: 'dev-lots',
+  map.addLayer({ id: 'dev-pit', type: 'fill', source: 'dev-lots', filter: ['has', 'pit'],
+    paint: { 'fill-color': COLOUR.pit, 'fill-outline-color': COLOUR.outline } }, before);
+  // Announced: a dashed outline; once work starts, the hoarding.
+  map.addLayer({ id: 'dev-outline', type: 'line', source: 'dev-lots', filter: ['all', lotOnly, ['!', ['get', 'bare']]],
     paint: { 'line-color': COLOUR.outline, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 16, 2], 'line-dasharray': [2, 1.5] } }, before);
+  map.addLayer({ id: 'dev-hoarding', type: 'line', source: 'dev-lots', filter: ['all', lotOnly, ['get', 'bare']],
+    paint: { 'line-color': COLOUR.hoarding, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1.2, 16, 3] } }, before);
   map.addLayer({ id: 'dev-flat', type: 'fill', source: 'dev-parts',
-    paint: { 'fill-color': picked(['get', 'colour']), 'fill-outline-color': '#cdbfa8' } }, before);
-  map.addLayer({ id: 'dev-3d', type: 'fill-extrusion', source: 'dev-parts', layout: { visibility: 'none' },
+    paint: { 'fill-color': picked(['get', 'flat']), 'fill-outline-color': '#cdbfa8' } }, before);
+  map.addLayer({ id: 'dev-3d', type: 'fill-extrusion', source: 'dev-parts', filter: ['!', ['get', 'frame']], layout: { visibility: 'none' },
     paint: {
       'fill-extrusion-color': picked(['get', 'colour']),
       'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'],
@@ -208,18 +278,23 @@ export function addDevelopments(map) {
   map.addLayer({ id: 'dev-label', type: 'symbol', source: 'dev-signs', minzoom: 13,
     layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.2], 'text-anchor': 'top' },
     paint: { 'text-color': '#6b5530', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.5 } });
+  // Cranes in the flat view (in 3D they are drawn as cranes, devdetail.js).
+  map.addLayer({ id: 'dev-crane', type: 'symbol', source: 'dev-cranes', minzoom: 13,
+    layout: { 'icon-image': 'dev-crane', 'icon-anchor': 'bottom', 'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.8, 16, 1.2],
+      'icon-allow-overlap': true, 'icon-ignore-placement': true } });
   map.addLayer(detailLayer(), before); // after the 3D buildings (sharing their depth), under the labels
   applyLook(map);
 }
 
 // The look (Settings → Display → Buildings): Simple draws the parts as MapLibre extrusions; Detailed, in 3D, draws
-// them with our own layer (devdetail.js) and keeps the extrusions at no opacity, still there to be clicked.
+// them with our own layer (devdetail.js) and keeps the extrusions at no opacity, still there to be clicked. In 3D
+// our own layer draws the construction (hoarding, pits, frames, cranes) in both.
 const look = { three: false, detailed: false };
 function applyLook(map) {
   if (!map.getLayer('dev-3d')) return;
   const on = look.three && look.detailed;
   map.setPaintProperty('dev-3d', 'fill-extrusion-opacity', on ? 0 : 0.95);
-  setDetailOn(on);
+  setDetailOn(look.three, on);
 }
 export function setDevLook(map, detailed) {
   look.detailed = detailed;
@@ -234,7 +309,7 @@ export function pickDev(map, id) {
   setDetailPicked(id, PICKED);
 }
 
-export const DEV_LAYERS = ['dev-sign', 'dev-3d', 'dev-flat', 'dev-ground', 'dev-outline'];
+export const DEV_LAYERS = ['dev-sign', 'dev-3d', 'dev-flat', 'dev-ground', 'dev-pit', 'dev-outline', 'dev-hoarding'];
 
 // The handles of your own design (development look stage 2b), dragged on the map: the lot's left, right and back
 // edges, and the picked part's middle (move) and back corner (size). d: the preview development; custom: its
@@ -265,13 +340,13 @@ export function setDesignHandles(map, d, custom, sel) {
 }
 
 // The 3D view shows the massing extruded, the flat view its footprints. MapLibre draws flat fills over 3D
-// buildings, so in 3D the bare ground shows only while the lot is cleared, before anything rises.
+// buildings, so in 3D the bare ground, pits, hoarding and cranes are our own layer's (devdetail.js), hidden
+// properly behind what stands in front.
 export function setDevView(map, three) {
   look.three = three;
   applyLook(map);
-  map.setFilter('dev-ground', three ? ['==', ['get', 'stage'], 'demolition'] : ['get', 'bare']);
   map.setLayoutProperty('dev-3d', 'visibility', three ? 'visible' : 'none');
-  map.setLayoutProperty('dev-flat', 'visibility', three ? 'none' : 'visible');
+  for (const id of ['dev-flat', 'dev-ground', 'dev-pit', 'dev-hoarding', 'dev-crane']) map.setLayoutProperty(id, 'visibility', three ? 'none' : 'visible');
 }
 
 // The growth overlay (stage 9): every development gold (parks green) over the basemap's buildings greyed.
@@ -281,7 +356,7 @@ export function setDevGrowth(map, on) {
   GROWTH.paint ??= { dev3d: map.getPaintProperty('dev-3d', 'fill-extrusion-color'), devFlat: map.getPaintProperty('dev-flat', 'fill-color'),
     b3d: map.getPaintProperty('buildings-3d', 'fill-extrusion-color'), bFlat: map.getLayer('building') ? map.getPaintProperty('building', 'fill-color') : null };
   const P = GROWTH.paint;
-  const gold = ['match', ['get', 'colour'], COLOUR.park, COLOUR.park, COLOUR.crane, COLOUR.crane, GROWTH.gold];
+  const gold = ['match', ['get', 'colour'], COLOUR.park, COLOUR.park, GROWTH.gold];
   map.setPaintProperty('dev-3d', 'fill-extrusion-color', on ? gold : P.dev3d);
   map.setPaintProperty('dev-flat', 'fill-color', on ? gold : P.devFlat);
   setDetailGrowth(on ? GROWTH.gold : null);
@@ -309,6 +384,7 @@ export function drawDevelopments(map, all) {
   map.getSource('dev-lots')?.setData(g.lots);
   map.getSource('dev-parts')?.setData(g.parts);
   map.getSource('dev-signs')?.setData(g.signs);
+  map.getSource('dev-cranes')?.setData(g.cranes);
   setDetailMeshes(g.meshes);
   cleared.list = list.filter((d) => stageOf(d).stage !== 'announced');
   hideCleared(map);

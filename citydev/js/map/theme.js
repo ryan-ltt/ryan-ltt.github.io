@@ -30,7 +30,7 @@ const DARK = {
   '#b5302a': '#f08a7e', // a closed station's name
   '#6b5530': '#d8c29a', // district and crane names
   '#8a5a00': '#e8bb55', // a district done well
-  '#fffaf0': '#1c1a17', // their halo
+  '#fffaf0': '#1c1a18', // their halo (each dark colour its own, so light comes back right)
   '#3b2f22': '#e8dccb', // a picked zone's outline, a contract's route
   // the sky in 3D (main.js)
   '#cfe0ea': '#161d27',

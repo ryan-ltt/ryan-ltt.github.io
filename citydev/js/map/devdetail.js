@@ -1,9 +1,13 @@
 // The Detailed look for developments (development look stage 3; Settings → Display → Buildings). In 3D, our own
 // WebGL layer draws each development's parts in the map's 3D pass, sharing its depth with the city's buildings:
 // floor lines and windows by material (punched windows in brick, ribbon windows in precast, curtain wall in glass,
-// panel joints in metal, shop fronts), louvres on plant rooms, gabled roofs on townhouses, bare slabs and columns
-// while rising, and a lattice tower crane. The plain extrusion (developments.js `dev-3d`) stays in the style at no
-// opacity, so clicks still find a development and the editor's parts.
+// panel joints in metal, shop fronts), louvres on plant rooms, gabled roofs on townhouses. The plain extrusion
+// (developments.js `dev-3d`) stays in the style at no opacity, so clicks still find a development and the editor's
+// parts.
+//
+// Construction (stage 4) is drawn here in 3D in both looks: hoarding round the lot, the pit while the foundations
+// are dug (its inside only, so it reads as a hole in the ground), bare slabs and columns over the cladding, and a
+// lattice tower crane whose jib swings slowly while the game runs, never thinner than a few pixels.
 //
 // Vertices are in metres from an anchor in the city (Web Mercator, double precision before the subtraction), so
 // float32 keeps them exact; the map's matrix is moved to the anchor and scaled in double precision each frame.
@@ -20,10 +24,19 @@ const K = 40075016.686 * COS; // metres a Mercator unit at the anchor (only a sc
 const SZ = 1 / K; // Mercator units a metre of height
 
 // Material ids, as the fragment shader reads them.
-const MAT = { brick: 0, precast: 1, glass: 2, metal: 3, retail: 4, roof: 5, park: 6, crane: 7, rising: 8, shingle: 9, plain: 10 };
+const MAT = { brick: 0, precast: 1, glass: 2, metal: 3, retail: 4, roof: 5, park: 6, crane: 7, hoarding: 8, shingle: 9, plain: 10, pit: 11 };
 const SHINGLE = ['#a89e95', '#9d958f', '#b0a397'];
 const CRANE_WEIGHT = '#bdb8ae';
 const HOOK = '#5a5550';
+const CONCRETE = '#c4beb3';
+const HOARDING = '#3f4a55';
+const EARTH = ['#8f7656', '#a88f6a']; // a pit's walls, its floor
+const STOREY = 3.2; // metres a floor while rising (developments.js)
+const SLAB = 0.3; // metres
+const COLUMN = 0.6; // metres square, about every COLUMN_M along a part's edges
+const COLUMN_M = 6;
+const CRANE_PX = 2.5; // the mast (2 m) is never thinner than this many pixels
+const SWING = { amp: 1.1, period: 48 }; // a jib swings ±amp radians, there and back every period seconds while the game runs
 
 const VERT = `#version 300 es
 uniform mat4 u_matrix;
@@ -67,6 +80,7 @@ float edge(float x, float w) {
   return 1.0 - smoothstep(w - aa, w + aa, min(f, 1.0 - f));
 }
 void main() {
+  if (v_mat == 11 && !gl_FrontFacing) discard; // a pit: only its inside
   vec3 c = v_c;
   float u = v_w.x;
   float v = v_w.y;
@@ -80,6 +94,12 @@ void main() {
     if (max(bar, smoothstep(0.15, 0.35, px)) < 0.5) discard;
   } else if (v_mat == 9) { // shingle courses
     c *= 1.0 - 0.08 * edge(v / 0.4, 0.12) * (1.0 - smoothstep(0.1, 0.3, px));
+  } else if (v_mat == 8 && wall) { // hoarding: panels with joints, a lighter band along the top
+    float k = 1.0 - smoothstep(0.25, 0.6, px);
+    c = mix(c, c * 1.4 + 0.08, stripe(v / 2.4, 0.84, 1.0));
+    c *= 1.0 - 0.25 * edge(u / 2.4, 0.03) * k;
+  } else if (v_mat == 11) { // a pit's earth: courses of shoring on its walls
+    if (wall) c *= 1.0 - 0.12 * edge(v / 1.2, 0.05) * (1.0 - smoothstep(0.3, 0.8, px));
   } else if (wall && hf > 0.0) {
     float k = 1.0 - smoothstep(0.25, 0.6, px); // windows fade out when too small to draw
     float kl = 1.0 - smoothstep(0.5, 1.2, px); // floor lines last a little longer
@@ -106,10 +126,6 @@ void main() {
       c = mix(c, c * 0.8, stripe(fl, 0.78, 0.94) * k);
     } else if (v_mat == 5) { // plant room louvres
       c *= 1.0 - 0.12 * stripe(v / 0.5, 0.0, 0.4) * k;
-    } else if (v_mat == 8) { // rising: bare slabs and columns
-      lines = max(edge(fl, 0.06), 0.6 * edge(u / 6.0, 0.03));
-      c *= 1.0 - 0.3 * lines * kl;
-      lines = 0.0;
     }
     c = mix(c, glass, win * k);
     c *= 1.0 - 0.12 * lines * kl;
@@ -149,8 +165,9 @@ function triangulate(P) {
   return tris;
 }
 
-// One development's vertices: 14 floats each (position, normal, colour, material, wall coordinates).
-function meshOf(m, colourOf, out) {
+// Shapes in one development's lot frame, as vertices of 14 floats each (position, normal, colour, material, wall
+// coordinates) pushed to out.
+function shapes(m, out) {
   const f = m.frame;
   const at = (x, y, z) => {
     const [lon, lat] = m.place(x, y);
@@ -188,15 +205,20 @@ function meshOf(m, colourOf, out) {
     if (bottom) flat(base, [0, 0, -1], c, mat);
   };
   const box = (x0, y0, x1, y1, base, top, c, mat, opts) => prism([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], base, top, c, mat, 0, opts);
+  return { at, nrm, tri, quad, prism, box };
+}
 
-  for (const p of m.parts) {
+// One development's buildings and construction: its parts (Detailed only), the frame, hoarding and pit.
+function meshOf(m, colourOf, out, parts) {
+  const { at, nrm, tri, quad, prism, box } = shapes(m, out);
+  for (const p of parts ? m.parts : []) {
     const c = rgb(colourOf(p.colour, p.mat));
-    const mat = p.rising ? MAT.rising : MAT[p.mat] ?? MAT.plain;
-    const hf = p.rising ? 3.2 : p.floors > 0 ? (p.fullTop - p.base) / p.floors : p.role === 'front' ? p.fullTop - p.base : p.role === 'plant' ? 1 : 0;
+    const mat = MAT[p.mat] ?? MAT.plain;
+    const hf = p.floors > 0 ? (p.fullTop - p.base) / p.floors : p.role === 'front' ? p.fullTop - p.base : p.role === 'plant' ? 1 : 0;
     if (p.mat === 'park') { prism(p.poly, p.base, p.top, c, MAT.park, 0); continue; }
     // A flat roof a little greyer than its walls; a plant room's roof plain.
     const roofC = c.map((x) => x * 0.94 + 0.05);
-    if (p.role !== 'unit' || p.rising || p.top < p.fullTop) { prism(p.poly, p.base, p.top, c, mat, hf, { roofC }); continue; }
+    if (p.role !== 'unit' || p.top < p.fullTop) { prism(p.poly, p.base, p.top, c, mat, hf, { roofC }); continue; }
     // A townhouse: its gable to the street, the ridge running back.
     prism(p.poly, p.base, p.top, c, mat, hf, { roofC });
     const xs = p.poly.map((q) => q[0]);
@@ -216,27 +238,104 @@ function meshOf(m, colourOf, out) {
     }
   }
 
-  // The tower crane: a lattice mast, a slewing unit with its cab, the jib and counter-jib, the counterweight, a
-  // peak over the mast, and the hook hanging from the jib.
-  if (m.crane) {
-    const { x, y, h } = m.crane;
-    const cc = rgb(colourOf(m.crane.colour, 'crane'));
-    const lat = MAT.crane;
-    box(x + 0.5, y - 1, x + 2.5, y + 1, 0, h - 3.5, cc, lat);
-    box(x + 0.2, y - 1.3, x + 2.8, y + 1.3, h - 3.5, h - 2, cc, MAT.plain);
-    box(x - 35, y - 0.8, x + 0.2, y + 0.8, h - 2, h - 0.2, cc, lat, { roofMat: lat, bottom: true });
-    box(x + 2.8, y - 0.8, x + 12, y + 0.8, h - 1.8, h - 0.6, cc, lat, { roofMat: lat, bottom: true });
-    box(x + 9, y - 1.2, x + 12, y + 1.2, h - 3.6, h - 0.6, rgb(colourOf(CRANE_WEIGHT, 'crane')), MAT.plain, { bottom: true });
-    box(x + 0.9, y - 0.5, x + 2.1, y + 0.5, h - 0.2, h + 5, cc, lat, { roofMat: lat });
-    const hx = x - 22;
-    box(hx, y - 0.06, hx + 0.12, y + 0.06, h - 16, h - 2, rgb(HOOK), MAT.plain);
-    box(hx - 0.4, y - 0.4, hx + 0.5, y + 0.4, h - 17.2, h - 16, rgb(colourOf(m.crane.colour, 'crane')), MAT.plain, { bottom: true });
+  // The frame while rising: a slab at each floor and columns along the edges.
+  const conc = rgb(CONCRETE);
+  for (const p of m.frames) {
+    for (let z = p.base + STOREY; z < p.top + 0.01; z += STOREY) prism(p.poly, z - SLAB, z, conc, MAT.plain, 0);
+    const n = p.poly.length;
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = p.poly[i];
+      const [bx, by] = p.poly[(i + 1) % n];
+      const k = Math.max(1, Math.round(Math.hypot(bx - ax, by - ay) / COLUMN_M));
+      for (let j = 0; j < k; j++) { // (the edge's start and between: the next edge starts at its end)
+        const cx = ax + ((bx - ax) * j) / k;
+        const cy = ay + ((by - ay) * j) / k;
+        box(cx - COLUMN / 2, cy - COLUMN / 2, cx + COLUMN / 2, cy + COLUMN / 2, p.base, p.top, conc, MAT.plain);
+      }
+    }
   }
+
+  // Hoarding round the lot: 2.4 m panels along its edges.
+  if (m.hoarding) {
+    const { x0, y0, x1, y1 } = m.hoarding;
+    const hc = rgb(HOARDING);
+    const t = 0.2;
+    box(x0, y0, x1, y0 + t, 0, 2.4, hc, MAT.hoarding);
+    box(x0, y1 - t, x1, y1, 0, 2.4, hc, MAT.hoarding);
+    box(x0, y0 + t, x0 + t, y1 - t, 0, 2.4, hc, MAT.hoarding);
+    box(x1 - t, y0 + t, x1, y1 - t, 0, 2.4, hc, MAT.hoarding);
+  }
+
+  // The bare lot, round the pit's mouth if one is being dug (a little over the ground, so it wins against it).
+  if (m.ground) {
+    const g = m.ground;
+    const gc = rgb(g.colour);
+    const P = m.pit && m.pit.depth > 0.3 ? m.pit : null;
+    const flat = (x0, y0, x1, y1) => {
+      if (x1 - x0 < 0.01 || y1 - y0 < 0.01) return;
+      quad([at(x0, y0, 0.05), at(x1, y0, 0.05), at(x1, y1, 0.05), at(x0, y1, 0.05)], [0, 0, 1], gc, MAT.plain,
+        [[x0, y0, 0, 0], [x1, y0, 0, 0], [x1, y1, 0, 0], [x0, y1, 0, 0]]);
+    };
+    if (!P) flat(g.x0, g.y0, g.x1, g.y1);
+    else {
+      flat(g.x0, g.y0, g.x1, P.y0);
+      flat(g.x0, P.y1, g.x1, g.y1);
+      flat(g.x0, P.y0, P.x0, P.y1);
+      flat(P.x1, P.y0, g.x1, P.y1);
+    }
+  }
+
+  // The pit: four walls facing in and its floor, below the ground.
+  if (m.pit && m.pit.depth > 0.3) {
+    const { x0, y0, x1, y1, depth } = m.pit;
+    const [wc, fc] = EARTH.map(rgb);
+    const C = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let along = 0;
+    for (let i = 0; i < 4; i++) {
+      const [ax, ay] = C[i];
+      const [bx, by] = C[(i + 1) % 4];
+      const len = Math.hypot(bx - ax, by - ay);
+      // (wound so the side facing into the pit is the front: only that side is drawn)
+      quad([at(bx, by, -depth), at(ax, ay, -depth), at(ax, ay, 0), at(bx, by, 0)], nrm(-(by - ay) / len, (bx - ax) / len), wc, MAT.pit,
+        [[along + len, -depth, -depth, 0], [along, -depth, -depth, 0], [along, 0, -depth, 0], [along + len, 0, -depth, 0]]);
+      along += len;
+    }
+    quad([at(x0, y0, -depth), at(x1, y0, -depth), at(x1, y1, -depth), at(x0, y1, -depth)], [0, 0, 1], fc, MAT.pit,
+      [[x0, y0, 0, 0], [x1, y0, 0, 0], [x1, y1, 0, 0], [x0, y1, 0, 0]]);
+  }
+}
+
+// A development's tower crane, slewed to angle a (radians) about its mast, its sections thickened s times (lengths
+// kept): a lattice mast, a slewing unit with its cab, the jib and counter-jib, the counterweight, a peak over the
+// mast, and the hook hanging from the jib.
+function craneOf(m, a, s, colourOf, out) {
+  const { prism } = shapes(m, out);
+  const { x, y, h } = m.crane;
+  const mx = x + 1.5; // the mast's middle
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  // A box from u0 to u1 along the jib and half-width hw across it (both from the mast; hw thickened), turned.
+  const piece = (u0, u1, hw, base, top, c, mat, opts) => {
+    const v = hw * s;
+    const pt = (u, w) => [mx + u * cos - w * sin, y + u * sin + w * cos];
+    prism([pt(u0, -v), pt(u1, -v), pt(u1, v), pt(u0, v)], base, top, c, mat, 0, opts);
+  };
+  const cc = rgb(colourOf(m.crane.colour, 'crane'));
+  const lat = MAT.crane;
+  const jib = { roofMat: lat, bottom: true };
+  piece(-1 * s, 1 * s, 1, 0, h - 3.5, cc, lat); // mast
+  piece(-1.3 * s, 1.3 * s, 1.3, h - 3.5, h - 2, cc, MAT.plain); // slewing unit and cab
+  piece(-36.5, -1.3 * s, 0.8, h - 2, h - 0.2, cc, lat, jib); // jib
+  piece(1.3 * s, 10.5, 0.8, h - 1.8, h - 0.6, cc, lat, jib); // counter-jib
+  piece(7.5, 10.5, 1.2, h - 3.6, h - 0.6, rgb(colourOf(CRANE_WEIGHT, 'crane')), MAT.plain, { bottom: true }); // counterweight
+  piece(-0.6 * s, 0.6 * s, 0.5, h - 0.2, h + 5, cc, lat, { roofMat: lat }); // peak
+  piece(-23.5 - 0.06 * s, -23.5 + 0.06 * s, 0.06, h - 16, h - 2, rgb(HOOK), MAT.plain); // hook line
+  piece(-23.5 - 0.45 * s, -23.5 + 0.45 * s, 0.4, h - 17.2, h - 16, cc, MAT.plain, { bottom: true }); // hook
 }
 
 // ---------------------------------------------------------------- the layer
 
-const state = { on: false, meshes: [], picked: null, growth: null, dirty: true, n: 0, map: null, gl: null };
+const state = { on: false, parts: false, running: true, meshes: [], cranes: [], picked: null, growth: null, dirty: true, n: 0, map: null, gl: null };
 
 // Colours as the plain layer has them: the picked development (and the growth overlay) gold, its crane and parks kept.
 function colourFor(m) {
@@ -244,7 +343,44 @@ function colourFor(m) {
   return (c, mat) => (gold && mat !== 'crane' && mat !== 'park' ? gold : c);
 }
 
+// The jibs swing while the game runs and a crane is in view in 3D (about 20 frames a second).
+const anim = { t: 0, last: 0, drawn: 0, raf: 0 };
+function animate() {
+  if (anim.raf || !state.on || !state.running || !state.cranes.length) return;
+  anim.last = performance.now();
+  const step = (now) => {
+    if (!state.on || !state.running || !state.cranes.length) { anim.raf = 0; return; }
+    anim.raf = requestAnimationFrame(step);
+    if (now - anim.drawn < 50) return;
+    anim.drawn = now;
+    anim.t += Math.min(0.25, (now - anim.last) / 1000);
+    anim.last = now;
+    const b = state.map.getBounds();
+    if (state.map.getZoom() >= 12.5 && state.cranes.some((m) => b.contains(m.at))) state.map.triggerRepaint();
+  };
+  anim.raf = requestAnimationFrame(step);
+}
+
 export function detailLayer() {
+  const buffers = (gl) => {
+    const vao = gl.createVertexArray();
+    const buf = gl.createBuffer();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    const attr = (name, size, off) => {
+      const loc = gl.getAttribLocation(state.prog, name);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 56, off * 4);
+    };
+    attr('a_pos', 3, 0);
+    attr('a_n', 3, 3);
+    attr('a_c', 3, 6);
+    attr('a_mat', 1, 9);
+    attr('a_w', 4, 10);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    return { vao, buf };
+  };
   return {
     id: 'dev-detail',
     type: 'custom',
@@ -253,36 +389,33 @@ export function detailLayer() {
       state.map = map;
       state.gl = gl;
       state.prog = program(gl, VERT, FRAG);
-      state.vao = gl.createVertexArray();
-      state.buf = gl.createBuffer();
-      gl.bindVertexArray(state.vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, state.buf);
-      const attr = (name, size, off) => {
-        const loc = gl.getAttribLocation(state.prog, name);
-        gl.enableVertexAttribArray(loc);
-        gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 56, off * 4);
-      };
-      attr('a_pos', 3, 0);
-      attr('a_n', 3, 3);
-      attr('a_c', 3, 6);
-      attr('a_mat', 1, 9);
-      attr('a_w', 4, 10);
-      gl.bindVertexArray(null);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      state.still = buffers(gl); // buildings, frames, hoarding and pits: rebuilt when they change
+      state.moving = buffers(gl); // the cranes: rebuilt each frame
       state.matrix = gl.getUniformLocation(state.prog, 'u_matrix');
     },
     render(gl, args) {
       if (!state.on) return;
       if (state.dirty) {
         const out = [];
-        for (const m of state.meshes) meshOf(m, colourFor(m), out);
+        for (const m of state.meshes) meshOf(m, colourFor(m), out, state.parts);
         state.n = out.length / 14;
-        gl.bindBuffer(gl.ARRAY_BUFFER, state.buf);
+        gl.bindBuffer(gl.ARRAY_BUFFER, state.still.buf);
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.DYNAMIC_DRAW);
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
         state.dirty = false;
       }
-      if (!state.n) return;
+      // The cranes, slewed to now and thickened to stay a few pixels wide at this zoom.
+      const crane = [];
+      const mpp = (40075016.686 * Math.cos((state.map.getCenter().lat * Math.PI) / 180)) / (512 * 2 ** state.map.getZoom());
+      const s = Math.max(1, (CRANE_PX * mpp) / 2);
+      for (const m of state.cranes) craneOf(m, m.crane.phase + SWING.amp * Math.sin((2 * Math.PI * anim.t) / SWING.period + m.crane.phase), s, colourFor(m), crane);
+      const nc = crane.length / 14;
+      if (nc) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, state.moving.buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(crane), gl.STREAM_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      }
+      if (!state.n && !nc) return;
       // The map's matrix, moved to the anchor and scaled to metres, in double precision.
       const M = args?.defaultProjectionData?.mainMatrix ?? args?.modelViewProjectionMatrix ?? args;
       const u = new Float32Array(16);
@@ -299,16 +432,27 @@ export function detailLayer() {
       gl.depthMask(true);
       gl.disable(gl.BLEND);
       gl.disable(gl.CULL_FACE);
-      gl.bindVertexArray(state.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, state.n);
+      for (const [b, n] of [[state.still, state.n], [state.moving, nc]]) {
+        if (!n) continue;
+        gl.bindVertexArray(b.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, n);
+      }
       gl.bindVertexArray(null);
     },
   };
 }
 
-const repaint = () => { state.dirty = true; state.map?.triggerRepaint(); };
-// The developments to draw: [{dev, frame, place(x, y) → [lon, lat], parts, crane}] (developments.js devGeoJSON).
-export function setDetailMeshes(meshes) { state.meshes = meshes; repaint(); }
-export function setDetailOn(on) { state.on = on; repaint(); }
+const repaint = () => { state.dirty = true; state.map?.triggerRepaint(); animate(); };
+// The developments to draw: [{dev, frame, place(x, y) → [lon, lat], parts, frames, hoarding, ground, pit, crane}]
+// (developments.js devGeoJSON).
+export function setDetailMeshes(meshes) {
+  state.meshes = meshes;
+  state.cranes = meshes.filter((m) => m.crane).map((m) => ({ ...m, at: m.place(m.crane.x + 1.5, m.crane.y) }));
+  repaint();
+}
+// In 3D (on): the construction; with the Detailed look (parts), the buildings too.
+export function setDetailOn(on, parts) { state.on = on; state.parts = parts; repaint(); }
 export function setDetailPicked(id, colour) { state.picked = id; state.pickedColour = colour; repaint(); }
 export function setDetailGrowth(colour) { state.growth = colour; repaint(); }
+// The game running or paused: the cranes swing only while it runs.
+export function setCraneMotion(running) { state.running = running; animate(); }
