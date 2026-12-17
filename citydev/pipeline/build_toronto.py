@@ -721,10 +721,11 @@ def main():
         write_json("bikeshare.json", build_bikeshare())
     if "outside" in only:
         print("roads past the boundary to hubs...")
-        raw = overpass(outside_query(TORONTO_RELATION), "outside.json", args.refresh)
         city_raw = overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets-bike.json", False)
+        raw = overpass(outside_query(TORONTO_RELATION, city_raw["osm3s"]["timestamp_osm_base"]), "outside.json", args.refresh)
         city = [[to_xy(*c) for c in r] for r in rings]
-        outside, summary = build_outside(raw, city_raw, to_xy, lambda lon, lat: any(point_in_ring(to_xy(lon, lat), r) for r in city))
+        outside, summary = build_outside(raw, city_raw, to_xy, lambda lon, lat: any(point_in_ring(to_xy(lon, lat), r) for r in city),
+                                         json.loads((OUT / "streets.json").read_text(encoding="utf-8")))
         write_json("outside.json", outside)
         print(f"  {summary}")
     if "signals" in only:

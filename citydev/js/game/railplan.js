@@ -432,12 +432,13 @@ export class RailPlans {
     return `${prefix}${n}`;
   }
 
-  // A new line (the next free number after the city's lines) or an extension of a line from one of its ends.
-  fresh(mode, rail, end = null) {
+  // A new line (the next free number after the city's lines) or an extension of a line from one of its ends (a
+  // city line, or `base`: {ref, name, mode, colour} of a line of yours being built or open).
+  fresh(mode, rail, end = null, base = null) {
     let n = 1;
     while (this.plans.some((p) => p.id === `R${n}`)) n++;
     if (end) {
-      const line = rail.lines.find((l) => l.id === end.line);
+      const line = base ?? rail.lines.find((l) => l.id === end.line);
       const ahead = [end.lon + (end.dir[0] * 300) / KX, end.lat + (end.dir[1] * 300) / KY];
       return { id: `R${n}`, ref: line.ref, name: `${line.name} extension`, mode: line.mode, colour: line.colour,
         extend: end, waypoints: [[end.lon, end.lat], ahead.map((x) => +x.toFixed(6))], grades: [end.grade ?? RAIL_MODES[line.mode].grade], stations: [] };

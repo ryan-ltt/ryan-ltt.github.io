@@ -160,8 +160,17 @@ export function cityLine(line, arr, st, exts = []) {
     return over.length > 0 && over.every((g) => g[2] === 'surface');
   };
   const street = mode === 'lrt' ? stops.slice(1).map(surface) : null;
-  let path = sv.path;
-  let offset = 0;
+  const vehicle = mode === line.mode ? line.vehicle : { code: mode, label: TRAINS[mode].label, capacity: TRAINS[mode].capacity };
+  return withExts({ mode, vehicle, path: sv.path, stops, legMin, street, stopDefs, offset: 0, built }, exts);
+}
+
+// A line's run with its opened extensions added at their ends (cityLine's exts; a new line of yours too, user's ask
+// 2026-12-17): its path, stops, legs and stop definitions lengthened, offset by what was added before its start.
+export function withExts(run, exts) {
+  let { path, stops, offset } = run;
+  const legMin = [...run.legMin];
+  const street = run.street ? [...run.street] : null;
+  const stopDefs = [...run.stopDefs];
   for (const ext of [...exts].sort((a, b) => a.atStart - b.atStart)) { // the far end first, then the start
     const extPath = ext.path;
     const len = cumOf(extPath).at(-1);
@@ -184,8 +193,7 @@ export function cityLine(line, arr, st, exts = []) {
       street?.push(...legs.map(() => false));
     }
   }
-  const vehicle = mode === line.mode ? line.vehicle : { code: mode, label: TRAINS[mode].label, capacity: TRAINS[mode].capacity };
-  return { mode, vehicle, path, stops, legMin, street, stopDefs, offset, built };
+  return { ...run, path, stops, legMin, street, stopDefs, offset };
 }
 
 // A new line as far as it has opened: stations up to `to` metres along its plan.

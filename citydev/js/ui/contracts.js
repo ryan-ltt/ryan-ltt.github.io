@@ -45,7 +45,7 @@ function tags(C, c) {
   else if (c.family === 'event') t.push('<span class="ct-tag mandate">City order · no slot</span>');
   else if (c.mandate) t.push(`<span class="ct-tag mandate">${c.arc ? 'Mandate' : 'Council motion'} · no slot</span>`);
   if (c.grant && !c.order) t.push(`<span class="ct-tag rail">${money(c.grant)} capital grant</span>`);
-  if (c.attached) t.push('<span class="ct-tag good">Project attached</span>');
+  if (c.attached) t.push(`<span class="ct-tag good">${c.attached.length > 1 ? `${c.attached.length} projects` : 'Project'} attached</span>`);
   if (c.guided) t.push('<span class="ct-tag guided">Guided · no slot · no penalty</span>');
   const rival = c.status === 'offered' && C.board.find((o) => o.id === c.conflictWith);
   if (rival) t.push(`<span class="ct-tag conflict" title="Taking this withdraws &quot;${esc(rival.title)}&quot;">Conflicts with ${ISSUERS[rival.issuer].label}</span>`);
@@ -113,8 +113,8 @@ export function renderContracts(el, C, sub, top = '') {
   }
 }
 
-// A rapid-transit contract's grant: what it pays, and (once held) the project attached to it. rail: {attached:
-// {name, pct} or null, options: [{id, name, ok, why}]}.
+// A rapid-transit contract's grant: what it pays, and (once held) the projects attached to it. rail: {attached:
+// [{id, name, pct}], options: [{id, name, ok, why}]}.
 function grantSection(c, rail) {
   const held = c.status === 'active' || c.status === 'sustaining';
   const opts = rail?.options ?? [];
@@ -122,17 +122,18 @@ function grantSection(c, rail) {
     <dl>
       <dt>Grant</dt><dd><b>${money(c.grant)}</b></dd>
       ${c.grantPaid ? `<dt>Paid so far</dt><dd>${money(c.grantPaid)}</dd>` : ''}
-      ${rail?.attached ? `<dt>Toward</dt><dd>${rail.attached.name} · ${rail.attached.pct}% built</dd>` : ''}
+      ${(rail?.attached ?? []).map((a, i) => `<dt>${i ? '' : 'Toward'}</dt><dd>${esc(a.name)} · ${a.pct}% built${held
+        ? ` <button class="link-btn" data-detach="${a.id}">Detach</button>` : ''}</dd>`).join('')}
     </dl>
-    <p class="note">Paid as an attached rapid-transit project is built, by its share done: build it for less (with an
-      in-house team, say) and keep the difference; overruns are yours. The project needs a station within
+    <p class="note">Paid as the attached rapid-transit projects are built, by their share done (each weighed by its
+      cost; a line and its extension can share one grant): build them for less (with an in-house team, say) and keep
+      the difference; overruns are yours. A project needs a station within
       ${RAIL.servesM / 1000} km of ${c.family === 'relief' ? 'the crowded line' : 'the origin area'}; the route is up to you, and
       the target is what counts. The grant stops when the contract ends.</p>
-    ${held && !rail?.attached ? (opts.length ? `<div class="ct-attach"><select data-attach aria-label="Project to attach">
+    ${held ? (opts.length ? `<div class="ct-attach"><select data-attach aria-label="Project to attach">
         ${opts.map((o) => `<option value="${o.id}"${o.ok ? (o === opts.find((x) => x.ok) ? ' selected' : '') : ' disabled'}>${esc(o.name)}${o.ok ? '' : ` (${o.why})`}</option>`).join('')}
-      </select><button data-act="attach"${opts.some((o) => o.ok) ? '' : ' disabled'}>Attach</button></div>`
-      : '<p class="note">Plan a line or an extension in Build → Build or Extend, then attach it here.</p>') : ''}
-    ${held && rail?.attached ? '<div class="actions"><button data-act="detach">Detach project</button></div>' : ''}`;
+      </select><button data-act="attach"${opts.some((o) => o.ok) ? '' : ' disabled'}>${rail?.attached?.length ? 'Attach too' : 'Attach'}</button></div>`
+      : rail?.attached?.length ? '' : '<p class="note">Plan a line or an extension in Build → Build or Extend, then attach it here.</p>') : ''}`;
 }
 
 // A contract's details, in the dock's details panel.
@@ -232,7 +233,7 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
   panel.querySelector('[data-act="take"]')?.addEventListener('click', onTake);
   panel.querySelector('[data-act="dev"]')?.addEventListener('click', () => dev.onClick());
   panel.querySelector('[data-act="attach"]')?.addEventListener('click', () => onAttach(panel.querySelector('[data-attach]').value));
-  panel.querySelector('[data-act="detach"]')?.addEventListener('click', onDetach);
+  panel.querySelectorAll('[data-detach]').forEach((b) => { b.onclick = () => onDetach(b.dataset.detach); });
   panel.querySelectorAll('[data-lever]').forEach((b) => { b.onclick = () => onNegotiate(b.dataset.lever); });
   panel.querySelector('[data-act="abandon"]')?.addEventListener('click', () => {
     if (confirm(`Abandon "${c.title}"? It counts as a failure: ${Math.round(TUNING.clawback * 100)}% of the ${money(c.paid ?? 0)} paid goes back, and ${ISSUERS[c.issuer].label} standing drops ${-STANDING.fail(c.difficulty)}.`)) onAbandon();

@@ -1502,41 +1502,63 @@ export class Contracts {
     return c;
   }
 
-  // Attach a rail plan to a held rapid-transit contract (progress: the plan's share built now, 0–1).
-  attach(id, planId, progress) {
+  // A grant's projects (user's ask, 2026-12-17: a line and its extension on one contract): c.attached, their plan
+  // ids (null when none). Their share built together, each weighed by its cost, 0–1. P: {progressOf(planId) → 0–1,
+  // or null if the plan is gone; costOf(planId)}.
+  builtShare(c, P) {
+    let all = 0;
+    let done = 0;
+    for (const pid of c.attached ?? []) {
+      const p = P.progressOf(pid);
+      if (p === null) continue;
+      const w = Math.max(1, P.costOf(pid) || 0);
+      all += w;
+      done += w * p;
+    }
+    return all ? done / all : 0;
+  }
+
+  // Attach a rail plan to a held rapid-transit contract, with any it has. What is left of the grant is paid over
+  // what is left to build of them all, from now (grantP: their share built now).
+  attach(id, planId, P) {
     const c = this.held.find((x) => x.id === id);
-    if (!c?.grant || this.held.some((x) => x.attached === planId)) return false;
-    Object.assign(c, { attached: planId, grantFor: planId, grantP: Math.min(progress, 0.999) });
+    if (!c?.grant || this.held.some((x) => x.attached?.includes(planId))) return false;
+    c.attached = [...(c.attached ?? []), planId];
+    c.grantFor = [...new Set([...(c.grantFor ?? []), planId])];
+    c.grantP = Math.min(this.builtShare(c, P), 0.999);
     this.save();
     this.onChange?.();
     return true;
   }
 
-  detach(id) {
+  detach(id, planId, P) {
     const c = this.held.find((x) => x.id === id);
-    if (!c?.attached) return;
-    c.attached = null;
+    if (!c?.attached?.includes(planId)) return;
+    c.attached = c.attached.filter((x) => x !== planId);
+    if (!c.attached.length) c.attached = null;
+    else c.grantP = Math.min(this.builtShare(c, P), 0.999);
     this.save();
     this.onChange?.();
   }
 
-  // Each midnight after the work: pay grants for the work done on attached projects. progressOf(planId) → 0–1, or
-  // null if the plan is gone or no longer being built (it is detached).
-  grantDay(progressOf, nameOf) {
+  // Each midnight after the work: pay grants for the work done on attached projects (builtShare). A plan gone or no
+  // longer being built is detached.
+  grantDay(P, nameOf) {
     for (const c of this.held) {
       if (!c.attached) continue;
-      const p = progressOf(c.attached);
-      if (p === null) {
-        this.note(`"${c.title}": the project was dropped, so its grant stopped (${money(c.grantPaid)} kept)`, c.issuer, 0, { id: c.id, tone: 'warn' });
-        c.attached = null;
-        continue;
+      for (const pid of c.attached.filter((x) => P.progressOf(x) === null)) {
+        this.detach(c.id, pid, P);
+        this.note(c.attached ? `"${c.title}": a project was dropped, so the grant goes to the others`
+          : `"${c.title}": the project was dropped, so its grant stopped (${money(c.grantPaid)} kept)`, c.issuer, 0, { id: c.id, tone: 'warn' });
       }
+      if (!c.attached) continue;
+      const p = this.builtShare(c, P);
       if (p <= c.grantP) continue;
       const amount = Math.round(((c.grant - c.grantPaid) * (p - c.grantP)) / (1 - c.grantP));
       c.grantP = p;
       if (amount <= 0) continue;
       c.grantPaid += amount;
-      this.finance.grant(amount, `${c.title}: grant toward ${nameOf(c.attached)}`);
+      this.finance.grant(amount, `${c.title}: grant toward ${c.attached.map(nameOf).join(' and ')}`);
       if (p >= 1) {
         this.note(`"${c.title}": the grant is paid in full (${money(c.grantPaid)})`, c.issuer, 0, { id: c.id, tone: 'good' });
         c.attached = null;

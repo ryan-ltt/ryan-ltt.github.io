@@ -1,9 +1,11 @@
-"""Roads past the city boundary to transit hubs (feedback after M6: gateway contracts need buses that cross).
+"""Roads past the city boundary to transit hubs (feedback after M6: gateway contracts need buses that cross), and
+all of Steeles Avenue, the north edge.
 
 A bus route may run a few km out of the city to one of these hubs, where people coming in from outside can catch
 it. Only the main roads (trunk to tertiary) in a box between the boundary and each hub are kept, as edges of the
 same columnar form as streets.json; the worker joins them to the street graph for buses only (cars, walkers and
-the traffic sim keep to streets.json). An edge is kept if any of it lies outside the city, cut where it meets any
+the traffic sim keep to streets.json). An edge is kept if any of it lies outside the city, or the city's street
+graph has no edge between its ends (streets.json leaves out pieces on the boundary), cut where it meets any
 node of the city's street graph (where streets-bike.json's raw ways meet or end), so the two join there.
 
 Output (`outside.json`): {hubs: [{name, lon, lat}], classes, names, nodes, edges, geom}, as streets.json.
@@ -25,22 +27,40 @@ HUBS = [
 ]
 
 QUERY = """
-[out:json][timeout:300];
+[out:json][timeout:300]{date};
 (
 {boxes}
 );
 out body geom;
 """
 BOX = '  way["highway"~"^(trunk|primary|secondary|tertiary)(_link)?$"]["area"!="yes"]["access"!~"^(private|no)$"]({s},{w},{n},{e});'
+# Steeles Avenue, the city's north edge (player's ask, 2026-12-17): where the boundary leaves its centreline, or the
+# road is divided, the city's streets have only part of it (gaps, and only the south, eastbound side), so a bus
+# couldn't run along it westbound. All of it is kept here, for buses.
+STEELES = ('  way["highway"~"^(trunk|primary|secondary|tertiary)(_link)?$"]["name"~"^Steeles Avenue"]["area"!="yes"]'
+           '["access"!~"^(private|no)$"](43.74,-79.66,43.87,-79.10);')
 
 
-def query(rel):
-    return QUERY.format(rel=rel, boxes="\n".join(BOX.format(s=b[0], w=b[1], n=b[2], e=b[3]) for *_, b in HUBS))
+def query(rel, date=None):
+    """date: the city's streets' OSM time, so both have the same ways and nodes where they meet (OSM splits ways)."""
+    return QUERY.format(rel=rel, date=f'[date:"{date}"]' if date else "", boxes="\n".join([BOX.format(s=b[0], w=b[1], n=b[2], e=b[3]) for *_, b in HUBS] + [STEELES]))
 
 
-def build_outside(raw, city_raw, to_xy, inside):
+def build_outside(raw, city_raw, to_xy, inside, city_graph):
     """raw: Overpass JSON of the boxes' main roads; city_raw: the city's street ways
-    (streets-bike.json); inside(lon, lat): in the city. Returns the columnar graph and a summary."""
+    (streets-bike.json); inside(lon, lat): in the city; city_graph: streets.json. Returns the columnar graph and a
+    summary."""
+    # The ways the city graph can be driven, from one end's point to the other's, as the worker joins the two
+    # (busroutes.js withOutside): a one-way edge one way only (a divided road's carriageways share their ends).
+    gn, ge = city_graph["nodes"], city_graph["edges"]
+    pt = lambda i: (gn[2 * i], gn[2 * i + 1])
+    drivable = set()
+    for a, b, one in zip(ge["a"], ge["b"], ge["oneway"]):
+        drivable.add((pt(a), pt(b)))
+        if not one:
+            drivable.add((pt(b), pt(a)))
+    q5 = lambda p: (round(p[0] * 1e5), round(p[1] * 1e5))
+    in_graph = lambda p, q, one: (q5(p), q5(q)) in drivable and (one or (q5(q), q5(p)) in drivable)
     ways = [e for e in raw["elements"] if e["type"] == "way" and e.get("geometry")]
     uses = defaultdict(int)
     for w in ways:
@@ -80,8 +100,8 @@ def build_outside(raw, city_raw, to_xy, inside):
                 seg = ns[start:i + 1]
                 pts = [coord[n] for n in seg]
                 start = i
-                if all(inside(*p) for p in pts):
-                    continue
+                if all(inside(*p) for p in pts) and in_graph(pts[0], pts[-1], oneway):
+                    continue  # in the city's graph (a piece it left out is kept: on the boundary, Steeles at Keele)
                 length = sum(math.dist(to_xy(*p), to_xy(*q)) for p, q in zip(pts, pts[1:]))
                 if length <= 0.5:
                     continue

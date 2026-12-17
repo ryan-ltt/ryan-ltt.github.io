@@ -41,7 +41,7 @@ import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStand
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, RAIL } from './game/contractdata.js';
 import { infillWeek } from './game/infill.js';
-import { asBuiltTrack, cityLine, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, railDefs, RailService, tphOf, trackLimit, TRAINS,
+import { asBuiltTrack, cityLine, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, railDefs, withExts, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
@@ -976,12 +976,12 @@ async function boot() {
       pause: () => { p.project.paused = !p.project.paused; afterProjects(); },
       cancel: () => cancelProject(p),
     });
-    const funded = [...contracts.held, ...contracts.done].filter((c) => c.grant && (c.attached === p.id || c.grantFor === p.id));
+    const funded = [...contracts.held, ...contracts.done].filter((c) => c.grant && (c.attached?.includes(p.id) || c.grantFor?.includes(p.id)));
     const con = panel.querySelector('.construction');
     for (const c of funded) {
       const n = document.createElement('div');
       n.className = 'note';
-      n.textContent = c.attached === p.id ? `Capital grant: "${c.title}" pays ${money(c.grant)} as this is built (${money(c.grantPaid)} paid so far).`
+      n.textContent = c.attached?.includes(p.id) ? `Capital grant: "${c.title}" pays ${money(c.grant)} as ${c.attached.length > 1 ? `this and ${c.attached.length - 1} more are` : 'this is'} built (${money(c.grantPaid)} paid so far).`
         : `Capital grant from "${c.title}": ${money(c.grantPaid)} paid toward this.`;
       con?.appendChild(n);
     }
@@ -1069,17 +1069,35 @@ async function boot() {
     railEditor.open(plans.fresh(mode, rail), true);
   };
   // Build → Extend (SPEC §12.3 stage 1b): pick a subway or LRT line (inherited, or a plan for a new one), then a
-  // + at one of its ends on the map. An end that already has a planned extension carries on from that plan.
+  // + at one of its ends on the map. An end that already has a planned extension carries on from that plan. A new
+  // line of yours being built or open is extended as a city line is (user's ask, 2026-12-17: queue an extension while
+  // the line is built); one still a plan is drawn on.
+  const endHandle = (end, label, base = null) => {
+    const p = railPlans().find((x) => x.extend?.station === end.station);
+    if (p?.project) return null; // being built: no more track from that end until it opens
+    const pe = p && planEnds(p).find((e) => e.at === 'end');
+    return pe ? { ...pe, plan: p.id, label: `Carry on ${planName(p)}` } : { ...end, end, base, label };
+  };
+  // A line of yours being built or open: its ends, as lineEnds gives a city line's (its end stations, where an
+  // extension joins it: withExts).
+  const planLineEnds = (p) => {
+    const sts = evalOf(p).stations;
+    if (sts.length < 2) return [];
+    return planEnds(p).map((e) => {
+      const k = e.at === 'start' ? 0 : sts.length - 1;
+      return { line: p.id, station: `${p.id}:${k}`, name: sts[k].name, lon: sts[k].lon, lat: sts[k].lat, dir: e.dir,
+        grade: e.at === 'start' ? p.grades[0] : p.grades.at(-1) };
+    });
+  };
   const extendables = () => [
     ...rail.lines.filter((l) => lineEnds(l, endStations).length).map((l) => ({ key: l.id, chip: chip(l), name: l.name, colour: l.colour,
-      handles: lineEnds(l, endStations, track).map((end) => {
-        const p = railPlans().find((x) => x.extend?.station === end.station);
-        if (p?.project) return null; // being built: no more track from that end until it opens
-        const pe = p && planEnds(p).find((e) => e.at === 'end');
-        // (a streetcar's end stop is named for a cross street, or "End of the line": its direction says more)
-        return pe ? { ...pe, plan: p.id, label: `Carry on ${planName(p)}` }
-          : { ...end, end, label: l.mode === 'streetcar' ? `Extend ${l.name} at its ${compass(end.dir)} end` : `Extend ${l.name} from ${end.name}` };
-      }).filter(Boolean) })),
+      // (a streetcar's end stop is named for a cross street, or "End of the line": its direction says more)
+      handles: lineEnds(l, endStations, track).map((end) => endHandle(end, l.mode === 'streetcar'
+        ? `Extend ${l.name} at its ${compass(end.dir)} end` : `Extend ${l.name} from ${end.name}`)).filter(Boolean) })),
+    ...railPlans().filter((p) => !p.extend && p.kind !== 'change' && p.project).map((p) => ({ key: p.id, chip: planChip(p),
+      name: `${planName(p)}${p.project.built ? '' : ' (being built)'}`, colour: p.colour,
+      handles: planLineEnds(p).map((end) => endHandle(end, `Extend ${planName(p)} from ${end.name}`,
+        { ref: p.ref, name: planName(p), mode: p.mode, colour: p.colour })).filter(Boolean) })),
     ...railPlans().filter((p) => !p.extend && !p.project && p.waypoints.length >= 2).map((p) => ({ key: p.id, chip: planChip(p), name: `${planName(p)} (plan)`,
       colour: p.colour, handles: planEnds(p).map((e) => ({ ...e, plan: p.id, label: `Extend ${planName(p)} at its ${compass(e.dir)} end` })) })),
   ];
@@ -1127,7 +1145,7 @@ async function boot() {
       const p = plans.get(h.plan);
       drawPlans({ editing: p.id });
       railEditor.open(h.at === 'start' ? reversePlan(p) : p, false);
-    } else railEditor.open(plans.fresh(null, rail, { ...h.end }), true);
+    } else railEditor.open(plans.fresh(null, rail, { ...h.end }, h.base), true);
     map.easeTo({ center: [h.lon, h.lat], zoom: Math.max(map.getZoom(), 13), duration: 700 });
   };
   const openExtend = (key) => {
@@ -1204,7 +1222,8 @@ async function boot() {
     const to = openedTo(p);
     const n = ev.m.findIndex((m) => m > to + 0.5);
     const path = ev.ll.slice(0, n < 0 ? ev.ll.length : n);
-    return { atStart: linesById[p.extend.line].services[0].stops[0][0] === p.extend.station, path, lengthM: ev.m[path.length - 1],
+    const first = linesById[p.extend.line] ? linesById[p.extend.line].services[0].stops[0][0] : `${p.extend.line}:0`; // (a line of yours)
+    return { atStart: first === p.extend.station, path, lengthM: ev.m[path.length - 1],
       stations: ev.stations.map((s, k) => ({ id: s.terminal ? p.extend.station : `${p.id}:${k}`, name: s.name, lon: s.lon, lat: s.lat, m: s.m, t: s.t }))
         .filter((s) => s.m <= to + 0.5) };
   };
@@ -1280,7 +1299,9 @@ async function boot() {
     if (plan) {
       const to = openedTo(plan);
       if (!to || plan.extend) return null;
-      const run = newLine(plan, evalOf(plan), to);
+      // Its opened extensions join it once it is all open (an extension can be built while the line is).
+      const exts = plan.project.built ? railPlans().filter((x) => x.extend?.line === id && openedTo(x)).map(extOf) : [];
+      const run = withExts(newLine(plan, evalOf(plan), to), exts);
       const cap = trackLimit(plan.mode, [{ grades: plan.grades.map((g) => [0, 1, g]), tracks: 2 }]);
       const custom = railService.timetables[id] ?? null;
       const headways = custom ?? NEW_LINE_HEADWAYS[plan.mode];
@@ -1491,9 +1512,10 @@ async function boot() {
   };
   const cancelProject = (p) => {
     retireBus(p);
-    for (const c of contracts.held.filter((x) => x.attached === p.id)) {
-      contracts.note(`"${c.title}": its project was cancelled, so the grant stopped (${money(c.grantPaid)} kept)`, c.issuer, 0, { id: c.id, tone: 'warn' });
-      contracts.detach(c.id);
+    for (const c of contracts.held.filter((x) => x.attached?.includes(p.id))) {
+      contracts.detach(c.id, p.id, grantBasis);
+      contracts.note(c.attached ? `"${c.title}": ${titleOf(p)} was cancelled, so the grant goes to the rest`
+        : `"${c.title}": its project was cancelled, so the grant stopped (${money(c.grantPaid)} kept)`, c.issuer, 0, { id: c.id, tone: 'warn' });
     }
     contracts.note(`Construction cancelled: ${titleOf(p)} (${money(p.project.spent)} spent).`);
     delete p.project;
@@ -1505,6 +1527,11 @@ async function boot() {
     const p = plans.get(id);
     if (!p) return null;
     return !p.project ? 0 : p.project.built ? 1 : progressOf(p, phasesOf(p));
+  };
+  // What a grant's projects are weighed by (contracts.builtShare): each one's share built, and its cost.
+  const grantBasis = {
+    progressOf: (id) => planProgress(id),
+    costOf: (id) => { const p = plans.get(id); const c = p && evalOf(p).cost; return typeof c === 'number' ? c : c?.total ?? 0; },
   };
   // Does a rail plan serve a rapid-transit contract: a station within RAIL.servesM of its origin areas, or of the
   // crowded line's stations?
@@ -1520,10 +1547,10 @@ async function boot() {
   // A rapid-transit contract's grant in its panel: the attached project, or the plans that could be.
   railInfo = (c) => {
     if (!c.grant) return null;
-    const att = c.attached && plans.get(c.attached);
-    const taken = new Set(contracts.held.map((x) => x.attached).filter(Boolean));
+    const taken = new Set(contracts.held.flatMap((x) => x.attached ?? []));
     return {
-      attached: att ? { name: titleOf(att), pct: Math.round(planProgress(att.id) * 100) } : null,
+      attached: (c.attached ?? []).map((id) => plans.get(id)).filter(Boolean)
+        .map((p) => ({ id: p.id, name: titleOf(p), pct: Math.round(planProgress(p.id) * 100) })),
       options: railPlans().filter((p) => !p.project?.built && !taken.has(p.id)).map((p) => {
         const ok = servesContract(c, p);
         return { id: p.id, name: titleOf(p), ok, why: ok ? '' : `no station within ${RAIL.servesM / 1000} km` };
@@ -1578,7 +1605,7 @@ async function boot() {
         } else contracts.note(`${titleOf(p)} is open. Riders can use it from today.${trainsNote(p)}`);
       },
     });
-    contracts.grantDay(planProgress, (id) => titleOf(plans.get(id)));
+    contracts.grantDay(grantBasis, (id) => titleOf(plans.get(id)));
     teamDay(work);
     afterProjects(opened || JSON.stringify([...closures()]) !== closedBefore);
     showMoney();
@@ -2162,14 +2189,14 @@ async function boot() {
     showContract(panel, contracts, c, {
       rail: railInfo(c),
       onAttach: (pid) => {
-        if (contracts.attach(id, pid, planProgress(pid) ?? 0) && c.arc) { // an arc's characters react to the line's grade
+        if (contracts.attach(id, pid, grantBasis) && c.arc) { // an arc's characters react to the line's grade
           const km = evalOf(plans.get(pid))?.km;
           const all = km ? km.surface + km.elevated + km.tunnel : 0;
           if (all) contracts.arcs.lineGrade(c, km.tunnel / all);
         }
         openContractDetail(id, false);
       },
-      onDetach: () => { contracts.detach(id); openContractDetail(id, false); },
+      onDetach: (pid) => { contracts.detach(id, pid, grantBasis); openContractDetail(id, false); },
       onTake: () => { if (contracts.take(id)) { contractsSub = 'held'; drawContracts(); openContractDetail(id, false); } },
       onAbandon: () => { contracts.abandon(id); contractsSub = 'done'; drawContracts(); openContractDetail(id, false); },
       onNegotiate: (lever) => { contracts.negotiate(id, lever); openContractDetail(id, false); },
