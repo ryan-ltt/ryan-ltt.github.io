@@ -2,7 +2,7 @@
 
 import { loadBasemapStyle } from './map/basemap.js';
 import { setTheme, themeMap, themeStyle } from './map/theme.js';
-import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, STATION_LAYERS } from './map/layers.js';
+import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, railGeoJSON, STATION_LAYERS } from './map/layers.js';
 import { addZones, DENSITY_MODES, densityInfo, refreshZones, selectZone, setDensity, setLandValue, setPresence, setStranded, zoneAt } from './map/zones.js';
 import { DEV, Developments, stageText, USES } from './game/developments.js';
 import { LAND, LandValue } from './game/landvalue.js';
@@ -1410,6 +1410,7 @@ async function boot() {
     drawFinance();
   };
   let worksKey = '';
+  let cityLabels = null, cityLabelKey = ''; // the city's station labels, and which ones your joins made interchanges
   // The sites on the map (hatched), the roads they narrow (worker), the closed stretches.
   const syncWorks = () => {
     const sites = [];
@@ -1441,12 +1442,23 @@ async function boot() {
       if (s && !s.surface) {
         for (const d of s.run.stopDefs) {
           const c = canonOf(d.id);
-          items.push({ state: 'station', point: [d.lon, d.lat], id: d.id, name: c === d.id ? d.name : stationInfo(c)?.name, line: id, joined: c !== d.id });
+          items.push({ state: 'station', point: [d.lon, d.lat], id: d.id, name: c === d.id ? d.name : stationInfo(c)?.name, line: id, joined: c !== d.id,
+            interchange: groupOf(d.id).length > 1 });
           if (c !== d.id) items.push({ state: 'connector', coords: [joinPoint(c, d), [d.lon, d.lat]] });
         }
       }
     }
     setWorks(map, items);
+    // A city station one of yours joined is an interchange: labelled from as far out as the city's own.
+    const joinedCity = [...new Set(Object.keys(railService.joined).map(canonOf))].filter((c) => stationsById[c]).sort();
+    const labelKey = joinedCity.join();
+    if (labelKey !== cityLabelKey) {
+      cityLabelKey = labelKey;
+      cityLabels ??= railGeoJSON(rail).labels;
+      const set = new Set(joinedCity);
+      map.getSource('station-labels')?.setData({ ...cityLabels, features: cityLabels.features.map((f) => (set.has(f.properties.id)
+        ? { ...f, properties: { ...f.properties, interchange: true } } : f)) });
+    }
     const key = JSON.stringify(sites);
     if (key !== worksKey && sim) { worksKey = key; sim.postMessage({ type: 'works', sites }); }
   };

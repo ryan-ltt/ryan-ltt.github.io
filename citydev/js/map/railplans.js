@@ -69,7 +69,8 @@ export function addPlanLayers(map, before) {
   }, before);
   // …and their names, as the city's stations have theirs (layers.js station-labels).
   map.addLayer({
-    id: 'works-names', type: 'symbol', source: 'works', minzoom: 12.5, filter: ['all', ['==', ['get', 'state'], 'station'], ['!', ['get', 'joined']]],
+    id: 'works-names', type: 'symbol', source: 'works', minzoom: 11,
+    filter: ['all', ['==', ['get', 'state'], 'station'], ['!', ['get', 'joined']], ['any', ['get', 'interchange'], ['>=', ['zoom'], 12.5]]],
     layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'],
       'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10.5, 15, 13],
       'text-variable-anchor': ['left', 'right', 'top', 'bottom'],
@@ -253,6 +254,6 @@ function hatch() {
 export const WORKS_STATIONS = 'works-stations';
 export function setWorks(map, items) {
   map.getSource('works')?.setData({ type: 'FeatureCollection', features: items.flatMap((x) => (x.point
-    ? [point(x.point, { state: x.state, id: x.id, name: x.name ?? '', line: x.line, joined: !!x.joined })] // (joined: named by its interchange's other station)
+    ? [point(x.point, { state: x.state, id: x.id, name: x.name ?? '', line: x.line, joined: !!x.joined, interchange: !!x.interchange })] // (joined: named by its interchange's other station)
     : x.coords.length > 1 ? [line(x.coords, { state: x.state, colour: x.colour })] : [])) });
 }
