@@ -275,6 +275,77 @@ export function showStation(panel, station, linesById, onPickLine, onClose) {
   panel.querySelectorAll('.lines button').forEach((b) => { b.onclick = () => onPickLine(b.dataset.line); });
 }
 
+// A vehicle (clicked on the map): what it is doing, kept up to date each second (updateVehicle).
+const VEHICLE_KIND = { subway: 'Train', lrt: 'Train', rail: 'Train', streetcar: 'Streetcar', bus: 'Bus' };
+export function showVehicle(panel, id, line, onPickLine, onClose) {
+  panel.innerHTML = `
+    <button class="close back">Back</button>
+    <h2>${VEHICLE_KIND[line.mode] ?? 'Vehicle'} #${id}</h2>
+    <div class="kind" data-v="toward">${esc(line.name)}</div>
+    <div class="lines"><button data-line="${line.id}" title="${esc(line.name)}">${chip(line)}</button></div>
+    <div class="section">Now</div>
+    <dl>
+      <dt>Doing</dt><dd data-v="doing">…</dd>
+      <dt>On board</dt><dd data-v="riders">…</dd>
+      <dt>Timetable</dt><dd data-v="late">…</dd>
+      <dt>Ahead</dt><dd data-v="ahead">…</dd>
+      <dt>Behind</dt><dd data-v="behind">…</dd>
+      <dt>Out since</dt><dd data-v="since">…</dd>
+    </dl>
+    <div class="section">Its line now</div>
+    <dl>
+      <dt>Vehicles out</dt><dd data-v="out">…</dd>
+    </dl>`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+  panel.querySelector('.lines button').onclick = () => onPickLine(line.id);
+}
+
+// The vehicle's panel from the simulation's answer (sim/worker.js vehicleInfo), at game minute now. onPick(id): a
+// vehicle either side was clicked.
+export function updateVehicle(panel, m, now, onPick) {
+  const set = (k, html) => { const el = panel.querySelector(`[data-v="${k}"]`); if (el) el.innerHTML = html; };
+  const hm = (t) => { const x = Math.floor(((t % 1440) + 1440) % 1440); return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`; };
+  const ago = (t) => `${Math.max(0, Math.round(now - t))} min`;
+  if (m.gone) {
+    set('doing', 'Gone back to the depot');
+    for (const k of ['riders', 'late', 'ahead', 'behind', 'since', 'out']) set(k, '–');
+    return;
+  }
+  const at = esc(m.at ?? '');
+  set('toward', `To ${esc(m.toward)}`);
+  set('doing', m.state === 'waiting'
+    ? `Waiting at the end of the line${/end of the line/i.test(m.at) ? '' : ` (${at})`}: ${m.place} of ${m.queue} in line, for ${ago(m.idleSince)}${m.readyAt > now ? ` (ready ${hm(m.readyAt)})` : ''}`
+    : m.state === 'leaving' ? `Leaving ${at} at ${hm(m.leaves)}`
+      : m.state === 'stopped' ? `At ${at}, leaving ${hm(m.leaves)}`
+        : `On to ${esc(m.next)}, due ${hm(m.due)}`);
+  set('riders', `${fmt(Math.round(m.riders))} of ${fmt(m.cap)}`);
+  const late = m.late === null ? null : Math.round(m.late);
+  set('late', late === null ? (m.state === 'waiting' ? '–' : 'Keeps to it') : late > 0 ? `${late} min late` : late < 0 ? `${-late} min early` : 'On time');
+  const near = (n) => (n ? `<a href="#" data-veh="${n.id}">#${n.id}</a>, ${fmt(Math.round(n.m))} m` : 'None on this run');
+  set('ahead', m.state === 'waiting' ? '–' : near(m.ahead));
+  set('behind', m.state === 'waiting' ? '–' : near(m.behind));
+  set('since', `${hm(m.since)}, ${m.runs} run${m.runs === 1 ? '' : 's'}`);
+  const o = m.onLine;
+  set('out', `${o.running} running, ${o.waiting} waiting at the ends${o.every ? ` · every ${Math.round(o.every)} min` : ' · no service now'}${o.fleet ? `, needs ${o.fleet}` : ''}`);
+  panel.querySelectorAll('[data-veh]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); onPick(Number(a.dataset.veh)); }; });
+}
+
+// A station the player added (a new line's, an extension's or an infill station): its name, which can be changed,
+// its line, and live numbers as for the city's stations.
+export function showNewStation(panel, name, line, { onRename, onPickLine, onClose }, nameField) {
+  panel.innerHTML = `
+    <button class="close back">Back</button>
+    <h2><input class="name-edit" value="${esc(name)}" aria-label="Station name" title="Rename this station"></h2>
+    <div class="kind">New station</div>
+    <div class="lines"><button data-line="${line.id}" title="${esc(line.name)}">${chip(line)}</button></div>
+    ${STOP_LIVE}`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+  panel.querySelector('.lines button').onclick = () => onPickLine(line.id);
+  nameField(panel.querySelector('.name-edit'), onRename);
+}
+
 export function hidePanel(panel) {
   panel.hidden = true;
   panel.innerHTML = '';

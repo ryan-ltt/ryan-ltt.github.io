@@ -5,6 +5,7 @@
 //                for the route tool, with the stop keys the player removed and junction ids added)
 //               {type: 'place', req, lon, lat, bearing}  (a name for a new station there: the cross street)
 //               {type: 'stop', id}  (live numbers for a stop's panel)
+//               {type: 'vehicle', id}  (what a vehicle is doing, for its panel: vehicleInfo)
 //               {type: 'view', w, s, e, n, zoom, calls}  (what the map shows: walkers and cyclists there follow
 //                streets; with `calls`, the frames carry people getting on and off at stops there)
 //               {type: 'fares', policy, now}  (the fare policy, fares.js: from the next midnight, or at once with
@@ -38,6 +39,7 @@
 //                by transit] of developments' people (a park and school: [id, visits, not by car or lift]); gates: [gateway, people entering by car or lift, by transit];
 //                events: [event day, fans' trips, by transit] for event days today and yesterday, agents)
 //               {type: 'stop', id, waiting, boardings, lines}  (people waiting now, boarded today, line ids)
+//               {type: 'vehicle', id, ...}  (vehicleInfo; {id, gone} once it is back at the depot)
 //               {type: 'route', req, dirs: [{path, lengthM, stops, edges, ends}] (outbound, inbound), wpAt, choices,
 //                count, removed, added, runMin} or {type: 'route', req, error}  (runMin: weekday minutes end to
 //                end, [out, back] per service period)  (wpAt: each waypoint's index into the outbound path;
@@ -51,7 +53,7 @@ import { buildPopulation, CATEGORIES, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
 import { accessJob, accessJobSteps } from './access.js';
 import { develop, makeGrowth } from './growth.js';
-import { attachRoads, buildNetwork, computePaths, DETOUR, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
+import { attachRoads, buildNetwork, computePaths, DETOUR, headway, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, setPlayerLines, stopsNear, Trains, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { chooseTrip, destCost, KNOBS, MODES, setHubStops, setUpTravel, transitFrom } from './travel.js';
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
@@ -994,7 +996,7 @@ function frame() {
   if (paused) leaving = [];
   else {
     for (const tr of shownVehicles) {
-      if (!listed.has(tr) && tr.drawnV !== undefined) leaving.push({ v: tr.drawnV, m: tr.drawnM, line: net.services[tr.drawnV].line, until: now + FADE_MS });
+      if (!listed.has(tr) && tr.drawnV !== undefined) leaving.push({ id: tr.id, v: tr.drawnV, m: tr.drawnM, line: net.services[tr.drawnV].line, until: now + FADE_MS });
     }
     leaving = leaving.filter((g) => g.until > now);
   }
@@ -1006,6 +1008,7 @@ function frame() {
   const tload = new Uint8Array(T);
   const tlate = new Uint8Array(T);
   const tfade = new Uint8Array(T).fill(255);
+  const tid = new Uint32Array(T); // each one's number (Trains.ids)
   let riding = 0;
   leaving.forEach((g, j) => {
     const o = VEHICLE_FLOATS * (L + j);
@@ -1015,6 +1018,7 @@ function frame() {
     tpos[o + 5] = -1 - g.m; // (standing)
     tpos[o + 8] = 2;
     tline[L + j] = g.line;
+    tid[L + j] = g.id;
     tfade[L + j] = Math.round((255 * (g.until - now)) / FADE_MS);
   });
   trains.list.forEach((tr, i) => {
@@ -1052,15 +1056,53 @@ function frame() {
     tlate[i] = tr.live && tr.t0 !== Infinity && tr.late > LATE_MIN ? 1 : 0;
     const line = net.services[tr.v].line;
     tline[i] = line;
+    tid[i] = tr.id;
     tload[i] = Math.min(255, Math.round((255 * tr.riders.length * K) / net.lines[line].cap));
     riding += tr.riders.length;
   });
   const calls = stopCalls(later);
   postMessage({
     type: 'frame', minute, span, frameMs, travelling: (moving.length + waiting + riding) * K, onTransit: (waiting + riding) * K,
-    people: { n, pos, modes }, trains: { n: T, running: L, pos: tpos, lines: tline, loads: tload, late: tlate, fade: tfade }, calls,
+    people: { n, pos, modes }, trains: { n: T, running: L, pos: tpos, lines: tline, loads: tload, late: tlate, fade: tfade, ids: tid }, calls,
     from, later,
-  }, [pos.buffer, modes.buffer, tpos.buffer, tline.buffer, tload.buffer, tlate.buffer, tfade.buffer, calls.buffer]);
+  }, [pos.buffer, modes.buffer, tpos.buffer, tline.buffer, tload.buffer, tlate.buffer, tfade.buffer, tid.buffer, calls.buffer]);
+}
+
+// A vehicle's panel: its line and where it is headed, what it is doing now (moving to a stop, at one, leaving its
+// first stop, or waiting at the end of the line and its place in the line there), how full and how late, the
+// vehicles either side of it on its run, and its line's vehicles out against the fleet it needs.
+function vehicleInfo(id) {
+  const tr = trains.list.find((x) => x.id === id);
+  if (!tr) return { type: 'vehicle', id, gone: true };
+  const sv = net.services[tr.v];
+  const line = net.lines[sv.line];
+  const dir = sv.dirs[tr.d];
+  const last = dir.stops.length - 1;
+  const stop = (k) => net.stops[dir.stops[Math.min(k, last)]]?.name ?? '';
+  const info = { type: 'vehicle', id, line: line.id, toward: stop(last), riders: tr.riders.length * K, cap: line.cap, runs: tr.runs,
+    since: tr.since, late: tr.live && tr.late !== undefined ? tr.late : null };
+  if (tr.t0 === Infinity) {
+    const q = trains.idle.get(tr.v * 2 + tr.d) ?? [];
+    Object.assign(info, { state: 'waiting', at: stop(0), place: q.indexOf(tr) + 1, queue: q.length, idleSince: tr.idleSince, readyAt: tr.readyAt });
+  } else if (minute < tr.t0) Object.assign(info, { state: 'leaving', at: stop(0), leaves: tr.t0 });
+  else if (tr.k > 0 && minute < tr.t0 + tr.depart[tr.k - 1]) Object.assign(info, { state: 'stopped', at: stop(tr.k - 1), leaves: tr.t0 + tr.depart[tr.k - 1] });
+  else Object.assign(info, { state: 'moving', next: stop(tr.k), due: tr.t0 + tr.arrive[Math.min(tr.k, last)] });
+  // The nearest on the same run either side (metres along it; two in one place: the one that left first is ahead).
+  if (tr.t0 <= minute) {
+    const m = trains.metresAt(tr, minute);
+    for (const o of trains.onRoad.get(tr.v * 2 + tr.d) ?? []) {
+      if (o === tr || o.t0 > minute) continue;
+      const g = trains.metresAt(o, minute) - m;
+      if (g > 0 || (g === 0 && o.seq < tr.seq)) { if (!info.ahead || g < info.ahead.m) info.ahead = { id: o.id, m: g }; }
+      else if (!info.behind || -g < info.behind.m) info.behind = { id: o.id, m: -g };
+    }
+  }
+  let running = 0;
+  let waiting = 0;
+  for (const o of trains.list) if (net.services[o.v].line === sv.line) { if (o.t0 === Infinity) waiting++; else running++; }
+  const h = headway(net, tr.v, kindOf(minute), Math.floor(minute / 60) % 24);
+  info.onLine = { running, waiting, every: h === Infinity ? null : h, fleet: sv.road && net.streets && h !== Infinity ? trains.fleetOf(sv.line, minute, h) : null };
+  return info;
 }
 
 // A vehicle's pieces of motion for a frame (Trains.drawPieces: [minute, metres, speed, acceleration, kind] each),
@@ -1372,6 +1414,7 @@ onmessage = (e) => {
         lines: [...new Set(net.stops[s].lines.map((li) => net.lines[li].id))] });
     }
   }
+  if (m.type === 'vehicle' && city) postMessage(vehicleInfo(m.id));
   if (m.type === 'project' && city) project(m);
   // Transit access by zone (land value): light (well under a second in all), so it runs at once in short slices
   // a tick, whatever the game speed.

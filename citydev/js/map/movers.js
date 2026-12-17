@@ -207,6 +207,7 @@ void main() {
   colour = vec4(v_colour * a, a);
 }`;
 export const LATE_STROKE = '#2b2b2b'; // a bus or streetcar 5+ minutes late: a dark outline in place of its load
+const PICKED_STROKE = '#1e88e5'; // the vehicle whose panel is open
 
 const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const ramp = (stops, x) => {
@@ -229,6 +230,9 @@ export class Movers {
     this.setLines(ready.lines);
     // Load ramp for train outlines, 0..255.
     this.lateRGBA = Uint8Array.from([...hex(LATE_STROKE), 255]);
+    this.pickedRGBA = Uint8Array.from([...hex(PICKED_STROKE), 255]);
+    this.picked = 0; // the vehicle whose panel is open (its number), 0: none
+    this.trains = null; // the last frame's vehicles
     this.loadRGBA = new Uint8Array(256 * 4);
     for (let i = 0; i < 256; i++) {
       const x = i / 255;
@@ -373,19 +377,8 @@ export class Movers {
     }
     this.upload('people', people.n, people.pos, pc, pk);
     const t = m.trains;
-    const tc = new Uint8Array(8 * t.n);
-    const tk = new Uint8Array(t.n);
-    for (let i = 0; i < t.n; i++) {
-      const rgb = this.lineRGB[t.lines[i]];
-      const fade = t.fade?.[i] ?? 255; // fading in from the depot or out to it
-      tc[8 * i] = rgb[0]; tc[8 * i + 1] = rgb[1]; tc[8 * i + 2] = rgb[2]; tc[8 * i + 3] = fade;
-      if (t.late?.[i]) tc.set(this.lateRGBA, 8 * i + 4);
-      else tc.set(this.loadRGBA.subarray(4 * t.loads[i], 4 * t.loads[i] + 4), 8 * i + 4);
-      tc[8 * i + 7] = fade;
-      tk[i] = this.lineKind[t.lines[i]];
-    }
-    this.upload('trains', t.n, t.pos, tc, tk);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.trains = t;
+    this.uploadTrains();
     // Frames are meant to come every m.frameMs, but a busy worker or browser makes them early or late: draw each over
     // the recent average gap, so the last frame's motion just ends as the next begins (no stall, then a jump).
     const now = performance.now();
@@ -396,6 +389,61 @@ export class Movers {
     this.clock = [m.from ?? 0, m.later ?? 0];
     if (this.moving) this.addPulses(t);
     this.draw();
+  }
+
+  // The vehicles, coloured: their line's colour, outlined by how full (late: dark; picked: blue).
+  uploadTrains() {
+    const t = this.trains;
+    const tc = new Uint8Array(8 * t.n);
+    const tk = new Uint8Array(t.n);
+    for (let i = 0; i < t.n; i++) {
+      const rgb = this.lineRGB[t.lines[i]];
+      const fade = t.fade?.[i] ?? 255; // fading in from the depot or out to it
+      tc[8 * i] = rgb[0]; tc[8 * i + 1] = rgb[1]; tc[8 * i + 2] = rgb[2]; tc[8 * i + 3] = fade;
+      if (this.picked && t.ids[i] === this.picked) tc.set(this.pickedRGBA, 8 * i + 4);
+      else if (t.late?.[i]) tc.set(this.lateRGBA, 8 * i + 4);
+      else tc.set(this.loadRGBA.subarray(4 * t.loads[i], 4 * t.loads[i] + 4), 8 * i + 4);
+      tc[8 * i + 7] = fade;
+      tk[i] = this.lineKind[t.lines[i]];
+    }
+    this.upload('trains', t.n, t.pos, tc, tk);
+    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
+  }
+
+  // The vehicle whose panel is open (its number; 0: none), outlined.
+  pick(id) {
+    this.picked = id;
+    if (!this.trains) return;
+    this.uploadTrains();
+    this.draw();
+  }
+
+  // The vehicle drawn nearest a point on screen (within its size and a few pixels), where the last frame left it:
+  // its number, or 0.
+  vehicleAt(point) {
+    const t = this.trains;
+    if (!t) return 0;
+    const z = this.map.getZoom();
+    const W = this.pathWidth;
+    const [ax, ay] = this.anchor;
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < t.running; i++) {
+      if ((t.fade?.[i] ?? 255) < 128) continue; // (not faded in yet)
+      const o = VEHICLE_FLOATS * i;
+      const row = t.pos[o];
+      const m = t.pos[o + 2];
+      const j = Math.min(W - 2, Math.max(0, Math.floor(m / this.pathStep)));
+      const f = Math.min(1, Math.max(0, m / this.pathStep - j));
+      const a = 2 * (row * W + j);
+      const x = ax + this.pathData[a] + (this.pathData[a + 2] - this.pathData[a]) * f;
+      const y = ay + this.pathData[a + 1] + (this.pathData[a + 3] - this.pathData[a + 1]) * f;
+      const p = this.map.project(new maplibregl.MercatorCoordinate(x, y).toLngLat());
+      const r = ramp(SIZE[['person', 'train', 'streetcar', 'bus'][this.lineKind[t.lines[i]]]], z) + 4;
+      const d = Math.hypot(p.x - point.x, p.y - point.y);
+      if (d <= r && d < bestD) { best = t.ids[i]; bestD = d; }
+    }
+    return best;
   }
 
   // New stops made in this frame by buses and streetcars: a pulse each, timed to when the drawn vehicle pulls in.

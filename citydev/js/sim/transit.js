@@ -180,7 +180,13 @@ export function setPlayerLines(net, defs, suspend = []) {
   const retired = [];
   const keep = new Set();
   for (const def of defs) {
-    for (const s of def.stops ?? []) if (!net.info.has(s.id)) net.info.set(s.id, s);
+    for (const s of def.stops ?? []) {
+      if (!net.info.has(s.id)) { net.info.set(s.id, s); continue; }
+      // (renamed by the player)
+      net.info.get(s.id).name = s.name;
+      const k = net.stopIndex.get(s.id);
+      if (k !== undefined) net.stops[k].name = s.name;
+    }
     const key = def.key ?? def.id;
     const hash = JSON.stringify([def.mode, def.vehicle, def.tripsPerHour, def.services]);
     const cur = net.lines.find((l) => l.player && !l.retired && l.key === key);
@@ -1539,6 +1545,7 @@ export class Trains {
     this.onIdle = null; // (inOrder) a vehicle joining the line at a terminal
     this.onWake = null; // (inOrder) a vehicle setting off sooner (wake)
     this.seq = 0; // departures so far (which of two in the same place is ahead)
+    this.ids = 0; // vehicles out of the depot so far (each one's number, for its panel)
     this.calls = null; // when an array: each stop call with people on or off, [service, direction, stop index, on,
     // off (agents), game minute], for drawing
     this.queues = new Map(); // route node -> riders waiting there for that service direction
@@ -1686,7 +1693,7 @@ export class Trains {
         }
         start = Math.max(start, tr.readyAt);
       } else {
-        tr = { v: n.v, d: n.d, riders: [] };
+        tr = { id: ++this.ids, v: n.v, d: n.d, riders: [], since: start, runs: 0 };
         this.list.push(tr);
         out[sv.line]++;
       }
@@ -1715,6 +1722,7 @@ export class Trains {
     // (the platform it leaves from: where it stood, or one free for a train from the depot)
     const track0 = tr.lineUp ? tr.lineUp.track : this.freeTrack(n.v * 2 + n.d, MODE[line.mode].tracks);
     if (tr.lineUp) this.moveUp(n.v * 2 + n.d, start); // those waiting behind it move up
+    tr.runs++;
     Object.assign(tr, { t0: start, s0: n.t, k: 0, room, live, sched: sched?.depart, pad: live ? line.pad : 1, held: 0,
       motion: [], stopAt: new Uint8Array(prof.arrive.length), vNow: 0, rank: 0, stands: null, lineUp: null,
       cont: Infinity, legCtx: null, seq: this.seq++, track0, track: -1,

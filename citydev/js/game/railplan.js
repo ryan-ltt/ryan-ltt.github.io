@@ -261,11 +261,12 @@ export function evaluatePlan(plan, ctx) {
     }
   }
 
-  // Stations, on the track in order. An extension starts at the line's terminal (already built).
+  // Stations, on the track in order (j: its place in plan.stations, to rename it). An extension starts at the line's
+  // terminal (already built).
   const own = plan.extend?.station;
-  const sts = plan.stations.map((s) => {
+  const sts = plan.stations.map((s, j) => {
     const { i } = nearestOnTrack(track, [s.lon, s.lat]);
-    return { ...s, i, m: m[i], lon: ll[i][0], lat: ll[i][1], grade: grade[i] };
+    return { ...s, j, i, m: m[i], lon: ll[i][0], lat: ll[i][1], grade: grade[i] };
   });
   if (plan.extend) sts.push({ name: plan.extend.name, lon: plan.waypoints[0][0], lat: plan.waypoints[0][1], i: 0, m: 0, grade: grade[0], terminal: true });
   sts.sort((a, b) => a.m - b.m);
@@ -284,7 +285,7 @@ export function evaluatePlan(plan, ctx) {
     let link = null;
     let ld = LINK_M;
     for (const o of ctx.stations) {
-      if (o.id === own) continue;
+      if (o.id === own || String(o.id).startsWith(`${plan.id}:`)) continue; // (its own, once open)
       const d = metresBetween([o.lon, o.lat], [s.lon, s.lat]);
       if (d < ld) { ld = d; link = o; }
     }

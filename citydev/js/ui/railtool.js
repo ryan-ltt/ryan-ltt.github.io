@@ -364,9 +364,11 @@ function distToSeg(p, a, b) {
 }
 
 // The panel for a saved plan (not being edited).
-export function showPlan(panel, p, ev, { onEdit, onClose }) {
+// onRename(j, name): a new station renamed (plan.stations[j]).
+export function showPlan(panel, p, ev, { onEdit, onClose, onRename }) {
   const M = RAIL_MODES[p.mode];
-  const names = ev.stations.map((s) => (s.terminal ? `${esc(s.name)} (existing)` : esc(s.name))).join(' · ');
+  const names = `<ol class="station-list">${ev.stations.map((s) => (s.terminal ? `<li>${esc(s.name)} <span class="soft">(existing)</span></li>`
+    : `<li><input class="name-edit small" data-j="${s.j}" value="${esc(s.name)}" aria-label="Station name" title="Rename this station"></li>`)).join('')}</ol>`;
   panel.innerHTML = `
     <button class="close back">Back</button>
     <h2>${planChip(p)} ${esc(planName(p))}</h2>
@@ -375,10 +377,27 @@ export function showPlan(panel, p, ev, { onEdit, onClose }) {
       <dt>Length</dt><dd>${km(ev.lengthKm)}</dd>
       ${planRows(p, ev).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}
     </dl>
-    ${ev.stations.length ? `<div class="section">Stations</div><div class="note">${names}</div>` : ''}
+    ${ev.stations.length ? `<div class="section">Stations</div>${names}` : ''}
     ${ev.problems.length ? `<div class="note warn">To fix before building: ${esc(ev.problems.join('; '))}.</div>` : ''}
     <div class="actions"><button data-act="edit" class="primary">Edit plan</button></div>`;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
   panel.querySelector('[data-act="edit"]').onclick = onEdit;
+  panel.querySelectorAll('.station-list input').forEach((el) => nameField(el, (name) => onRename?.(Number(el.dataset.j), name)));
+}
+
+// A name typed in a field: kept on Enter or leaving it (empty: as it was), Escape puts it back.
+export function nameField(el, onName) {
+  let was = el.value;
+  el.onkeydown = (e) => {
+    e.stopPropagation(); // (not the map's shortcuts)
+    if (e.key === 'Enter') el.blur();
+    if (e.key === 'Escape') { el.value = was; el.blur(); }
+  };
+  el.onchange = () => {
+    const name = el.value.trim();
+    if (!name || name === was) { el.value = was; return; }
+    el.value = was = name;
+    onName(name);
+  };
 }

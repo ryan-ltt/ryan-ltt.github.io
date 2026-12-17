@@ -56,6 +56,15 @@ export function addPlanLayers(map, before) {
     paint: { 'circle-radius': STATION_R, 'circle-color': '#fffaf2', 'circle-stroke-color': '#2f2a24',
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 15, 2.5] },
   }, before);
+  // …and their names, as the city's stations have theirs (layers.js station-labels).
+  map.addLayer({
+    id: 'works-names', type: 'symbol', source: 'works', minzoom: 12.5, filter: ['==', ['get', 'state'], 'station'],
+    layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'],
+      'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10.5, 15, 13],
+      'text-variable-anchor': ['left', 'right', 'top', 'bottom'],
+      'text-radial-offset': ['interpolate', ['linear'], ['zoom'], 11, 0.9, 16, 1.6], 'text-optional': true },
+    paint: { 'text-color': '#3c352d', 'text-halo-color': '#fbf7f0', 'text-halo-width': 1.6 },
+  }, before);
   map.addLayer({
     id: PLAN_STATIONS, type: 'circle', source: 'rail-plan-stations', minzoom: 10,
     paint: { 'circle-radius': STATION_R, 'circle-color': '#fffaf2', 'circle-stroke-color': ['get', 'colour'],
@@ -228,9 +237,11 @@ function hatch() {
   return { width: n, height: n, data };
 }
 
-// Projects on the map: [{state: 'active' | 'built' | 'closed', colour, coords}] and [{state: 'station', point}].
+// Projects on the map: [{state: 'active' | 'built' | 'closed', colour, coords}] and [{state: 'station', point, id,
+// name, line}].
+export const WORKS_STATIONS = 'works-stations';
 export function setWorks(map, items) {
   map.getSource('works')?.setData({ type: 'FeatureCollection', features: items.flatMap((x) => (x.point
-    ? [point(x.point, { state: x.state, name: x.name ?? '' })]
+    ? [point(x.point, { state: x.state, id: x.id, name: x.name ?? '', line: x.line })]
     : x.coords.length > 1 ? [line(x.coords, { state: x.state, colour: x.colour })] : [])) });
 }

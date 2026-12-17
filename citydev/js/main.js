@@ -10,7 +10,7 @@ import { Movers } from './map/movers.js';
 import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
-  updateStopLive, esc, showBuilding, showDesign, showDevelopment, whereLeftHtml } from './ui/panels.js';
+  updateStopLive, esc, showBuilding, showDesign, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
 import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
 import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
@@ -33,10 +33,10 @@ import { Toasts } from './ui/toasts.js';
 import { addContractLayers, showContractAreas } from './map/contractmap.js';
 import { addPlanLayers, PLAN_LAYER, PLAN_STATIONS, setPlans } from './map/railplans.js';
 import { evaluatePlan, GRADE_LABEL, GRADES, lineEnds, planContext, planEnds, planName, RailPlans, reversePlan } from './game/railplan.js';
-import { planChip, RailEditor, showPlan, years } from './ui/railtool.js';
+import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.js';
 import { changeTitle, evaluateChange, freshChange, stretchesOf } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
-import { setChangeView, setWorks } from './map/railplans.js';
+import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
 import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStanding, workDay, WORKS } from './game/projects.js';
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, RAIL } from './game/contractdata.js';
@@ -160,12 +160,15 @@ async function boot() {
   let selected = null;
   let lastStats = null;
   let openStop = null; // the stop or station whose panel is open (live numbers asked for each second)
+  let openVehicle = 0; // the vehicle whose panel is open (its number; asked about each second)
+  let vehicleShown = 0; // …and whose panel is drawn (once the simulation has answered)
   let devPick = null; // a partnership's site and design being chosen (below): {c, seed, lon, lat, site, custom, sel, frame, update}
   const clear = () => {
     if (building()) return; // the route or plan being edited keeps the panel
     if (devPick) endDevPick();
     selected = null;
     openStop = null;
+    if (openVehicle) { openVehicle = 0; vehicleShown = 0; movers.pick(0); }
     highlightLine(map, null);
     lineTable.select(null);
     setBusRoutes(map, network.routes);
@@ -245,6 +248,64 @@ async function boot() {
     lineTable.select(null);
     showStation(panel, st, linesById, (lineId) => selectLine(lineId, true), clear);
     openStop = id;
+  };
+
+  // A vehicle clicked on the map: outlined, its panel drawn once the simulation says what it is doing.
+  const selectVehicle = (id) => {
+    if (building()) return;
+    clear();
+    openVehicle = id;
+    movers.pick(id);
+    sim.postMessage({ type: 'vehicle', id });
+  };
+  // A station the player added, once open (a new line's or extension's: plan id:k, k its place among the plan's
+  // stations; an infill station: plan id s i, the change's i-th): its panel, where it can be renamed.
+  const selectNewStation = (id, lineId) => {
+    if (building()) return;
+    const name = stationNameOf(id);
+    if (name === null) return;
+    clear();
+    const p = plans.get(lineId);
+    const line = p ? { id: p.id, ref: p.ref, mode: p.mode, colour: p.colour, name: planName(p) } : linesById[lineId];
+    highlightLine(map, linesById[lineId] ? lineId : null);
+    showNewStation(panel, name, line, { onRename: (n) => renameStation(id, n), onClose: clear,
+      onPickLine: (l) => (linesById[l] ? selectLine(l) : selectPlan(l)) }, nameField);
+    openStop = id;
+  };
+  const stationRef = (id) => {
+    const m = /^(.+?)(:|s)(\d+)$/.exec(id);
+    const p = m && plans.get(m[1]);
+    if (!p) return null;
+    const k = Number(m[3]);
+    if (m[2] === 's') return p.kind === 'change' && p.change?.add?.[k] ? { p, add: p.change.add[k] } : null;
+    const s = p.kind === 'change' ? null : evalOf(p).stations[k];
+    return s && !s.terminal ? { p, s: p.stations[s.j] } : null;
+  };
+  const stationNameOf = (id) => { const r = stationRef(id); return r ? (r.s ?? r.add).name : null; };
+  // A new station renamed: in its plan (and, for an infill station already open, in the line's finished changes),
+  // then on the map and in the simulation.
+  const renameStation = (id, name) => {
+    const r = stationRef(id);
+    if (!r) return;
+    (r.s ?? r.add).name = name;
+    if (r.add) {
+      const a = railService.lines[r.p.line]?.added.find((x) => x.id === id);
+      if (a) { a.name = name; railService.save(); }
+    }
+    planEvals.delete(r.p.id);
+    renameDone(r.p);
+  };
+  // After a station of plan p is renamed: saved, its plan's panel (if open) and the map redrawn, the simulation told.
+  const renameDone = (p) => {
+    plans.save();
+    drawPlans(selected === p.id ? { selected: p.id } : {});
+    syncWorks();
+    applyNetwork();
+    listPlans();
+  };
+  const vehicleLine = (id) => {
+    const r = linesById[id] ? null : network.get(id);
+    return r ? { id: r.id, ref: r.ref, name: routeName(r), mode: 'bus', colour: r.colour } : linesById[id];
   };
 
   // Zones are named after the nearest station within 1 km.
@@ -781,7 +842,21 @@ async function boot() {
     const ev = evalOf(p);
     if (p.kind === 'change') {
       showChange(panel, p, lineFor(p.line), ev, changeName(p), { onEdit: () => editPlan(p.id), onClose: clear, busInfo });
-    } else showPlan(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear });
+    } else {
+      showPlan(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear,
+        onRename: (j, name) => {
+          p.stations[j].name = name;
+          planEvals.delete(p.id);
+          renameDone(p);
+          // Drawn again with the new name (its work, interchanges), the field moved to kept.
+          setTimeout(() => {
+            const at = document.activeElement?.dataset?.j;
+            if (selected !== p.id || building()) return;
+            renderPlanPanel(p);
+            if (at !== undefined) panel.querySelector(`.station-list [data-j="${at}"]`)?.focus();
+          });
+        } });
+    }
     const phases = phasesOf(p);
     const cuttable = p.kind === 'change' || p.project ? [] : ev.stations.filter((s) => !s.terminal).slice(0, -1)
       .filter((s) => s.m > 1).map((s) => ({ m: Math.round(s.m), name: s.name }));
@@ -1239,7 +1314,7 @@ async function boot() {
     // Stations of opened lines and extensions, and infill stations.
     for (const id of railIds()) {
       const s = serviceOf(id);
-      if (s && !s.surface) for (const d of s.run.stopDefs) items.push({ state: 'station', point: [d.lon, d.lat], name: d.name });
+      if (s && !s.surface) for (const d of s.run.stopDefs) items.push({ state: 'station', point: [d.lon, d.lat], id: d.id, name: d.name, line: id });
     }
     setWorks(map, items);
     const key = JSON.stringify(sites);
@@ -2063,8 +2138,12 @@ async function boot() {
   // Lines are thin: hit-test a small box around the pointer.
   const hit = (point) => {
     const box = [[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]];
+    const vehicle = movers && map.getZoom() >= 11 ? movers.vehicleAt(point) : 0; // (drawn over everything)
+    if (vehicle) return { vehicle };
     const st = map.queryRenderedFeatures(box, { layers: STATION_LAYERS });
     if (st.length) return { station: st[0].properties.id };
+    const ns = map.queryRenderedFeatures(box, { layers: [WORKS_STATIONS] });
+    if (ns.length) return { newStation: ns[0].properties.id, line: ns[0].properties.line };
     const dev = map.queryRenderedFeatures(box, { layers: DEV_LAYERS });
     if (dev.length) return { dev: dev[0].properties.dev };
     const ln = map.queryRenderedFeatures(box, { layers: [...LINE_LAYERS].reverse() });
@@ -2092,6 +2171,8 @@ async function boot() {
       return zone === null ? clear() : selectZoneAt(zone);
     }
     if (h.station) selectStation(h.station);
+    else if (h.vehicle) selectVehicle(h.vehicle);
+    else if (h.newStation) selectNewStation(h.newStation, h.line);
     else if (h.dev) selectDev(h.dev);
     else if (h.busStop) selectStop(h.busStop);
     else if (h.bus) selectBus(h.bus);
@@ -2249,8 +2330,18 @@ async function boot() {
       if (tab === 'finance') drawFinance();
       if (selected && !building()) updateLineLive(panel, m.lines[selected]);
       if (openStop && !building()) sim.postMessage({ type: 'stop', id: openStop });
+      if (openVehicle && !building()) sim.postMessage({ type: 'vehicle', id: openVehicle });
     } else if (m.type === 'stop') {
       if (m.id === openStop && !building()) updateStopLive(panel, m);
+    } else if (m.type === 'vehicle') {
+      if (m.id === openVehicle && !building()) {
+        if (vehicleShown !== m.id && !m.gone) {
+          showVehicle(panel, m.id, vehicleLine(m.line), (id) => (linesById[id] ? selectLine(id) : selectBus(id)), clear);
+          vehicleShown = m.id;
+        }
+        if (vehicleShown === m.id) updateVehicle(panel, m, clockMinute, selectVehicle);
+        else clear(); // (gone before its panel opened)
+      }
     } else if (m.type === 'building') {
       const o = buildingOpen;
       if (o?.req !== m.req || openBuilding !== o.id || building()) return;
