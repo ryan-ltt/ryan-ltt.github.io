@@ -41,7 +41,7 @@ import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStand
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, RAIL } from './game/contractdata.js';
 import { infillWeek } from './game/infill.js';
-import { asBuiltTrack, cityLine, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, railDefs, withExts, RailService, tphOf, trackLimit, TRAINS,
+import { asBuiltTrack, cityLine, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
@@ -1220,10 +1220,9 @@ async function boot() {
   const extOf = (p) => {
     const ev = evalOf(p);
     const to = openedTo(p);
-    const n = ev.m.findIndex((m) => m > to + 0.5);
-    const path = ev.ll.slice(0, n < 0 ? ev.ll.length : n);
+    const { path, m: lengthM } = pathTo(ev.ll, ev.m, to);
     const first = linesById[p.extend.line] ? linesById[p.extend.line].services[0].stops[0][0] : `${p.extend.line}:0`; // (a line of yours)
-    return { atStart: first === p.extend.station, path, lengthM: ev.m[path.length - 1],
+    return { atStart: first === p.extend.station, path, lengthM,
       stations: ev.stations.map((s, k) => ({ id: s.terminal ? p.extend.station : `${p.id}:${k}`, name: s.name, lon: s.lon, lat: s.lat, m: s.m, t: s.t }))
         .filter((s) => s.m <= to + 0.5) };
   };

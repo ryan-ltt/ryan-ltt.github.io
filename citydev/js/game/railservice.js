@@ -196,12 +196,28 @@ export function withExts(run, exts) {
   return { ...run, path, stops, legMin, street, stopDefs, offset };
 }
 
+// A plan's track (ll, with m: metres along it) up to `to` metres, ending exactly there: an open phase ends at a
+// station, often between two of the track's points (player's report, 2026-12-17: trains stopped short of Lawrence
+// East). Returns {path, m: the plan's metres at its end}.
+export function pathTo(ll, m, to) {
+  const n = m.findIndex((x) => x > to + 0.5);
+  if (n < 0) return { path: ll, m: m[m.length - 1] };
+  const path = ll.slice(0, n);
+  if (n > 0 && to - m[n - 1] > 0.5) {
+    const f = (to - m[n - 1]) / (m[n] - m[n - 1]);
+    path.push([ll[n - 1][0] + (ll[n][0] - ll[n - 1][0]) * f, ll[n - 1][1] + (ll[n][1] - ll[n - 1][1]) * f]);
+    return { path, m: to };
+  }
+  return { path, m: m[n - 1] };
+}
+
 // A new line as far as it has opened: stations up to `to` metres along its plan.
 export function newLine(plan, ev, to) {
   const sts = ev.stations.filter((s) => s.m <= to + 0.5);
-  const path = ev.ll.filter((_, i) => ev.m[i] <= to + 0.5);
+  const cut = pathTo(ev.ll, ev.m, to);
+  const path = cut.path;
   const len = cumOf(path).at(-1) || 1;
-  const scale = len / (ev.m[path.length - 1] || 1);
+  const scale = len / (cut.m || 1);
   return {
     mode: plan.mode, vehicle: { code: plan.mode, label: TRAINS[plan.mode].label, capacity: TRAINS[plan.mode].capacity },
     path, stops: sts.map((s, k) => [`${plan.id}:${k}`, Math.round(s.m * scale)]),
