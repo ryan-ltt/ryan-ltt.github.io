@@ -1422,6 +1422,7 @@ function presence() {
 onmessage = (e) => {
   const m = e.data;
   if (m.type === 'clock') clockSet(m.minute);
+  if (m.type === 'files') postMessage({ type: 'files', urls: [self.location.href, ...performance.getEntriesByType('resource').map((e) => e.name)] });
   if (m.type === 'restoreDay') { if (money) restoreDay(m.day); else pendingRestore = m.day; }
   if (m.type === 'daySnapshot' && money && trains) {
     const s = daySnapshot();

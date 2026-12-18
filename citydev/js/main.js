@@ -1770,10 +1770,52 @@ async function boot() {
   drawFrames();
   drawSettings();
   drawLook();
+  // The version (player's ask, 2026-12-17): the newest of the game's code files, the page's and the simulation's, as
+  // this page loaded them (their Last-Modified, from the browser's copy) against the site's now. A browser can keep
+  // old copies, the simulation's above all, after the site has new ones.
+  const versionEl = document.getElementById('settings-version');
+  let codeFiles = null;
+  let loadedAt = null;
+  const codeUrls = async () => {
+    if (codeFiles) return codeFiles;
+    const inSim = await new Promise((done) => {
+      if (!sim) { done([]); return; }
+      const h = (e) => { if (e.data.type === 'files') { clearTimeout(t); sim.removeEventListener('message', h); done(e.data.urls); } };
+      const t = setTimeout(() => { sim.removeEventListener('message', h); done([]); }, 3000);
+      sim.addEventListener('message', h);
+      sim.postMessage({ type: 'files' });
+    });
+    const urls = [location.href.split('#')[0], ...performance.getEntriesByType('resource').map((e) => e.name), ...inSim];
+    codeFiles = [...new Set(urls)].filter((u) => { const x = new URL(u); return x.origin === location.origin && /(\.(js|css|html)|\/)$/.test(x.pathname); });
+    return codeFiles;
+  };
+  const newest = async (urls, init) => {
+    let t = 0;
+    await Promise.all(urls.map(async (u) => {
+      const r = await fetch(u, init).catch(() => null);
+      const d = Date.parse(r?.headers.get('last-modified') ?? '');
+      if (d > t) t = d;
+    }));
+    return t;
+  };
+  const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const drawVersion = async () => {
+    versionEl.innerHTML = '<p class="note">Checking…</p>';
+    const urls = await codeUrls();
+    loadedAt ??= await newest(urls, { cache: 'force-cache' });
+    const site = await newest(urls, { method: 'HEAD', cache: 'no-store' });
+    versionEl.innerHTML = !loadedAt ? '<p class="note">The site doesn\'t say when its files changed.</p>'
+      : `<p class="note">Game files from <b>${when(loadedAt)}</b>. ${site > loadedAt
+        ? `<span class="warn">The site has newer ones, from ${when(site)}: reload with Ctrl+Shift+R. If this stays, reload with the
+          browser's developer tools open and “Disable cache” ticked (Network tab).</span>` : 'Up to date with the site.'}
+        <button class="link-btn" data-version="check">Check again</button></p>`;
+  };
+  versionEl.onclick = (e) => { if (e.target.closest('[data-version]')) drawVersion(); };
   const settingsTabs = document.getElementById('settings-tabs');
   settingsTabs.onclick = (e) => {
     const sub = e.target.closest('[data-sub]')?.dataset.sub;
     if (!sub) return;
+    if (sub === 'game') drawVersion();
     settingsTabs.querySelectorAll('[data-sub]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sub === sub)));
     settingsTabs.parentElement.querySelectorAll('[data-subpane]').forEach((p) => { p.hidden = p.dataset.subpane !== sub; });
     drawReset(false); // a reset half-asked is forgotten on leaving

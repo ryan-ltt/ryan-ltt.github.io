@@ -179,15 +179,20 @@ export function withExts(run, exts) {
     const legs = sts.slice(1).map((s, k) => (s.t - sts[k].t) / 60);
     const own = sts.slice(1).map((s) => ({ id: s.id, m: s.m * scale }));
     for (const s of sts.slice(1)) stopDefs.push({ id: s.id, name: s.name, lon: s.lon, lat: s.lat });
+    // The line's track is cut at the station the extension leaves from (track may run on past it, a tail the
+    // extension takes the place of: player's report, 2026-12-17, trains on Lawrence East stopping short of its
+    // stations once its extension west of Victoria Park joined).
+    const cum = cumOf(path);
     if (ext.atStart) {
-      offset = len;
-      path = [...[...extPath].reverse(), ...path.slice(1)];
-      stops = [...own.reverse().map((s) => [s.id, Math.round(len - s.m)]), ...stops.map(([id, m]) => [id, Math.round(m + len)])];
+      const m0 = stops[0][1];
+      offset += len - m0;
+      path = [...[...extPath].reverse(), ...sliceM(path, cum, m0, cum.at(-1)).slice(1)];
+      stops = [...own.reverse().map((s) => [s.id, Math.round(len - s.m)]), ...stops.map(([id, m]) => [id, Math.round(m - m0 + len)])];
       legMin.unshift(...legs.reverse());
       street?.unshift(...legs.map(() => false));
     } else {
-      const baseLen = cumOf(path).at(-1);
-      path = [...path, ...extPath.slice(1)];
+      const baseLen = stops.at(-1)[1];
+      path = [...sliceM(path, cum, 0, baseLen), ...extPath.slice(1)];
       stops = [...stops, ...own.map((s) => [s.id, Math.round(baseLen + s.m)])];
       legMin.push(...legs);
       street?.push(...legs.map(() => false));
