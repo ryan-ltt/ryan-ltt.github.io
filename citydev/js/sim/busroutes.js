@@ -148,7 +148,7 @@ function near(G, lon, lat, radius) {
 }
 
 // The nodes a direction may pass for a waypoint: Map node -> penalty minutes, or null if no street is near.
-function candidates(G, lon, lat, stations) {
+function candidates(G, lon, lat, stations = []) {
   // On a station (its marker, which may be over the platforms, away from the street): its bus loop, if it has one.
   const st = stations.find((s) => !s.streetcar && Math.hypot((s.lon - lon) * G.kx, (s.lat - lat) * G.ky) < STATION_CLICK_M);
   const loop = st ? near(G, st.lon, st.lat, LOOP_M).filter(([n]) => G.own[n]) : [];

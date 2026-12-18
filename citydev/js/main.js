@@ -1300,8 +1300,12 @@ async function boot() {
       const to = openedTo(plan);
       if (!to || plan.extend) return null;
       // Its opened extensions join it once it is all open (an extension can be built while the line is).
-      const exts = plan.project.built ? railPlans().filter((x) => x.extend?.line === id && openedTo(x)).map(extOf) : [];
-      const run = withExts(newLine(plan, evalOf(plan), to), exts);
+      // Its opened extensions, each once the end it leaves from is open (the start with the first phase; the far end
+      // when the line is all built: player's report, 2026-12-17, an extension at Victoria Park waiting on phase 2).
+      const base = newLine(plan, evalOf(plan), to);
+      const ends = [base.stops[0][0], plan.project.built ? base.stops.at(-1)[0] : null];
+      const exts = railPlans().filter((x) => x.extend?.line === id && openedTo(x) && ends.includes(x.extend.station)).map(extOf);
+      const run = withExts(base, exts);
       const cap = trackLimit(plan.mode, [{ grades: plan.grades.map((g) => [0, 1, g]), tracks: 2 }]);
       const custom = railService.timetables[id] ?? null;
       const headways = custom ?? NEW_LINE_HEADWAYS[plan.mode];
@@ -1546,17 +1550,22 @@ async function boot() {
     const r2 = RAIL.servesM ** 2;
     return sts.some((s) => pts.some(([x, y]) => ((s.lon - x) * kx) ** 2 + ((s.lat - y) * 110540) ** 2 <= r2));
   };
-  // A rapid-transit contract's grant in its panel: the attached project, or the plans that could be.
+  // A rapid-transit contract's grant in its panel: the attached project, or the plans that could be. A relief grant
+  // also takes changes to the crowded line itself (player's call, 2026-12-17: re-grading Line 5 relieves it).
   railInfo = (c) => {
     if (!c.grant) return null;
     const taken = new Set(contracts.held.flatMap((x) => x.attached ?? []));
+    const changes = c.family === 'relief'
+      ? plans.plans.filter((p) => p.kind === 'change' && p.line === c.line && !p.project?.built && !taken.has(p.id))
+        .map((p) => ({ id: p.id, name: titleOf(p), ok: true, why: '' }))
+      : [];
     return {
       attached: (c.attached ?? []).map((id) => plans.get(id)).filter(Boolean)
         .map((p) => ({ id: p.id, name: titleOf(p), pct: Math.round(planProgress(p.id) * 100) })),
       options: railPlans().filter((p) => !p.project?.built && !taken.has(p.id)).map((p) => {
         const ok = servesContract(c, p);
         return { id: p.id, name: titleOf(p), ok, why: ok ? '' : `no station within ${RAIL.servesM / 1000} km` };
-      }),
+      }).concat(changes),
     };
   };
   // A line that just opened without the trains it needs.

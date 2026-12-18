@@ -128,12 +128,12 @@ function grantSection(c, rail) {
     <p class="note">Paid as the attached rapid-transit projects are built, by their share done (each weighed by its
       cost; a line and its extension can share one grant): build them for less (with an in-house team, say) and keep
       the difference; overruns are yours. A project needs a station within
-      ${RAIL.servesM / 1000} km of ${c.family === 'relief' ? 'the crowded line' : 'the origin area'}; the route is up to you, and
+      ${RAIL.servesM / 1000} km of ${c.family === 'relief' ? 'the crowded line, or be a change to that line itself (Build → Change: re-grade it, add tracks, convert it)' : 'the origin area'}; the route is up to you, and
       the target is what counts. The grant stops when the contract ends.</p>
     ${held ? (opts.length ? `<div class="ct-attach"><select data-attach aria-label="Project to attach">
         ${opts.map((o) => `<option value="${o.id}"${o.ok ? (o === opts.find((x) => x.ok) ? ' selected' : '') : ' disabled'}>${esc(o.name)}${o.ok ? '' : ` (${o.why})`}</option>`).join('')}
       </select><button data-act="attach"${opts.some((o) => o.ok) ? '' : ' disabled'}>${rail?.attached?.length ? 'Attach too' : 'Attach'}</button></div>`
-      : rail?.attached?.length ? '' : '<p class="note">Plan a line or an extension in Build → Build or Extend, then attach it here.</p>') : ''}`;
+      : rail?.attached?.length ? '' : `<p class="note">Plan a line or an extension in Build → Build or Extend${c.family === 'relief' ? ', or a change to the line in Build → Change' : ''}, then attach it here.</p>`) : ''}`;
 }
 
 // A contract's details, in the dock's details panel.
