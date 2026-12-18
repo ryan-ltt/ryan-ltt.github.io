@@ -171,7 +171,8 @@ export function withExts(run, exts) {
   const legMin = [...run.legMin];
   const street = run.street ? [...run.street] : null;
   const stopDefs = [...run.stopDefs];
-  for (const ext of [...exts].sort((a, b) => a.atStart - b.atStart)) { // the far end first, then the start
+  for (const ext of [...exts].sort((a, b) => a.atStart - b.atStart)) { // the far end first, then the start; at each, in
+    // the order given (an extension of an extension after it)
     const extPath = ext.path;
     const len = cumOf(extPath).at(-1);
     const scale = ext.lengthM ? len / ext.lengthM : 1; // the plan's metres onto this measure

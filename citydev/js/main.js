@@ -1039,7 +1039,8 @@ async function boot() {
     }
     return stretchCache.get(id);
   };
-  const stationName = (id) => stationsById[id]?.name ?? planCtx.stations.find((s) => s.id === id)?.name ?? id;
+  const stationName = (id) => stationsById[id]?.name ?? planCtx.stations.find((s) => s.id === id)?.name
+    ?? Object.values(railService.lines).flatMap((st) => st.added).find((a) => a.id === id)?.name ?? id; // (an infill station on a GO line)
   // A city line as it runs now (an LRT converted to subway is a subway).
   const lineFor = (id) => (linesById[id] ? { ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode } : ownLine(id)?.line);
   const changeName = (p) => p.frozen?.title ?? changeTitle(p, stretchesFor(p.line), stationName);
@@ -1113,9 +1114,18 @@ async function boot() {
   // + at one of its ends on the map. An end that already has a planned extension carries on from that plan. A new
   // line of yours being built or open is extended as a city line is (user's ask, 2026-12-17: queue an extension while
   // the line is built); one still a plan is drawn on.
+  // An end that already has an extension being built or open carries on from that extension's last station (player's
+  // ask, 2026-12-18: extend an extension); the new one is still an extension of the line (extend.line).
   const endHandle = (end, label, base = null) => {
     const p = railPlans().find((x) => x.extend?.station === end.station);
-    if (p?.project) return null; // being built: no more track from that end until it opens
+    if (p?.project) {
+      const sts = evalOf(p).stations;
+      const pe = planEnds(p).find((e) => e.at === 'end');
+      if (sts.length < 2 || !pe) return null;
+      const k = sts.length - 1;
+      return endHandle({ line: end.line, station: `${p.id}:${k}`, name: sts[k].name, lon: sts[k].lon, lat: sts[k].lat, dir: pe.dir,
+        grade: p.grades.at(-1) }, `Extend ${planName(p)} from ${sts[k].name}`, base);
+    }
     const pe = p && planEnds(p).find((e) => e.at === 'end');
     return pe ? { ...pe, plan: p.id, label: `Carry on ${planName(p)}` } : { ...end, end, base, label };
   };
@@ -1258,6 +1268,20 @@ async function boot() {
     return n ? phases[n - 1].b : 0;
   };
   // An opened extension, for railservice.cityLine.
+  // A line's opened extensions for withExts: each once the end it leaves from is open (ends: the line's own ends
+  // that are; null, both), and one leaving another extension's last station once that one is built, after it, at
+  // the same end.
+  const extsOf = (id, ends = null) => {
+    const all = railPlans().filter((x) => x.extend?.line === id && openedTo(x));
+    const parentOf = (x) => { const q = plans.get(x.extend.station.split(':')[0]); return q?.extend ? q : null; };
+    const out = [];
+    let from = all.filter((x) => !parentOf(x) && (!ends || ends.includes(x.extend.station))).map((x) => [x, extOf(x)]);
+    while (from.length) {
+      out.push(...from.map(([, e]) => e));
+      from = from.flatMap(([q, e]) => (q.project?.built ? all.filter((x) => parentOf(x) === q).map((x) => [x, { ...extOf(x), atStart: e.atStart }]) : []));
+    }
+    return out;
+  };
   // An opened extension (withExts), with the stations its finished Change plans added and closed (not when raw).
   const extOf = (p, raw = false) => {
     const ev = evalOf(p);
@@ -1290,7 +1314,7 @@ async function boot() {
   // the line as yours (closedLines), extended, instead of its own copy.
   const surfaceRun = (line) => {
     const id = line.id;
-    const exts = railPlans().filter((p) => p.extend?.line === id && openedTo(p)).map(extOf);
+    const exts = extsOf(id);
     if (!surfaceRuns.has(id)) {
       const km = (path) => path.reduce((a, p, i) => (i ? a + Math.hypot((p[0] - path[i - 1][0]) * 80470, (p[1] - path[i - 1][1]) * 111130) / 1000 : 0), 0); // m per degree at 43.7°N
       const lenKm = Math.max(...line.services.map((s) => km(s.path)));
@@ -1358,7 +1382,7 @@ async function boot() {
       // when the line is all built: player's report, 2026-12-17, an extension at Victoria Park waiting on phase 2).
       const base = withInfill(newLine(plan, evalOf(plan), to), railService.lines[id]);
       const ends = [base.stops[0][0], plan.project.built ? base.stops.at(-1)[0] : null];
-      const exts = railPlans().filter((x) => x.extend?.line === id && openedTo(x) && ends.includes(x.extend.station)).map(extOf);
+      const exts = extsOf(id, ends);
       const run = withExts(base, exts);
       const cap = trackLimit(plan.mode, [{ grades: plan.grades.map((g) => [0, 1, g]), tracks: 2 }]);
       const custom = railService.timetables[id] ?? null;
@@ -1371,7 +1395,7 @@ async function boot() {
     const line = linesById[id];
     if (!track.lines[id]) return null;
     const st = railService.lines[id];
-    const exts = railPlans().filter((p) => p.extend?.line === id && openedTo(p)).map(extOf);
+    const exts = extsOf(id);
     const run = cityLine(line, track.lines[id], st, exts);
     const cap = trackLimit(run.mode, run.built);
     const custom = railService.timetables[id] ?? null;
@@ -1471,7 +1495,7 @@ async function boot() {
       const line = linesById[p.line];
       const st = structuredClone(railService.lines[p.line] ?? { regrades: [], quad: [], added: [], closed: [], mode: null, platforms: [] });
       railService.apply(p, evalOf(p), stretchesFor(p.line), st);
-      const exts = railPlans().filter((x) => x.extend?.line === line.id && openedTo(x)).map(extOf);
+      const exts = extsOf(line.id);
       const run = cityLine(line, track.lines[line.id], st, exts);
       const need = trainsNeeded(run, tphOf(line.tripsPerHour, railService.timetables[line.id] ?? null, trackLimit('subway', run.built)));
       return [{ id: line.id, chip: chip(line), name: `${line.name} as subway`, mode: 'subway', owned: railService.owned(line.id, 'subway'),
