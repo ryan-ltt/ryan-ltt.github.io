@@ -41,7 +41,7 @@ import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStand
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, RAIL } from './game/contractdata.js';
 import { infillWeek } from './game/infill.js';
-import { asBuiltTrack, cityLine, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, RailService, tphOf, trackLimit, TRAINS,
+import { asBuiltTrack, cityLine, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
@@ -921,7 +921,7 @@ async function boot() {
     clear();
     selected = id;
     if (p.kind === 'change') {
-      const line = linesById[p.line];
+      const line = lineFor(p.line);
       const ev = evalOf(p);
       highlightLine(map, p.line);
       // A plan shows what it would change; a project's sites show on their own (hatched).
@@ -997,14 +997,42 @@ async function boot() {
   };
 
   // ---------------- Build → Change (SPEC §12.3 stage 1c): select stretches of a line and plan a change to them
+  // A built line of yours, shaped as a city line for Build → Change (player's ask, 2026-12-17: infill stations on
+  // it): its run as planned, and its track in stretches between its stations, with the plan's grades.
+  const ownCache = new Map();
+  const ownLine = (id) => {
+    const p = plans.get(id);
+    if (!p?.project?.built || p.extend || p.kind === 'change') return null;
+    if (ownCache.has(id)) return ownCache.get(id);
+    const ev = evalOf(p);
+    const run = newLine(p, ev, ev.m.at(-1));
+    const sts = ev.stations;
+    const scale = (run.stops.at(-1)[1] - run.stops[0][1]) / ((sts.at(-1).m - sts[0].m) || 1); // the plan's metres onto the run's
+    const runs = [];
+    for (let i = 0; i < ev.m.length - 1; i++) runs.push([ev.m[i] * scale, ev.m[i + 1] * scale, ev.grade[i]]);
+    const arr = run.stops.slice(1).map(([to, m1], k) => {
+      const m0 = run.stops[k][1];
+      const grades = runs.filter(([a, b]) => b > m0 && a < m1).map(([a, b, g]) => [Math.max(a, m0), Math.min(b, m1), g])
+        .reduce((out, [a, b, g]) => { if (out.length && out.at(-1)[2] === g) out.at(-1)[1] = b; else out.push([a, b, g]); return out; }, []);
+      return { from: run.stops[k][0], to, m0, m1, grades, tracks: 2 };
+    });
+    const line = { id, ref: p.ref, name: planName(p), mode: p.mode, colour: p.colour, vehicle: run.vehicle, own: true,
+      services: [{ path: run.path, stops: run.stops }], paths: [run.path] };
+    ownCache.set(id, { line, arr });
+    return ownCache.get(id);
+  };
   const stretchCache = new Map();
   const stretchesFor = (id) => {
-    if (!stretchCache.has(id)) stretchCache.set(id, stretchesOf(linesById[id], { lines: { [id]: asBuiltTrack(track.lines[id], railService.lines[id]) } }));
+    if (!stretchCache.has(id)) {
+      const own = !linesById[id] && ownLine(id);
+      stretchCache.set(id, stretchesOf(own ? own.line : linesById[id],
+        { lines: { [id]: asBuiltTrack(own ? own.arr : track.lines[id], railService.lines[id]) } }));
+    }
     return stretchCache.get(id);
   };
   const stationName = (id) => stationsById[id]?.name ?? planCtx.stations.find((s) => s.id === id)?.name ?? id;
   // A city line as it runs now (an LRT converted to subway is a subway).
-  const lineFor = (id) => ({ ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode });
+  const lineFor = (id) => (linesById[id] ? { ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode } : ownLine(id)?.line);
   const changeName = (p) => p.frozen?.title ?? changeTitle(p, stretchesFor(p.line), stationName);
   const busInfo = (r) => {
     const st = routeStats(r);
@@ -1050,8 +1078,13 @@ async function boot() {
   });
   const reopenChange = (plan, isNew) => changeEditor.open(plan, isNew, lineFor(plan.line), stretchesFor(plan.line));
   const changeList = document.getElementById('change-lines');
-  changeList.innerHTML = rail.lines.filter((l) => track.lines[l.id]).map((l) => `<button class="extend-line" data-key="${l.id}">${chip(l)}
-    <span>${l.name}</span></button>`).join('');
+  // The city's subway, LRT and GO lines, and lines of yours once built (stations only).
+  const drawChangeList = () => {
+    changeList.innerHTML = [...rail.lines.filter((l) => track.lines[l.id]).map((l) => [l.id, chip(l), l.name]),
+      ...railPlans().filter((p) => ownLine(p.id)).map((p) => [p.id, planChip(p), planName(p)])]
+      .map(([id, c, name]) => `<button class="extend-line" data-key="${id}">${c}<span>${name}</span></button>`).join('');
+  };
+  drawChangeList();
   changeList.onclick = (e) => {
     const b = e.target.closest('[data-key]');
     if (!b || building()) return;
@@ -1171,11 +1204,11 @@ async function boot() {
     const started = plans.plans.filter((p) => p.project).sort((a, b) => a.project.order - b.project.order);
     const waiting = plans.plans.filter((p) => !p.project);
     planList.innerHTML = (started.length ? `<div class="section">Projects</div>${started.map((p) =>
-      projectItem(p, p.kind === 'change' ? chip(linesById[p.line]) : planChip(p), titleOf(p), phasesOf(p))).join('')}` : '')
+      projectItem(p, p.kind === 'change' ? chip(lineFor(p.line)) : planChip(p), titleOf(p), phasesOf(p))).join('')}` : '')
       + (waiting.length ? `<div class="section">Plans</div>${waiting.map((p) => {
       const ev = evalOf(p);
       if (p.kind === 'change') {
-        return `<button class="plan-item" data-plan="${p.id}">${chip(linesById[p.line])} <b>${changeTitle(p, stretchesFor(p.line), stationName)}</b>
+        return `<button class="plan-item" data-plan="${p.id}">${chip(lineFor(p.line))} <b>${changeTitle(p, stretchesFor(p.line), stationName)}</b>
           <span class="meta">${money(ev.cost)} · ${ev.closedRuns?.length ? `closes ${ev.closedRuns.length > 1 ? `${ev.closedRuns.length} stretches` : ev.closedRuns[0].text}${p.replacement ? ', bus replaces' : ''}` : 'no closures'}${ev.problems.length ? ' · <em>needs fixing</em>' : ''}</span></button>`;
       }
       return `<button class="plan-item" data-plan="${p.id}">${planChip(p)} <b>${planName(p)}</b>
@@ -1191,7 +1224,7 @@ async function boot() {
 
   // ---------------- construction (SPEC §12.3 stage 2): a plan started as a project, built phase by phase
   let today = 0; // the game day now (from the frames)
-  const titleOf = (p) => (p.kind === 'change' ? `${linesById[p.line].name.replace(/^(Line \d+).*/, '$1')} ${changeName(p)}` : planName(p));
+  const titleOf = (p) => (p.kind === 'change' ? `${lineFor(p.line).name.replace(/^(Line \d+).*/, '$1')} ${changeName(p)}` : planName(p));
   const phasesOf = (p) => (p.kind === 'change' ? changePhases(evalOf(p), changeName(p), p.change.grade === 'tunnel' && p.change.type !== 'stations' && p.change.type !== 'tracks' ? 1 : 0)
     : linePhases(p, evalOf(p), p.project?.cuts ?? p.cuts ?? []));
   const building_ = (p) => p.project && !p.project.built;
@@ -1301,7 +1334,7 @@ async function boot() {
       // Its opened extensions join it once it is all open (an extension can be built while the line is).
       // Its opened extensions, each once the end it leaves from is open (the start with the first phase; the far end
       // when the line is all built: player's report, 2026-12-17, an extension at Victoria Park waiting on phase 2).
-      const base = newLine(plan, evalOf(plan), to);
+      const base = withInfill(newLine(plan, evalOf(plan), to), railService.lines[id]);
       const ends = [base.stops[0][0], plan.project.built ? base.stops.at(-1)[0] : null];
       const exts = railPlans().filter((x) => x.extend?.line === id && openedTo(x) && ends.includes(x.extend.station)).map(extOf);
       const run = withExts(base, exts);
@@ -1445,7 +1478,7 @@ async function boot() {
     const items = [];
     for (const p of plans.plans) {
       if (!p.project) continue;
-      const colour = p.kind === 'change' ? linesById[p.line].colour : p.colour;
+      const colour = p.kind === 'change' ? lineFor(p.line).colour : p.colour;
       if (p.kind !== 'change') { // built phases drawn solid
         const ev = evalOf(p);
         const phases = phasesOf(p);
@@ -1493,6 +1526,7 @@ async function boot() {
   // After any change to the projects: save, list, redraw, and tell the simulation.
   const afterProjects = (network_ = false) => {
     plans.save();
+    drawChangeList(); // a line of yours just built can be changed
     listPlans();
     syncWorks();
     if (network_) { listRoutes(); applyNetwork(); }

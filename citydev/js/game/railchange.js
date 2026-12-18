@@ -267,7 +267,7 @@ export const changeTitle = (plan, stretches, stationName) => {
 };
 
 export const freshChange = (id, line) => ({ id, kind: 'change', line: line.id, sel: [],
-  change: line.mode === 'regional' ? { type: 'stations', add: [], close: [], lengthen: false }
+  change: line.mode === 'regional' || line.own ? { type: 'stations', add: [], close: [], lengthen: false }
     : { type: 'regrade', grade: line.mode === 'subway' ? 'tunnel' : 'elevated' }, replacement: null });
 
 export { GRADES };

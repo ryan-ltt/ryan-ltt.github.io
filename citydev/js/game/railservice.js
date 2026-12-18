@@ -216,6 +216,25 @@ export function pathTo(ll, m, to) {
   return { path, m: m[n - 1] };
 }
 
+// A new line of yours with its finished Change plans (player's ask, 2026-12-17: infill stations on it): stations
+// added and closed (st, as RailService.lines keeps them), each leg's minutes from the planned times along the line.
+export function withInfill(run, st) {
+  if (!st || (!st.added.length && !st.closed.length)) return run;
+  const M = run.stops.map(([, m]) => m);
+  const T = [0];
+  run.legMin.forEach((x, k) => T.push(T[k] + x));
+  const tAt = (m) => {
+    let k = 0;
+    while (k < M.length - 2 && M[k + 1] < m) k++;
+    return T[k] + (T[k + 1] - T[k]) * Math.max(0, Math.min(1, (m - M[k]) / (M[k + 1] - M[k] || 1)));
+  };
+  const added = st.added.filter((a) => a.m > M[0] && a.m < M.at(-1)); // within the part open
+  const stops = [...run.stops.filter(([id]) => !st.closed.includes(id)), ...added.map((a) => [a.id, Math.round(a.m)])]
+    .sort((a, b) => a[1] - b[1]);
+  return { ...run, stops, legMin: stops.slice(1).map(([, m], k) => tAt(m) - tAt(stops[k][1])),
+    stopDefs: [...run.stopDefs.filter((d) => !st.closed.includes(d.id)), ...added.map(({ id, name, lon, lat }) => ({ id, name, lon, lat }))] };
+}
+
 // A new line as far as it has opened: stations up to `to` metres along its plan.
 export function newLine(plan, ev, to) {
   const sts = ev.stations.filter((s) => s.m <= to + 0.5);

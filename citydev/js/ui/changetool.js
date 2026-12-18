@@ -166,12 +166,13 @@ export class ChangeEditor {
     const c = d.change;
     const lrt = this.line.mode === 'lrt';
     const go = this.line.mode === 'regional'; // a GO line or UP Express: infill stations only (feedback after M6)
-    const types = Object.entries(CHANGE_LABEL).filter(([k]) => (go ? k === 'stations' : k !== 'convert' || lrt));
+    const own = !!this.line.own; // a new line of yours: stations only (player's ask, 2026-12-17)
+    const types = Object.entries(CHANGE_LABEL).filter(([k]) => (go || own ? k === 'stations' : k !== 'convert' || lrt));
     const options = {
       regrade: `<div class="seg plain" role="group" aria-label="New grade" data-grades>${GRADES.map((g) =>
         `<button data-grade="${g}"${c.grade === g ? ' class="on"' : ''}><i class="grade-sw ${g}"></i>${GRADE_LABEL[g]}</button>`).join('')}</div>`,
       tracks: '',
-      stations: go ? '<span class="pal-label">Metrolinx stops every train at a new station</span>'
+      stations: go ? '<span class="pal-label">Metrolinx stops every train at a new station</span>' : own ? ''
         : `<label class="check"><input type="checkbox" data-lengthen${c.lengthen ? ' checked' : ''}> Longer platforms</label>`,
       convert: `<span class="pal-label">To subway; street track goes</span><div class="seg plain" role="group" aria-label="Street track" data-grades>${['tunnel', 'elevated'].map((g) =>
         `<button data-grade="${g}"${c.grade === g ? ' class="on"' : ''}><i class="grade-sw ${g}"></i>${GRADE_LABEL[g]}</button>`).join('')}</div>`,
@@ -238,7 +239,7 @@ export class ChangeEditor {
     const q = (sel) => this.palette.querySelector(sel);
     q('[data-hint]').textContent = this.line.mode === 'regional'
       ? 'Select stretches between stations in the city, then click the selected track to add a station (1 km or more from the next), or a station to close it.'
-      : HINTS[d.change.type];
+      : this.line.own ? 'Select stretches, then click the selected track to add a station, or a station to close it.' : HINTS[d.change.type];
     const n = ev.stationsIn.length;
     q('[data-stats]').innerHTML = ev.sel.length
       ? `${esc(changeTitle({ ...d, sel: ev.sel }, this.stretches, this.hooks.stationName))} · <b>${ev.km.toFixed(1)} km</b> · ${n} stations${ev.nothing ? ''
