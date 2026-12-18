@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CPS530 Language Comparison Table</title>
+<style>
+:root{
+  --bg:#0f1216; --panel:#171c23; --panel2:#1e242d; --line:#2b3440;
+  --ink:#e7ecf3; --dim:#9aa7b8; --accent:#7aa7ff; --accent2:#b58cff;
+  --ok:#3ecf8e; --bad:#ff6b6b; --warn:#ffc46b;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:0 0 70px}
+.wrap{max-width:1400px;margin:0 auto;padding:0 18px}
+header{border-bottom:1px solid var(--line);background:linear-gradient(180deg,#151b24,#0f1216);padding:24px 0 20px;margin-bottom:18px}
+h1{margin:0 0 6px;font-size:25px;letter-spacing:-.02em}
+.sub{color:var(--dim);font-size:14px}
+h2{font-size:19px;margin:34px 0 10px}
+code{font-family:Consolas,"Cascadia Mono",Menlo,monospace;font-size:.92em;background:#232b36;border:1px solid #2f3946;border-radius:5px;padding:0 4px;color:#ffd9a8;white-space:nowrap}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:var(--dim);margin:0 0 12px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:14px;border-radius:3px;display:inline-block}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;min-width:1150px;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+thead th{position:sticky;top:0;background:var(--panel2);color:var(--ink);font-size:13px;z-index:2}
+thead th small{display:block;color:var(--dim);font-weight:400;font-size:11.5px}
+tbody th{background:var(--panel);color:var(--dim);font-weight:600;width:150px;position:sticky;left:0;z-index:1}
+tr.grp td{background:#131820;color:var(--accent2);font-size:11.5px;text-transform:uppercase;letter-spacing:.13em;font-weight:800;padding:9px}
+td.odd{background:rgba(255,196,107,.11);box-shadow:inset 3px 0 0 var(--warn)}
+td.na{color:#5f6b7a;font-style:italic}
+.trap{background:linear-gradient(180deg,rgba(255,196,107,.08),var(--panel));border:1px solid rgba(255,196,107,.4);border-radius:12px;padding:14px 18px;margin:0 0 14px}
+.trap ul{margin:0;padding-left:20px;columns:2;column-gap:34px}
+.trap li{margin-bottom:8px;break-inside:avoid}
+.trap b{color:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 15px}
+.card h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.1em;color:var(--accent)}
+.card table{min-width:0;font-size:13px}
+.card td,.card th{padding:5px 7px}
+.ref{color:var(--dim);font-size:12.5px}
+@media (max-width:800px){.trap ul{columns:1}}
+@media print{
+  :root{--bg:#fff;--panel:#fff;--panel2:#eef1f5;--line:#c7ced8;--ink:#111;--dim:#555;--accent:#1a4fbf;--accent2:#6b3fb5;--warn:#8a5a00}
+  body{font-size:9.5pt;padding:0}
+  header{background:none}
+  code{background:#f1f3f6;border-color:#d5dae1;color:#7a3a00}
+  tr.grp td{background:#e9edf2}
+  td.odd{background:#fff4dd}
+  .scroll{overflow:visible;border:0}
+  table{min-width:0}
+  thead th,tbody th{position:static}
+  tr{page-break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>CPS530 cross-language comparison</h1>
+  <div class="sub">JavaScript (L4) · Perl &amp; Classic ASP (L6) · PHP (L7) · Ruby &amp; Python (L8), as the course slides teach them. Built for the "which language does X?" trick questions.</div>
+</div></header>
+
+<div class="wrap">
+
+<div class="legend">
+  <span><i class="sw" style="background:rgba(255,196,107,.35);box-shadow:inset 3px 0 0 #ffc46b"></i>Odd one out: the usual trick-question answer</span>
+  <span><i class="sw" style="background:#2b3440"></i><i style="color:#5f6b7a">grey italic</i> = not taught in the slides (general knowledge, unlikely to be tested)</span>
+</div>
+
+<div class="scroll">
+<table>
+<thead><tr>
+  <th>Feature</th>
+  <th>JavaScript<small>client side, in the browser</small></th>
+  <th>Perl<small>CGI</small></th>
+  <th>Classic ASP<small>VBScript on IIS</small></th>
+  <th>PHP<small>Apache module</small></th>
+  <th>Ruby<small>CGI</small></th>
+  <th>Python<small>CGI</small></th>
+</tr></thead>
+<tbody>
+
+<tr class="grp"><td colspan="7">Where the code lives</td></tr>
+<tr><th>Code placement</th>
+  <td><code>&lt;script&gt;</code> in the HTML or an external .js</td>
+  <td>A separate script; prints all the HTML</td>
+  <td class="odd">Embedded in HTML: <code>&lt;% %&gt;</code></td>
+  <td class="odd">Embedded in HTML: <code>&lt;?php ?&gt;</code></td>
+  <td>A separate script (<b>not</b> embedded in HTML)</td>
+  <td>A separate script</td></tr>
+<tr><th>File extension</th>
+  <td>.js / .html</td><td>.cgi / .pl</td><td>.asp</td><td>.php (index.php for a home page)</td><td>.rb / .cgi</td><td>.cgi (.py doesn't always work)</td></tr>
+<tr><th>Folder &amp; permission</th>
+  <td class="na">n/a (static file)</td>
+  <td><b>cgi-bin, 711</b></td>
+  <td class="odd">Same folder as the form; <b>no</b> cgi-bin, public_html or permissions on IIS</td>
+  <td class="odd">Anywhere in public_html (<b>not</b> cgi-bin), <b>644</b></td>
+  <td><b>cgi-bin, 711</b></td>
+  <td><b>cgi-bin, 711</b></td></tr>
+<tr><th>Shebang</th>
+  <td class="na">none</td>
+  <td><code>#!/usr/bin/perl</code> (<code>-T</code> taint, <code>-w</code> warnings)</td>
+  <td>none</td><td>none</td>
+  <td><code>#!/usr/bin/ruby</code></td>
+  <td><code>#!/usr/bin/python3</code></td></tr>
+<tr><th>Content-type header</th>
+  <td class="na">none</td>
+  <td><code>print "Content-type: text/html\n\n";</code></td>
+  <td>not needed</td><td>not needed</td>
+  <td><code>print "Content-type: text/html\n\n"</code></td>
+  <td><code>print("Content-type: text/html\n")</code></td></tr>
+<tr><th>Frameworks</th>
+  <td>React, Vue, Angular, jQuery, Alpine (front end)</td>
+  <td class="na">none taught</td>
+  <td class="na">(ASP.NET is a different product and uses C#)</td>
+  <td>Laravel, Symfony, CodeIgniter, Slim, Flight</td>
+  <td>Rails, Sinatra, Hanami</td>
+  <td>Django, Flask, FastAPI</td></tr>
+
+<tr class="grp"><td colspan="7">Basic syntax</td></tr>
+<tr><th>Statement end</th>
+  <td><code>;</code></td><td><code>;</code></td>
+  <td class="odd">Line break (no semicolons)</td>
+  <td><code>;</code></td><td>Line break (<code>;</code> optional)</td><td>Line break</td></tr>
+<tr><th>Blocks</th>
+  <td><code>{ }</code> (optional for one statement)</td>
+  <td class="odd"><code>{ }</code> <b>required</b>, even for one statement</td>
+  <td>Keywords: <code>End If</code>, <code>Loop</code>, <code>Next</code>, <code>End Select</code></td>
+  <td><code>{ }</code> (optional for one statement)</td>
+  <td><code>if ... end</code>, <code>while ... end</code></td>
+  <td>Indentation</td></tr>
+<tr><th>Comments</th>
+  <td><code>//</code>, <code>/* */</code></td>
+  <td><code>#</code></td>
+  <td class="odd"><code>'</code> (apostrophe)</td>
+  <td><code>//</code>, <code>#</code>, <code>/* */</code></td>
+  <td><code>#</code>, <code>=begin</code> ... <code>=end</code></td>
+  <td><code>#</code></td></tr>
+<tr><th>Case sensitive?</th>
+  <td>Yes</td><td>Yes</td>
+  <td class="odd"><b>No</b>: <code>Response.Write</code> = <code>response.write</code></td>
+  <td>Yes (identifiers)</td><td>Yes</td><td>Yes</td></tr>
+<tr><th>Output</th>
+  <td><code>document.write()</code>, <code>console.log()</code></td>
+  <td><code>print</code></td>
+  <td><code>Response.Write()</code>, or <code>&lt;%= x %&gt;</code> inside HTML</td>
+  <td><code>echo</code>, <code>print</code></td>
+  <td><code>print</code> / <code>puts</code> (puts adds a newline)</td>
+  <td><code>print()</code></td></tr>
+<tr><th>Heredoc</th>
+  <td class="na">use template literals</td>
+  <td><code>print &lt;&lt;"ID";</code> ... <code>ID</code> &mdash; <b>; on the opening line</b></td>
+  <td class="na">none</td>
+  <td class="odd"><code>&lt;&lt;&lt;ID</code> ... <code>ID;</code> &mdash; <b>; after the closing ID</b> (not indented)</td>
+  <td><code>&lt;&lt;ID</code> ... <code>ID</code> &mdash; <b>no ; at all</b></td>
+  <td class="na">triple quotes</td></tr>
+
+<tr class="grp"><td colspan="7">Variables &amp; strings</td></tr>
+<tr><th>Variable prefix</th>
+  <td>None (<code>let</code>, <code>const</code>, <code>var</code>)</td>
+  <td class="odd"><code>$</code> scalar, <code>@</code> array, <code>%</code> hash; <code>my</code> = private</td>
+  <td>None (<code>Dim</code> for arrays)</td>
+  <td><code>$</code> for <b>everything</b> (its only sigil)</td>
+  <td class="odd">None; <code>$</code> = <b>global</b> variable</td>
+  <td>None</td></tr>
+<tr><th>Concatenation</th>
+  <td><code>+</code></td>
+  <td class="odd"><code>.</code></td>
+  <td class="odd"><code>&amp;</code> (its only string operator)</td>
+  <td class="odd"><code>.</code></td>
+  <td><code>+</code> (numbers need <code>.to_s</code>)</td>
+  <td><code>+</code></td></tr>
+<tr><th>Variables inside strings</th>
+  <td>Template literal <code>`${x}`</code></td>
+  <td><code>"$x"</code> in double quotes</td>
+  <td>None: glue with <code>&amp;</code></td>
+  <td><code>"$x"</code> in double quotes</td>
+  <td class="odd"><code>"#{expr}"</code> in double quotes</td>
+  <td class="na">f-strings <code>f"{x}"</code></td></tr>
+<tr><th>Single vs double quotes</th>
+  <td>Same</td>
+  <td>Single = literal; double = evaluated. Also <code>q()</code>, <code>qq()</code>, <code>qw()</code></td>
+  <td>Double quotes only (<code>'</code> starts a comment!)</td>
+  <td>Single = literal; double = evaluated</td>
+  <td>Single = literal; double = evaluated</td>
+  <td>Same</td></tr>
+<tr><th>Word-list shortcut</th>
+  <td class="na">none</td>
+  <td><code>qw(cats dogs)</code></td>
+  <td class="na">none</td>
+  <td class="na">none</td>
+  <td><code>%w(a b)</code> single-quoted; <code>%W(a b)</code> interpolates</td>
+  <td class="na">none</td></tr>
+<tr><th>Number &rarr; string</th>
+  <td>Automatic with <code>+</code></td><td>Automatic</td><td>Automatic with <code>&amp;</code></td><td>Automatic with <code>.</code></td>
+  <td class="odd"><b>Must</b> use <code>.to_s</code> (also <code>.to_i</code>, <code>.to_f</code>)</td>
+  <td class="na"><code>str()</code></td></tr>
+
+<tr class="grp"><td colspan="7">Operators</td></tr>
+<tr><th>Exponent</th>
+  <td><code>**</code></td><td><code>**</code></td>
+  <td class="odd"><code>^</code></td>
+  <td><code>**</code></td><td><code>**</code></td><td><code>**</code></td></tr>
+<tr><th><code>++</code> / <code>+=</code></th>
+  <td>Yes</td><td>Yes</td>
+  <td class="odd"><b>Neither</b>: write <code>count = count - 1</code></td>
+  <td>Yes</td>
+  <td><code>+=</code> yes (<code>n /= 5</code>); the slides write <code>count = count + 1</code></td>
+  <td class="na"><code>+=</code> yes, no <code>++</code></td></tr>
+<tr><th>Equal</th>
+  <td><code>==</code>, strict <code>===</code> (switch uses ===)</td>
+  <td class="odd"><code>==</code> for numbers, <b><code>eq</code> for strings</b></td>
+  <td class="odd"><code>=</code> (single!)</td>
+  <td><code>==</code>, <code>===</code></td>
+  <td><code>==</code>; spaceship <code>&lt;=&gt;</code> gives -1/0/1</td>
+  <td><code>==</code></td></tr>
+<tr><th>Not equal</th>
+  <td><code>!=</code>, <code>!==</code></td>
+  <td><code>!=</code> numbers, <code>ne</code> strings (<code>lt gt le ge</code>)</td>
+  <td class="odd"><code>&lt;&gt;</code></td>
+  <td><code>!=</code>, <code>!==</code></td>
+  <td><code>!=</code></td>
+  <td><code>!=</code></td></tr>
+<tr><th>Logical</th>
+  <td><code>&amp;&amp; || !</code></td><td><code>&amp;&amp; || !</code></td>
+  <td class="odd">Keywords: <code>and or not</code></td>
+  <td><code>&amp;&amp; || !</code></td>
+  <td><code>&amp;&amp; || !</code> (<code>and or not</code> work too)</td>
+  <td class="na"><code>and or not</code></td></tr>
+<tr><th>Ranges</th>
+  <td class="na">none</td><td class="na">(<code>1..10</code> exists)</td><td class="na">none</td><td class="na">none</td>
+  <td><code>1..10</code> = 1&ndash;10; <code>1...10</code> = 1&ndash;9</td>
+  <td class="na"><code>range(1,10)</code> = 1&ndash;9</td></tr>
+
+<tr class="grp"><td colspan="7">Control flow</td></tr>
+<tr><th>else-if</th>
+  <td><code>else if</code></td>
+  <td class="odd"><code>elsif</code></td>
+  <td><code>ElseIf ... Then</code> ... <code>End If</code></td>
+  <td><code>elseif</code></td>
+  <td class="odd"><code>elsif</code></td>
+  <td><code>elif</code></td></tr>
+<tr><th>Multi-way branch</th>
+  <td><code>switch / case / break / default</code></td>
+  <td class="na">none taught (if/elsif)</td>
+  <td><code>Select Case</code> ... <code>Case Else</code> ... <code>End Select</code></td>
+  <td><code>switch / case / break / default</code></td>
+  <td><code>case / when / else / end</code> (when can take a range)</td>
+  <td class="na"><code>match</code> (3.10+)</td></tr>
+<tr><th>Loops</th>
+  <td><code>for</code>, <code>while</code>, <code>do/while</code>, <code>for/in</code> (object properties), <code>for/of</code></td>
+  <td><code>for</code>, <code>foreach $x (@a)</code>, <code>while</code>, <b><code>until</code></b>, <code>do/while</code></td>
+  <td><code>Do While ... Loop</code>, <code>For Each x In a ... Next</code></td>
+  <td><code>for</code>, <code>while</code>, <code>do/while</code>, <code>foreach ($a as $k =&gt; $v)</code></td>
+  <td><code>5.times do ... end</code>, <code>while ... end</code>, <code>a.each do |x| ... end</code></td>
+  <td class="na"><code>for x in ...:</code>, <code>while</code></td></tr>
+<tr><th>Functions</th>
+  <td><code>function f(a) {}</code></td>
+  <td class="odd"><code>sub f { }</code>; arguments in <code>@_</code> (<code>$_[0]</code>), not declared</td>
+  <td class="na">Function / Sub (not in the slides)</td>
+  <td><code>function f($a, $b = 5) {}</code></td>
+  <td><code>def f(a) ... end</code>; parentheses optional on the call</td>
+  <td><code>def f(a):</code></td></tr>
+<tr><th>Return value</th>
+  <td><code>return</code></td>
+  <td><code>return</code>, or else the <b>last expression evaluated</b></td>
+  <td class="na">&mdash;</td>
+  <td><code>return</code></td>
+  <td><code>return</code>, or else the <b>last expression evaluated</b></td>
+  <td><code>return</code> (otherwise <code>None</code>)</td></tr>
+<tr><th>Loading other files</th>
+  <td><code>&lt;script src&gt;</code></td>
+  <td><code>require 'external.lib';</code> (the library <b>must end with <code>1;</code></b>)</td>
+  <td class="na">not in slides</td>
+  <td><code>include()</code> (missing file: keeps going) vs <code>require()</code> (missing file: kills the rest)</td>
+  <td><code>require 'cgi'</code></td>
+  <td><code>import cgi</code></td></tr>
+
+<tr class="grp"><td colspan="7">Arrays &amp; hashes</td></tr>
+<tr><th>Array</th>
+  <td><code>["a","b"]</code></td>
+  <td><code>@a = ('a','b');</code> element: <code>$a[0]</code> (a scalar, so <b>$</b>)</td>
+  <td class="odd"><code>Dim a(3)</code> = <b>4</b> elements (0&ndash;3); <code>ReDim Preserve</code> to grow</td>
+  <td><code>array("a","b")</code> or <code>["a","b"]</code></td>
+  <td><code>["a", 2, nil]</code>: mixed types allowed; holes print as <code>nil</code></td>
+  <td class="na"><code>["a","b"]</code> (list)</td></tr>
+<tr><th>Length / last index</th>
+  <td><code>a.length</code></td>
+  <td><code>@a</code> in numeric context = length; <code>$#a</code> = <b>last index</b></td>
+  <td class="na">&mdash;</td>
+  <td><code>count($a)</code></td>
+  <td><code>a.length</code>, <code>first</code>, <code>last</code>, <code>index()</code></td>
+  <td class="na"><code>len(a)</code></td></tr>
+<tr><th>Printing a whole array</th>
+  <td><code>a,b,c</code> (commas)</td>
+  <td class="odd"><code>print @a</code> &rarr; <code>abc</code> (<b>no</b> separators); <code>"@a"</code> &rarr; <code>a b c</code></td>
+  <td class="na">&mdash;</td>
+  <td class="na"><code>print_r()</code> to inspect</td>
+  <td><code>print a</code> &rarr; <code>["a", "b"]</code>; <code>puts a</code> &rarr; one per line</td>
+  <td class="na"><code>['a', 'b']</code></td></tr>
+<tr><th>Sorting</th>
+  <td><code>a.sort()</code> (sorts as text)</td>
+  <td><code>sort</code> = ASCII (11 before 2); <code>sort {$a &lt;=&gt; $b}</code> numeric; <code>reverse</code></td>
+  <td class="na">&mdash;</td>
+  <td class="na">&mdash;</td>
+  <td><code>a.sort</code> returns a <b>new</b> array (original intact); <code>.sort.reverse</code> = descending</td>
+  <td class="na"><code>sorted()</code></td></tr>
+<tr><th>Hash / associative array</th>
+  <td>Object <code>{age: 45}</code></td>
+  <td><code>%h = (age =&gt; 45);</code> read: <code>$h{age}</code>; <code>keys</code>, <code>values</code>, <code>exists</code></td>
+  <td class="na">&mdash;</td>
+  <td><code>$h["age"] = 45;</code> or <code>array("age" =&gt; 45)</code></td>
+  <td><code>{"age" =&gt; 45}</code>; <code>h.each do |k, v|</code></td>
+  <td class="na">dict <code>{"age": 45}</code></td></tr>
+<tr><th>Split / join</th>
+  <td><code>s.split(" ")</code> / <code>a.join()</code></td>
+  <td><code>split(/;/, $s)</code> (takes a regex)</td>
+  <td class="na">&mdash;</td>
+  <td class="odd"><code>explode("-", $s)</code> / <code>implode(", ", $a)</code></td>
+  <td class="na"><code>split</code> / <code>join</code></td>
+  <td class="na"><code>split</code> / <code>join</code></td></tr>
+
+<tr class="grp"><td colspan="7">Web: forms, cookies, files</td></tr>
+<tr><th>Read form / query data</th>
+  <td class="na">(client side: <code>.value</code> of the field)</td>
+  <td><code>param('name')</code>; several values: <code>@a = param('dish')</code></td>
+  <td><code>Request.Form("x")</code> / <code>Request.QueryString("x")</code></td>
+  <td class="odd"><code>$_POST['x']</code> / <code>$_GET['x']</code> (no function needed)</td>
+  <td><code>cgi = CGI.new</code> then <code>cgi['x']</code> (GET and POST the same)</td>
+  <td><code>cgi.FieldStorage().getvalue("x")</code> (GET and POST the same)</td></tr>
+<tr><th>Escape HTML (stop XSS)</th>
+  <td class="na">&mdash;</td><td class="na">&mdash;</td><td class="na">&mdash;</td><td class="na">htmlspecialchars()</td>
+  <td><code>CGI.escapeHTML()</code></td>
+  <td><code>html.escape()</code></td></tr>
+<tr><th>Set a cookie</th>
+  <td class="na"><code>document.cookie</code></td>
+  <td><code>print "Set-Cookie:name=val\n";</code> <b>before</b> the Content-type line; options after <code>;</code> (e.g. <code>expires=</code>)</td>
+  <td><code>Response.Cookies("name") = val</code></td>
+  <td><code>setcookie(name, value, expire)</code> before any output; expire = <code>time() + seconds</code></td>
+  <td><code>CGI::Cookie.new('name'=&gt;..., 'value'=&gt;..., 'expires'=&gt;Time.now+3600)</code>, sent with <code>cgi.out('cookie'=&gt;c)</code></td>
+  <td><code>c = cookies.SimpleCookie()</code>; <code>print(c)</code> <b>before</b> the Content-type line</td></tr>
+<tr><th>Read a cookie</th>
+  <td class="na"><code>document.cookie</code></td>
+  <td><code>cookie('name')</code></td>
+  <td><code>Request.Cookies("name")</code></td>
+  <td><code>$_COOKIE['name']</code> (check with <code>isset()</code>)</td>
+  <td><code>cgi.cookies['name'][0]</code> (each entry is an array)</td>
+  <td><code>http.cookies</code> + <code>os</code> (from an environment variable)</td></tr>
+<tr><th>No expiry set</th>
+  <td colspan="6">A <b>session cookie</b>, deleted when the browser closes (PHP and Ruby slides say this explicitly).</td></tr>
+<tr><th>File open modes</th>
+  <td class="na">n/a (browser)</td>
+  <td class="odd"><code>&lt;</code> read, <code>&gt;</code> write (erases), <code>&gt;&gt;</code> append</td>
+  <td class="na">&mdash;</td>
+  <td><code>'r' 'w' 'a' 'r+' 'w+'</code> (w and w+ erase)</td>
+  <td class="na">&mdash;</td>
+  <td><code>"r" "w" "a"</code></td></tr>
+<tr><th>Read a line / delete a file</th>
+  <td class="na">&mdash;</td>
+  <td><code>&lt;$fh&gt;</code> + <code>chomp()</code>; <span class="na">delete not in slides</span></td>
+  <td class="na">&mdash;</td>
+  <td><code>fgets()</code>, <code>fread($f, n)</code>, <code>fwrite()</code>; delete <code>unlink()</code></td>
+  <td class="na">&mdash;</td>
+  <td><code>readline()</code> / <code>readlines()</code> (list); delete <code>os.unlink()</code></td></tr>
+<tr><th>Regex</th>
+  <td><code>/pat/</code>, <code>.test()</code>, <code>.match()</code></td>
+  <td><code>$s =~ m/(\d+)/</code> &rarr; <code>$1</code>; <code>$s =~ s/old/new/gi</code></td>
+  <td class="na">&mdash;</td>
+  <td class="na">&mdash;</td><td class="na">&mdash;</td><td class="na">&mdash;</td></tr>
+<tr><th>Dates</th>
+  <td><code>new Date()</code></td>
+  <td><code>localtime()</code> (server time), <code>gmtime()</code></td>
+  <td class="na">&mdash;</td>
+  <td><code>date("d/m/Y")</code> (server time), <code>gmdate()</code></td>
+  <td><code>Time.now</code></td>
+  <td class="na">&mdash;</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Classic trick-question pairs</h2>
+<div class="trap"><ul>
+  <li><b>elsif</b> = Perl &amp; Ruby · <b>elseif</b> = PHP · <b>elif</b> = Python · <b>ElseIf</b> = ASP · <b>else if</b> = JavaScript.</li>
+  <li><b><code>def</code></b> = Ruby &amp; Python · <b><code>sub</code></b> = Perl · <b><code>function</code></b> = JavaScript &amp; PHP.</li>
+  <li><b>Concatenation:</b> <code>.</code> = Perl &amp; PHP · <code>&amp;</code> = ASP · <code>+</code> = JS, Ruby, Python. Ruby needs <code>.to_s</code> for numbers.</li>
+  <li><b><code>$</code> means different things:</b> Perl = scalar · PHP = every variable · Ruby = global · ASP, JS, Python = no prefix.</li>
+  <li><b>Equality:</b> ASP uses a single <code>=</code> and <code>&lt;&gt;</code>. Perl compares strings with <b><code>eq</code>/<code>ne</code></b>; <code>"apple" == "pear"</code> is <b>true</b> in Perl (both are 0).</li>
+  <li><b>ASP has no <code>++</code>, <code>--</code> or <code>+=</code></b>, and uses <b><code>^</code></b> for powers. Everyone else uses <code>**</code>.</li>
+  <li><b><code>Dim a(3)</code> holds 4 elements.</b> Plain <code>ReDim</code> erases the array; <code>ReDim Preserve</code> keeps the data.</li>
+  <li><b>Heredoc semicolons:</b> Perl puts it on the <b>opening</b> line, PHP after the <b>closing</b> ID, Ruby uses <b>none</b>.</li>
+  <li><b>Braces:</b> Perl needs them <b>even for one statement</b>; JS &amp; PHP don't. Ruby uses <code>end</code>, ASP uses <code>End If</code>/<code>Loop</code>/<code>Next</code>, Python uses indentation.</li>
+  <li><b>Permissions:</b> CGI (Perl, Ruby, Python) = <b>711 in cgi-bin</b> · PHP = <b>644 anywhere but cgi-bin</b> · ASP = none (IIS) · .htaccess = 644, its folder 755.</li>
+  <li><b>Embedded in HTML:</b> only <b>PHP and ASP</b>. Perl, Ruby and Python CGI scripts print all the HTML.</li>
+  <li><b>Cookies before the header:</b> Perl <code>Set-Cookie</code> and Python <code>print(c)</code> come <b>before</b> Content-type; PHP <code>setcookie()</code> comes before any output.</li>
+  <li><b><code>require</code></b> means: PHP = include, but fatal if the file is missing · Perl = load a library ending in <code>1;</code> · Ruby = load a library (<code>require 'cgi'</code>).</li>
+  <li><b>Return value without <code>return</code>:</b> Perl and Ruby give back the last expression evaluated.</li>
+  <li><b>Printing arrays:</b> Perl <code>print @a</code> gives <code>abc</code> (glued); JS gives <code>a,b,c</code>; Ruby <code>print</code> gives <code>["a", "b"]</code>.</li>
+  <li><b>Split:</b> PHP calls it <b><code>explode</code></b> (and join is <code>implode</code>); Perl's <code>split</code> takes a regex <code>/;/</code>.</li>
+  <li><b>Form data:</b> <code>param()</code> Perl · <code>Request.Form</code> ASP · <code>$_POST</code> PHP · <code>cgi['x']</code> Ruby · <code>getvalue()</code> Python.</li>
+  <li><b>Case-insensitive:</b> only ASP (VBScript keywords and methods).</li>
+  <li><b>Comments:</b> <code>'</code> = ASP only · <code>#</code> = Perl, Ruby, Python and PHP · <code>//</code> = JS and PHP. PHP accepts all three styles.</li>
+  <li><b>Ranges:</b> Ruby <code>1..4</code> includes 4; <code>1...4</code> stops at 3.</li>
+</ul></div>
+
+<h2>Other "same idea, different word" lists</h2>
+<div class="grid">
+  <div class="card"><h3>Quote helpers</h3><table>
+    <tr><td>Perl</td><td><code>q()</code> = '…' · <code>qq()</code> = "…" · <code>qw()</code> = word list</td></tr>
+    <tr><td>Ruby</td><td><code>%w()</code> = single-quoted words · <code>%W()</code> = double-quoted words</td></tr></table></div>
+  <div class="card"><h3>Line-by-line printing</h3><table>
+    <tr><td>Ruby</td><td><code>puts</code> adds a newline; <code>print</code> doesn't</td></tr>
+    <tr><td>PHP</td><td><code>echo</code> / <code>print</code>; new lines need <code>&lt;br&gt;</code></td></tr>
+    <tr><td>ASP</td><td><code>&lt;%= x %&gt;</code> = <code>Response.Write(x)</code></td></tr></table></div>
+  <div class="card"><h3>String functions</h3><table>
+    <tr><td>Upper-case</td><td>Perl <code>uc</code>/<code>ucfirst</code> · Ruby <code>.upcase</code>/<code>.capitalize</code>/<code>.swapcase</code> · JS <code>toUpperCase()</code></td></tr>
+    <tr><td>Length</td><td>PHP <code>strlen()</code> · Ruby/JS <code>.length</code></td></tr>
+    <tr><td>Find</td><td>PHP <code>strpos()</code> (0-based) · JS <code>indexOf()</code></td></tr>
+    <tr><td>Replace</td><td>PHP <code>str_replace(old,new,subject)</code> · Perl <code>s/old/new/</code></td></tr></table></div>
+  <div class="card"><h3>Server-side XSLT (L9)</h3><table>
+    <tr><td>PHP</td><td><code>XSLTProcessor</code> → <code>transformToXML()</code></td></tr>
+    <tr><td>ASP</td><td><code>Microsoft.XMLDOM</code> → <code>transformNode()</code></td></tr>
+    <tr><td>JS</td><td><code>XMLHttpRequest</code> (client side)</td></tr>
+    <tr><td>JSON in PHP</td><td><code>json_decode($json, true)</code> → associative array</td></tr></table></div>
+</div>
+
+<p class="ref" style="margin-top:22px">Source: CPS530 slides L4, L6, L7, L8, L9. Grey cells are standard language facts the slides don't teach; the exam questions are built from the slides, so focus on the white and highlighted cells.</p>
+</div>
+</body>
+</html>

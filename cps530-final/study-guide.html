@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CPS530 Final Exam Study Guide</title>
+<style>
+:root{
+  --bg:#0f1216; --panel:#171c23; --panel2:#1e242d; --line:#2b3440;
+  --ink:#e7ecf3; --dim:#9aa7b8; --accent:#7aa7ff; --accent2:#b58cff;
+  --ok:#3ecf8e; --bad:#ff6b6b; --warn:#ffc46b;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:0 0 90px}
+.wrap{max-width:960px;margin:0 auto;padding:0 20px}
+header{border-bottom:1px solid var(--line);background:linear-gradient(180deg,#151b24,#0f1216);padding:28px 0 24px;margin-bottom:24px}
+h1{margin:0 0 6px;font-size:27px;letter-spacing:-.02em}
+.sub{color:var(--dim);font-size:14px}
+h2{font-size:21px;margin:48px 0 6px;letter-spacing:-.01em;scroll-margin-top:18px}
+h2 .tag{display:inline-block;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--bg);background:var(--accent);padding:3px 9px;border-radius:20px;vertical-align:middle;margin-right:10px;font-weight:800}
+h2 .w{display:inline-block;font-size:12px;color:var(--warn);border:1px solid rgba(255,196,107,.45);border-radius:20px;padding:2px 10px;vertical-align:middle;margin-left:8px;font-weight:600}
+h3{font-size:14px;text-transform:uppercase;letter-spacing:.12em;color:var(--accent2);margin:28px 0 10px;border-bottom:1px solid var(--line);padding-bottom:7px}
+p{margin:0 0 12px}
+ul{margin:0 0 14px;padding-left:22px}
+li{margin-bottom:5px}
+code{font-family:Consolas,"Cascadia Mono",Menlo,monospace;font-size:.9em;background:#232b36;border:1px solid #2f3946;border-radius:5px;padding:1px 5px;color:#ffd9a8}
+pre{font-family:Consolas,"Cascadia Mono",Menlo,monospace;font-size:13.5px;background:#11161d;border:1px solid var(--line);border-radius:9px;padding:11px 14px;overflow-x:auto;margin:0 0 14px;line-height:1.5;color:#dfe7f1}
+.chapline{color:var(--dim);font-size:14px;margin:0 0 18px;font-style:italic}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:0 0 16px}
+.toc{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:8px;columns:2;column-gap:30px}
+.toc a{color:var(--accent);text-decoration:none;display:block;padding:4px 0;font-size:15px;break-inside:avoid}
+.toc a:hover{text-decoration:underline}
+.toc .n{color:var(--dim);display:inline-block;width:40px}
+table{width:100%;border-collapse:collapse;margin:6px 0 16px;font-size:14.5px}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:var(--panel2);color:var(--dim);font-size:11.5px;text-transform:uppercase;letter-spacing:.09em;font-weight:700}
+td b{color:var(--ink)}
+.trap{background:linear-gradient(180deg,rgba(255,196,107,.08),var(--panel));border:1px solid rgba(255,196,107,.4);border-radius:12px;padding:16px 18px;margin:0 0 16px}
+.trap .lbl,.mem .lbl{font-size:11.5px;text-transform:uppercase;letter-spacing:.13em;font-weight:800;margin-bottom:9px}
+.trap .lbl{color:var(--warn)}
+.trap ul{margin:0;padding-left:20px}
+.trap li{margin-bottom:8px}
+.trap b{color:var(--warn)}
+.mem{background:var(--panel2);border-left:3px solid var(--ok);border-radius:9px;padding:12px 15px;margin:0 0 16px;font-size:14.5px}
+.mem .lbl{color:var(--ok)}
+.ref{color:var(--dim);font-size:12.5px}
+.sq{border-bottom:1px solid var(--line);padding:10px 0}
+.sq:last-child{border:0}
+.sq .a{color:var(--ok);font-weight:700}
+hr{border:0;border-top:1px solid var(--line);margin:40px 0 0}
+@media print{
+  :root{--bg:#fff;--panel:#fff;--panel2:#f4f6f9;--line:#c7ced8;--ink:#111;--dim:#555;--accent:#1a4fbf;--accent2:#6b3fb5;--ok:#12794f;--warn:#8a5a00;--bad:#b02020}
+  body{padding:0;font-size:11pt;line-height:1.42}
+  header{background:none;padding:0 0 12px;margin-bottom:14px}
+  code{background:#f1f3f6;border-color:#d5dae1;color:#7a3a00}
+  pre{background:#f6f8fa;color:#111}
+  h2{page-break-after:avoid;margin-top:22px}
+  h3{page-break-after:avoid}
+  .card,.trap,.mem,table,pre{page-break-inside:avoid}
+  .toc{display:none}
+  h2 .tag{background:none;color:var(--accent);border:1px solid var(--accent)}
+}
+</style>
+</head>
+<body>
+
+<header><div class="wrap">
+  <h1>CPS530 Web Systems Development: Final Exam Study Guide</h1>
+  <div class="sub">Lessons 1&ndash;9, built from the course slides and the final exam announcement &middot; Exam: Saturday 19 December 2026, 9:00 EST (TRS rooms by section)</div>
+</div></header>
+
+<div class="wrap">
+
+<div class="toc">
+  <a href="#exam"><span class="n">0</span>Exam format &amp; strategy</a>
+  <a href="#l1"><span class="n">L1</span>Intro to web systems</a>
+  <a href="#l2"><span class="n">L2</span>HTML</a>
+  <a href="#l3"><span class="n">L3</span>CSS &amp; responsive design</a>
+  <a href="#l4"><span class="n">L4</span>JavaScript, jQuery, React, Vue, Alpine</a>
+  <a href="#l5"><span class="n">L5</span>SVG &amp; Canvas</a>
+  <a href="#l6"><span class="n">L6</span>Perl &amp; Classic ASP</a>
+  <a href="#l7"><span class="n">L7</span>PHP &amp; MySQL</a>
+  <a href="#l8"><span class="n">L8</span>Apache, Ruby &amp; Python</a>
+  <a href="#l9"><span class="n">L9</span>XML, JSON &amp; traffic</a>
+  <a href="#cmp"><span class="n">&#9733;</span>Cross-language cheat table</a>
+  <a href="#samples"><span class="n">&#9733;</span>The 25 sample questions, answered</a>
+  <a href="#last"><span class="n">&#9733;</span>Final-hour checklist</a>
+</div>
+
+<!-- ============================== EXAM ============================== -->
+<h2 id="exam"><span class="tag">Format</span>Exam format &amp; strategy</h2>
+<div class="card">
+<ul>
+  <li><b>50 multiple-choice questions in 60 minutes</b>, each with 5 options (a&ndash;e). That is about <b>70 seconds a question</b>.</li>
+  <li><b>No negative marking.</b> Never leave a bubble blank. Guess if you have to.</li>
+  <li>Closed book: no cheat sheet, phone, watch or calculator (none is needed).</li>
+  <li>Akindi sheet: bring an <b>HB/#2 pencil and an eraser</b>. Know your <b>section number</b>, because rooms are assigned by section and seats are in alphabetical order.</li>
+  <li>Arrive early. Latecomers get no extra time.</li>
+  <li>The prof says: read the slides <i>and the blue-link required readings (landing page only)</i>, and revisit your labs.</li>
+</ul>
+</div>
+<table>
+<tr><th>Lesson</th><th>Topic</th><th>Questions</th><th>Share</th></tr>
+<tr><td>1 &amp; 2</td><td>Intro &amp; HTML</td><td><b>5</b></td><td>10%</td></tr>
+<tr><td>3</td><td>CSS &amp; responsive design</td><td><b>9</b></td><td>18%</td></tr>
+<tr><td>4</td><td>JavaScript (plus jQuery, React, Vue, Alpine)</td><td><b>9</b></td><td>18%</td></tr>
+<tr><td>5</td><td>SVG &amp; Canvas</td><td><b>4</b></td><td>8%</td></tr>
+<tr><td>6</td><td>Perl &amp; Classic ASP</td><td><b>6</b></td><td>12%</td></tr>
+<tr><td>7</td><td>PHP &amp; MySQL</td><td><b>9</b></td><td>18%</td></tr>
+<tr><td>8</td><td>Apache, Ruby &amp; Python</td><td><b>5</b></td><td>10%</td></tr>
+<tr><td>9</td><td>XML &amp; JSON</td><td><b>3</b></td><td>6%</td></tr>
+</table>
+<div class="mem"><div class="lbl">Where the marks are</div>
+CSS, JavaScript and PHP/MySQL are <b>27 of the 50 questions</b>. Perl/ASP adds another 6. The sample questions show the style: lots of <b>"which syntax is right / which won't work"</b> questions and <b>short code traces</b> ("what is the output"). Many traps come from mixing up the syntax of the 7 languages, so learn the <a href="#cmp">cross-language table</a> well.</div>
+
+<hr>
+
+<!-- ============================== L1 ============================== -->
+<h2 id="l1"><span class="tag">L1</span>Introduction to Web Systems Development<span class="w">shares 5 Qs with L2</span></h2>
+
+<h3>Internet &amp; Web history</h3>
+<table>
+<tr><th>Item</th><th>Key fact</th></tr>
+<tr><td>Arpanet</td><td>Late 1960s / early 1970s, US Department of Defence network.</td></tr>
+<tr><td>Bitnet</td><td>Late 1970s / early 1980s: email, ftp, telnet, gopher protocols created.</td></tr>
+<tr><td>NSFNet</td><td>1990: Arpanet becomes civilian, later renamed the Internet.</td></tr>
+<tr><td>The Web</td><td>Proposed by <b>Tim Berners-Lee in 1989 at CERN</b>.</td></tr>
+<tr><td>First GUI browser</td><td><b>NCSA Mosaic</b>, followed by Netscape Navigator, Internet Explorer and Opera.</td></tr>
+<tr><td>TCP/IP</td><td>All Internet connections use it. It hides device differences and includes http, https and ftp.</td></tr>
+<tr><td>IPv4</td><td><b>32-bit</b>, about 4.3 billion addresses, dotted decimal (<code>192.168.1.1</code>), in use since 1983.</td></tr>
+<tr><td>IPv6</td><td><b>128-bit</b>, about 340 undecillion addresses, hexadecimal separated by colons.</td></tr>
+<tr><td>FQDN / DNS</td><td>FQDN = the complete domain name of a host (<code>cbc.ca</code>). <b>DNS servers convert FQDNs to IP addresses.</b></td></tr>
+</table>
+
+<h3>Browsers, engines, servers</h3>
+<ul>
+  <li><b>Browsers are clients; they always initiate communication.</b> Servers react.</li>
+  <li>Rendering engines: <b>Blink</b> (Google: Chrome, Edge, Brave, Opera, Android), <b>WebKit</b> (Apple: Safari), <b>Gecko</b> (Mozilla: Firefox, Waterfox, Floorp). Others: Flow, Goanna (Pale Moon).</li>
+  <li>A web server runs in the background and monitors a port. All servers descend from <b>CERN or NCSA</b>. Most common setup: <b>Apache on Unix</b>.</li>
+  <li>Two directories: <b>document root</b> (servable documents, reached indirectly by clients) and <b>server root</b> (server software).</li>
+  <li><b>Virtual document trees</b> store documents outside the document root. <b>Virtual hosts / shared hosts</b> = several sites on one computer.</li>
+  <li><b>Proxy server</b>: an intermediary between client and server that improves privacy, security and possibly performance.</li>
+</ul>
+
+<h3>URLs, ports, MIME</h3>
+<ul>
+  <li>URL = <b>protocol + domain + port + document path</b>, e.g. <code>https://torontomu.ca:443/index.html</code>. No spaces or special characters (semicolons, colons&hellip;).</li>
+  <li>Default ports: <b>80 for http, 443 for https</b>. A path ending in <code>/</code> is a directory.</li>
+  <li><b>MIME = Multi-purpose Internet Mail Extensions.</b> It was made for email and now tells the browser the type of a returned file as <code>type/subtype</code> (<code>text/html</code>, <code>image/jpeg</code>). The server picks it from the file suffix.</li>
+</ul>
+
+<h3>Evolution of the Web</h3>
+<table>
+<tr><th>Version</th><th>Nickname</th><th>When</th><th>Idea &amp; examples</th></tr>
+<tr><td>Web 1.0</td><td>Static Web</td><td>1989&ndash;2005</td><td>One-way publishing, static documents, digital library (personal pages, Yahoo)</td></tr>
+<tr><td>Web 2.0</td><td>Social Web</td><td>2005&ndash;now</td><td>User-generated content, AJAX/APIs, mobile, social platforms (YouTube, Facebook, Wikipedia)</td></tr>
+<tr><td>Web 3.0</td><td>Decentralized Web</td><td>Emerging</td><td>Blockchain data ownership, semantic web, trustless P2P (crypto, voice assistants)</td></tr>
+<tr><td>Web 4.0</td><td>Symbiotic Web</td><td>Now/future</td><td>Human-AI symbiosis, autonomous agents, AR/VR (autonomous AI, ambient IoT)</td></tr>
+</table>
+
+<h3>Client vs server languages and frameworks</h3>
+<ul>
+  <li><b>Client-side (front-end):</b> HTML, CSS, JavaScript, VBScript, XML, RSS, SVG.</li>
+  <li><b>Server-side (back-end):</b> Perl, PHP, ASP, Java Servlets, JSP, TCL, Python, Ruby.</li>
+  <li>Front-end frameworks: Angular, React, Bootstrap, jQuery, Vue.js. Back-end: Flask, .NET, Laravel, Node.js. <b>Full-stack: Django, Next.js, Ruby on Rails.</b></li>
+  <li>Perl = <b>oldest</b> server-side language (strong regex and string parsing). PHP = <b>most popular</b> (74.5% of server-side sites; 8.5 latest, 8.3 most used). ASP = Microsoft, proprietary, <b>IIS only</b>, mostly VBScript (not ASP.NET, which uses C#). Python: Flask, Django, CherryPy or CGI. Ruby: Perl-like syntax + Smalltalk features, Rails or CGI.</li>
+  <li>JavaScript: dynamic, weakly typed, prototype-based, first-class functions.</li>
+</ul>
+
+<h3>HTTP</h3>
+<ul>
+  <li>HTTP = HyperText Transfer Protocol, a <b>request/response</b> protocol over TCP. Request line example: <code>GET / HTTP/2</code>, then a MIME header and an optional body.</li>
+  <li>Methods: <b>GET</b> (most common, requests a resource by URL), <b>POST</b> (like GET but includes a message body, e.g. form key/value pairs), <b>HEAD</b> (headers only), <b>PUT</b> (store a new document), <b>DELETE</b> (remove a document).</li>
+  <li>Status codes, by first digit: <b>1 informational, 2 success, 3 redirection, 4 client error, 5 server error</b> (200 OK, 301 moved permanently, 404 not found, 500 server error).</li>
+  <li>The browser's Inspect tool &rarr; Network shows requests and responses.</li>
+</ul>
+
+<h3>Security, HTTPS and RSA</h3>
+<ul>
+  <li>Four security issues: <b>Privacy</b> (not intercepted), <b>Integrity</b> (not modified), <b>Authentication</b> (identity confirmed), <b>Non-repudiation</b> (legally proven it happened).</li>
+  <li>HTTPS = HTTP Secure, encrypted. <b>SSL evolved into TLS.</b> HTTPS is slightly <b>slower</b> because of encryption. Search engines prefer HTTPS sites.</li>
+  <li>SSL uses <b>asymmetric public-key</b> crypto: the <b>public key encrypts</b> (available to everyone) and the <b>private key decrypts</b> (kept on the server).</li>
+  <li>The SSL <b>handshake</b> authenticates both sides. SSL also <b>digitally signs</b> data for integrity.</li>
+  <li>An SSL certificate holds the domain, the owner, the issuing CA and its signature, subdomains, issue and expiry dates and <b>the public key</b> (never the private key). Get one from a <b>Certificate Authority</b> or a CDN like Cloudflare. <b>You must own your domain.</b></li>
+  <li><b>RSA</b> (Rivest-Shamir-Adleman) is the most used public-key algorithm. Four steps: key generation, key distribution, encryption, decryption. Public key = <b>(n, e)</b>, private key = <b>(n, d)</b>. Encrypt <code>c = m<sup>e</sup> mod n</code>, decrypt <code>m = c<sup>d</sup> mod n</code>.</li>
+  <li>Slide example: p=53, q=59, <b>n = 3127</b>, &phi;(n) = 52&times;58 = <b>3016</b>, e = 3 (65537 is the popular real-world choice), d = (k&phi;(n)+1)/e = (2&times;3016+1)/3 = <b>2011</b>. "hi" &rarr; 89 &rarr; 89<sup>3</sup> mod 3127 = <b>1394</b>.</li>
+  <li><b>DoS</b> makes a machine unavailable. <b>DDoS</b> floods it from many sources, so you can't just block one source.</li>
+</ul>
+
+<h3>Four development options</h3>
+<p>(1) <b>Static HTML &amp; CSS</b>: the base, versatile but time-consuming and not dynamic. (2) <b>Dynamic programming</b>: a language generates the HTML/CSS. (3) <b>Web application frameworks</b>: React, Node.js, Django, Laravel&hellip; (4) <b>CMS</b>: GUI-based, no training needed, less versatile (WordPress, Shopify, Wix, Squarespace, Joomla, Drupal).</p>
+
+<div class="trap"><div class="lbl">Lesson 1 traps</div><ul>
+<li><b>Browser = client, always initiates.</b> Servers never start the conversation.</li>
+<li><b>The public key encrypts, the private key decrypts.</b> A certificate carries the public key only.</li>
+<li>IPv4 is <b>32</b>-bit and IPv6 is <b>128</b>-bit. Don't confuse bits with bytes or with the 4.3 billion figure.</li>
+<li>A 404 is a <b>client</b> error (4xx). A 500 is a <b>server</b> error.</li>
+<li>Django, Next.js and Rails are the <b>full-stack</b> frameworks. Node.js is listed as back-end.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== L2 ============================== -->
+<h2 id="l2"><span class="tag">L2</span>Hypertext Markup Language (HTML)</h2>
+
+<h3>Basics &amp; skeleton</h3>
+<ul>
+  <li>Tags are made of <b>elements</b> (the command word), <b>properties</b> (attributes) and <b>values</b>: <code>&lt;element property="value"&gt;</code>. Closing tags use <code>/</code>.</li>
+  <li>HTML5 is the latest and final version, a "living standard". Its DTD is just <code>&lt;!DOCTYPE html&gt;</code>.</li>
+  <li><code>&lt;html lang="en"&gt;</code> is the root. <code>&lt;head&gt;</code> holds settings and the title. <code>&lt;title&gt;</code> goes in the title bar/tab and is <b>always inside head</b>. <code>&lt;body&gt;</code> is all visible content.</li>
+  <li>Character sets: ISO-8859-1 (old Latin standard), <b>Windows-1252</b> (most-used single-byte encoding; differs in chars 128&ndash;159), <b>UTF-8</b> (de-facto web default). Declare with <code>&lt;meta charset="utf-8"&gt;</code>, and the <b>file encoding must match</b>.</li>
+  <li>Comments: <code>&lt;!-- text --&gt;</code>. <code>&lt;!----- bad -----&gt;</code> is invalid. Browsers ignore comments, unknown tags, line breaks, multiple spaces and tabs.</li>
+  <li>Tags must be <b>nested, never overlapped</b>: <code>&lt;div&gt;&lt;p&gt;Hello&lt;/div&gt;&lt;/p&gt;</code> is wrong.</li>
+</ul>
+
+<h3>Colours (sample Q1 style)</h3>
+<p>Hex colour = <code>#RRGGBB</code>, two hex digits per primary, from <code>00</code> (none) to <code>FF</code> (full). <b>To spot "red", look for a high RR and low GG and BB</b>: <code>#ff293c</code> is red, <code>#ccccff</code> is pale blue, <code>#ffffcc</code> pale yellow, <code>#666666</code> grey (equal channels = grey), <code>#669966</code> green-grey. Shorthand works when each pair repeats: <code>#FFCC22 = #FC2</code>. Colour names are also allowed (<code>Bisque</code>, <code>SteelBlue</code>).</p>
+
+<h3>Structure &amp; semantic tags</h3>
+<ul>
+  <li><code>&lt;div&gt;</code> = generic <b>block</b> container. <code>&lt;span&gt;</code> = generic <b>inline</b> container. <code>&lt;p&gt;</code> = paragraph with space above and below; you <b>can't put block tags (div, other p) inside a p</b>. <code>&lt;br&gt;</code> = empty line-break tag (older; div preferred). <code>&lt;hr&gt;</code> = horizontal rule for thematic change, <b>no attributes</b>.</li>
+  <li><code>&lt;h1&gt;</code> is the largest heading and <code>&lt;h6&gt;</code> the smallest.</li>
+  <li>Semantic tags (behave like div, except <b>figure, figcaption and mark</b>): <code>header</code> (top of page/section), <code>nav</code> (navigation links), <code>main</code> (main content; helps screen readers), <code>article</code> (standalone, reusable: blog post, news), <code>section</code> (thematic grouping), <code>aside</code> (sidebar, indirectly related), <code>footer</code> (copyright, metadata), <code>figure</code>+<code>figcaption</code> (image + caption), <code>mark</code> (yellow highlight), <code>details</code>+<code>summary</code> (open/close; <b>summary must be the first child</b>).</li>
+  <li>Semantic tags are <b>SEO-friendly</b> (Search Engine Optimization). So are <code>p, ul, ol, dl</code> and especially <code>h1&ndash;h6</code>.</li>
+</ul>
+
+<h3>Lists, images, links</h3>
+<ul>
+  <li><code>&lt;ul&gt;</code> = bullets, <code>&lt;ol&gt;</code> = numbers, both with <code>&lt;li&gt;</code>. Definition list: <code>&lt;dl&gt;&lt;dt&gt;term&lt;/dt&gt;&lt;dd&gt;data&lt;/dd&gt;&lt;/dl&gt;</code>. Lists can nest.</li>
+  <li><code>&lt;img src="cn.jpg" alt="CN Tower"&gt;</code>: <b>src and alt are required</b>. width/height in px or %.</li>
+  <li>Favicon: <code>&lt;link rel="icon" type="image/x-icon" href="favicon.ico"&gt;</code> in the <b>head</b>.</li>
+  <li>Links: <code>&lt;a href&gt;</code>. <b>Relative</b> = page name/path on the same host (<code>../pages/p2.html</code>). <b>Absolute</b> = full URL with protocol. <b>Internal/anchor</b> = <code>href="#top"</code> pointing to <code>&lt;a name="top"&gt;</code>.</li>
+</ul>
+<table>
+<tr><th>Format</th><th>Compression</th><th>Transparency</th><th>Animation</th><th>Notes</th></tr>
+<tr><td>GIF</td><td>Lossless, 8-bit, <b>256 colours</b></td><td>Yes</td><td>Yes</td><td>Logos with few colours, "djiff"</td></tr>
+<tr><td>PNG</td><td>Lossless</td><td>Yes (one-colour)</td><td>No</td><td>Made to replace GIF; flat colours, hard edges</td></tr>
+<tr><td>JPEG (.jpg)</td><td><b>Lossy</b>, millions of colours</td><td><b>No</b></td><td><b>No</b></td><td>Photos; compression factor 10&ndash;15 popular; supports progressive rendering</td></tr>
+<tr><td>WebP</td><td>Lossy <b>and</b> lossless</td><td>Yes</td><td>Yes</td><td>Google; replaces JPEG/PNG/GIF; based on VP8 video</td></tr>
+<tr><td>APNG</td><td>&mdash;</td><td>&mdash;</td><td>Yes</td><td>Mozilla, animated PNG; more colours than GIF; larger than WebP</td></tr>
+<tr><td>AVIF</td><td>Very high-quality lossy (half of JPEG size)</td><td>Yes</td><td>Yes</td><td>AV1 in HEIF container; HDR; <b>no progressive rendering</b></td></tr>
+<tr><td>SVG</td><td>Vector (XML text)</td><td>&mdash;</td><td>Yes</td><td>W3C open standard; any size without quality loss</td></tr>
+</table>
+<p>Avoid BMP, TIFF and RAW (little or no support). More pixels mean a bigger file.</p>
+
+<h3>Meta, pre, tables, iframe</h3>
+<ul>
+  <li><code>&lt;meta&gt;</code> always goes in the <b>head</b>. Attributes: <code>name</code>, <code>content</code>, <code>http-equiv</code> (simulates a response header), <code>charset</code>.</li>
+  <li>Description (140&ndash;160 chars best): <code>&lt;meta name="description" content="..."&gt;</code>. Viewport: <code>&lt;meta name="viewport" content="width=device-width, initial-scale=1.0"&gt;</code>. Refresh every 5 s: <code>http-equiv="refresh" content="5"</code>. Redirect after 10 s: <code>content="10; url=..."</code>. OpenGraph: <code>property="og:image"</code>.</li>
+  <li><code>&lt;pre&gt;</code> keeps spaces and line breaks in a fixed-pitch font.</li>
+  <li>Tables: <code>table &gt; tr &gt; th / td</code>. <code>&lt;caption&gt;</code> must come <b>right after &lt;table&gt;</b>, one per table, centred above. <code>th</code> renders bold and centred. <b>colspan / rowspan</b> make asymmetric tables. A td can hold a nested table.</li>
+  <li><code>&lt;iframe&gt;</code>: inline frame holding another document. Attributes: width, height, title (screen readers), name (scripts), src.</li>
+</ul>
+
+<h3>Video, audio, track</h3>
+<pre>&lt;video width="1920" height="1080" controls&gt;
+  &lt;source src="movie.mp4" type="video/mp4"&gt;
+  &lt;track src="sub_en.vtt" kind="subtitles" srclang="en" label="English" default&gt;
+&lt;/video&gt;
+&lt;audio controls autoplay&gt;&lt;source src="chopin.mp3" type="audio/mpeg"&gt;&lt;/audio&gt;</pre>
+<ul>
+  <li><code>controls</code>, <code>autoplay</code>, <code>loop</code>, <code>muted</code> are <b>boolean</b> attributes (no value). <code>poster</code> = still image shown before play. <code>preload</code> = auto / metadata / none.</li>
+  <li><b>&lt;source&gt;</b> has <b>src and type (MIME)</b>. The browser uses the <b>first format it recognises</b>.</li>
+  <li>Video formats: MP4 (<code>video/mp4</code>, most universal), WebM, Ogg. Audio formats: <b>mp3 = audio/mpeg</b> (most universal), wav, aac, ogg.</li>
+  <li><code>&lt;track&gt;</code>: subtitles/captions in <b>WebVTT (.vtt)</b>. Attributes: kind (captions, chapters, descriptions, metadata, subtitles), srclang, label, default.</li>
+</ul>
+
+<h3>Forms</h3>
+<ul>
+  <li><code>&lt;form action="URL" method="post"&gt;</code>: <b>action is required</b> to send data to a server program. Other attributes: method, id, target, enctype, name.</li>
+  <li><b>Default method is GET.</b> GET puts data in the URL (<code>?name=value&amp;name=value</code>). Use POST for non-ASCII data or over 100 characters. <b>POST</b> puts data in the request body, can't be bookmarked, so it's more secure.</li>
+  <li><code>&lt;input type=...&gt;</code>: <b>text (default)</b>, password (never with GET!), submit, reset, number, checkbox (many choices), radio (one choice, <b>same name</b>).</li>
+  <li><code>value</code> sets a default/the item's value. <code>checked</code> pre-selects. Submit/reset labels change with <code>value</code>.</li>
+  <li><code>&lt;textarea&gt;</code>: multi-line, monospace by default, <b>rows and cols are required</b>. Also maxlength, required, disabled, placeholder, readonly.</li>
+  <li><code>&lt;label for="id"&gt;</code> identifies a form element. <code>&lt;select&gt;</code> + <code>&lt;option&gt;</code> = drop-down (size, multiple, required, autofocus). <code>&lt;optgroup label="..."&gt;</code> groups options.</li>
+</ul>
+
+<h3>Unix permissions</h3>
+<p>Three digits = <b>owner, group (use 0), public</b>. 7 = rwx, 6 = rw, 5 = r-x, 4 = r, 1 = x, 0 = nothing. <b>644</b> = documents (HTML, CSS, PHP, images, JS). <b>711 or 755</b> = directories and CGI scripts in cgi-bin. 606 = data files needing write access. 400/600 = hide a file from the public. <b>777 = never use.</b></p>
+
+<div class="trap"><div class="lbl">Lesson 2 traps</div><ul>
+<li>The image tag is <b><code>&lt;img&gt;</code></b>, not &lt;image&gt;, &lt;picture&gt; or &lt;src&gt;. (&lt;picture&gt; exists, but it is the responsive-image wrapper from Lesson 3.)</li>
+<li>The audio file is specified with <b><code>&lt;source src="x.mp3" type="audio/mpeg"&gt;</code></b>. mp3's MIME is <code>audio/mpeg</code>, not audio/mp3.</li>
+<li><b>The default form method is GET</b>, and passwords must <b>never</b> go through GET.</li>
+<li>JPEG has <b>no</b> transparency and <b>no</b> animation. GIF has both but only 256 colours.</li>
+<li><code>&lt;caption&gt;</code> goes immediately after &lt;table&gt;. <code>&lt;summary&gt;</code> is the first child of &lt;details&gt;.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== L3 ============================== -->
+<h2 id="l3"><span class="tag">L3</span>Cascading Style Sheets &amp; Responsive Design<span class="w">9 questions</span></h2>
+
+<h3>Where CSS goes, and the cascade</h3>
+<ul>
+  <li><b>Inline</b> (<code>style=""</code> attribute), <b>internal</b> (<code>&lt;style&gt;</code> in head), <b>external</b> (<code>.css</code> file linked with <code>&lt;link rel="stylesheet" href="mystyles.css"&gt;</code> in head). Many external sheets can be linked.</li>
+  <li>Priority, lowest to highest: <b>browser default &rarr; external &rarr; internal &rarr; inline</b> (inline wins).</li>
+  <li>The more specific rule wins. <b>If specificity is equal, the rule defined last wins.</b> When an element has both class and id, <b>id has precedence</b>.</li>
+</ul>
+
+<h3>Syntax</h3>
+<ul>
+  <li><code>selector {property:value}</code>. Property and value are separated by a <b>colon</b>. Declarations are separated by <b>semicolons</b> (the last one is optional). Selectors sharing a style are separated by <b>commas</b> (<code>h1,h2,h3 {color:green}</code>).</li>
+  <li>Multi-word values need quotes: <code>font-family:'Roboto Mono'</code>. Comments are <code>/* ... */</code> only.</li>
+  <li>Class selector <code>.name</code> (reusable, combinable: <code>class="right blue"</code>). Id selector <code>#name</code> (<b>unique per page</b>, usable from JavaScript). Tag-specific: <code>p.right</code>, <code>div#highlight</code>. Names: letters, digits, underscores, can't start with a digit.</li>
+  <li>Attribute selectors: <code>a[title]</code> (has attribute), <code>a[href*="torontomu"]</code> (contains), <code>a[href$=".org" i]</code> (ends with, case-insensitive), <code>[class^="col-"]</code> (starts with).</li>
+  <li>Property names are <b>American spelling, lowercase, hyphenated</b>: <code>color</code>, <code>background-color</code>. <code>colour</code>, <code>font-color</code> and <code>bgcolor</code> are <b>not</b> CSS properties.</li>
+</ul>
+
+<h3>Box model</h3>
+<p>From inside out: <b>content &rarr; padding &rarr; border &rarr; margin</b>. Padding and margin are transparent. By default (<code>box-sizing:content-box</code>) <code>width</code> is the <b>content only</b>.</p>
+<pre>div {width:300px; padding:10px; border:5px solid blue; margin:15px;}
+occupied width = 300 + 2&times;10 + 2&times;5 + 2&times;15 = 360px  (visible box = 330px)
+box-sizing:border-box  &rarr; width includes content + padding + border (NOT margin) &rarr; box = 300px</pre>
+<p>Units: <b>absolute</b> (cm, mm, in, pt = 1/72 in, pc = 12 pt; avoid), <b>relative</b> (em = parent's font size, % , <b>rem = root/body font size</b>, vw/vh = 1% of the viewport), <b>px</b> (technically absolute, widely used). Default text = 16px = 1em, so 2.5em = 40px.</p>
+
+<h3>Background, text, font</h3>
+<ul>
+  <li>Background: <code>background</code> (shorthand), <code>background-color</code> (hex, <code>rgb()</code>, name, <code>rgba()</code>, <code>#0000ff80</code>, transparent), <code>background-image:url('x.png')</code>, <code>background-repeat</code> (repeat [default], repeat-x, repeat-y, no-repeat), <code>background-attachment</code> (scroll [default], fixed), <code>background-position</code> (<b>horizontal first, then vertical</b>), <code>background-size</code>, <code>background-origin</code>/<code>background-clip</code> (padding-box [default], border-box, content-box). Several images can be layered.</li>
+  <li><b>Text properties:</b> <code>color</code>, <code>text-align</code> (left, right, center, justify), <code>vertical-align</code>, <code>text-decoration</code> (none, underline, overline, line-through), <code>text-transform</code> (uppercase, lowercase, capitalize), <code>text-indent</code>, <code>letter-spacing</code>, <code>word-spacing</code>, <code>line-height</code>, <code>white-space</code> (nowrap, normal, pre), <code>text-shadow: h v blur color</code>.</li>
+  <li><b>Font properties:</b> <code>font-family</code> (list fallbacks; the first available one is used), <code>font-style</code> (normal, italic, oblique), <code>font-weight</code> (normal, bold, 400 = normal, 700 = bold), <code>font-variant</code> (small-caps), <code>font-size</code>.</li>
+  <li>Five generic families: <b>serif</b> (strokes, formal), <b>sans-serif</b> (clean, modern), <b>monospace</b> (fixed width, code), <b>cursive</b> (handwriting), <b>fantasy</b> (decorative).</li>
+  <li>Responsive text: <code>font-size:10vw</code>. Custom fonts: <code>@font-face {font-family:Cowboy; src:url('fonts/cowboy.ttf');}</code>. Safest formats: .otf, .ttf, .woff. Or use Google Fonts (link or @import).</li>
+</ul>
+
+<h3>Borders, shadow, margin, padding</h3>
+<ul>
+  <li><code>border-style</code> (solid, dotted, dashed, <b>double needs 3px</b>, groove, ridge, inset, outset, none, hidden). <code>border-width</code> (px or thin/medium/thick). <code>border-color</code>.</li>
+  <li>Shorthand <code>border:6px double Blue</code>: <b>the style is mandatory</b>.</li>
+  <li>Multiple values: <b>2 values = top/bottom, left/right</b>. <b>4 values = clockwise from the top</b> (top, right, bottom, left). This applies to border, margin and padding.</li>
+  <li><code>border-radius</code> rounds corners (max 50% = circle). <code>box-shadow: h v blur spread color [inset]</code>: the offsets are required.</li>
+  <li><b>Margins can be negative; padding cannot.</b> <code>margin:0 auto</code> centres a block that has a width. <code>height:auto</code> keeps an image's aspect ratio.</li>
+</ul>
+
+<h3>Lists, icons, sizing, overflow, float, display, position</h3>
+<ul>
+  <li><code>list-style-type</code>: ul = <b>disc (default)</b>, circle, square, none. ol = <b>decimal (default)</b>, lower-roman, upper-alpha, lower-greek. <code>list-style-image:url()</code>.</li>
+  <li>Icon libraries (scalable vectors you style with CSS): Google Icons, Font Awesome, Bootstrap Icons, Lucide (<code>&lt;i data-lucide="headset"&gt;</code> + <code>lucide.createIcons()</code> before &lt;/body&gt;).</li>
+  <li>width/height, min-/max-width/height in px, % or auto.</li>
+  <li><code>overflow</code>: <b>visible (default)</b>, hidden (clipped), auto (scrollbars only when needed), scroll (always).</li>
+  <li><code>float:left|right</code>: <b>following</b> elements wrap around it, earlier ones are not affected.</li>
+  <li><code>display</code>: <b>block</b> (new line, full width, size settable: div, p, form, h1&ndash;h6), <b>inline</b> (no new line, <b>width/height can't be set</b>: span, img, a), <b>inline-block</b> (inline but sizable), <b>none</b> (removed, takes no space). <code>visibility:hidden</code> hides it but <b>keeps its space</b>.</li>
+  <li><code>position</code>: <b>static (default)</b>, relative (offset from its normal spot), absolute (inside a non-static container), fixed (fixed in the viewport), sticky (stays put while scrolling).</li>
+  <li><code>z-index</code>: a higher number is closer to the front. Can be negative. <b>Works only on positioned elements.</b> By default the last element is on top.</li>
+</ul>
+
+<h3>Combinators, pseudo-classes, pseudo-elements, variables</h3>
+<table>
+<tr><th>Syntax</th><th>Name</th><th>Selects</th></tr>
+<tr><td><code>div p</code></td><td>descendant (space)</td><td>every p anywhere inside a div</td></tr>
+<tr><td><code>div &gt; p</code></td><td>child</td><td>p that is a <b>direct</b> child of a div</td></tr>
+<tr><td><code>div + p</code></td><td>adjacent sibling</td><td>the p <b>immediately after</b> a div (same parent)</td></tr>
+<tr><td><code>div ~ p</code></td><td>general sibling</td><td><b>all</b> p siblings after a div</td></tr>
+</table>
+<ul>
+  <li>Pseudo-classes (<b>one colon</b>) = states: <code>:hover</code>, <code>:active</code>, <code>:focus</code>, <code>:first-child</code>, <code>:last-child</code>. Link order: <b><code>a:link, a:visited, a:hover, a:active</code></b> (LoVe HAte). Tooltip trick: <code>div:hover p {display:block}</code>.</li>
+  <li><code>p:first-child</code> = a p that is the first child of its parent. <code>p i:first-child</code> = the first i in each p.</li>
+  <li><code>:root</code> = the <code>&lt;html&gt;</code> element, where you declare variables: <code>:root{--primary-color:CornflowerBlue;}</code>, used as <code>var(--primary-color)</code> or with a fallback <code>var(--name, #000)</code>. Names <b>start with two dashes</b> and are <b>case sensitive</b>. They work inside <code>calc()</code>.</li>
+  <li>Pseudo-elements (<b>two colons</b>) = parts: <code>::first-line</code> (block elements only), <code>::first-letter</code>, <code>::before</code>, <code>::after</code> (use <code>content:</code>), <code>::marker</code>, <code>::selection</code>.</li>
+</ul>
+
+<h3>Effects</h3>
+<ul>
+  <li><code>opacity</code> 0.0&ndash;1.0 (<b>1 = opaque, default</b>). For a transparent background with opaque text, use <code>rgba()</code>.</li>
+  <li><code>transform</code>: translate(), rotate(), scale(), skew(), matrix() in 2D, rotateX()/rotateY() in 3D.</li>
+  <li><code>transition</code>: you must give <b>the property and the duration</b> (a smaller duration is faster).</li>
+  <li><code>filter</code>: blur, brightness, contrast, saturate, hue-rotate, invert, drop-shadow, grayscale, sepia.</li>
+  <li>Animation: define with <code>@keyframes name { 0%{...} 50%{...} 100%{...} }</code> (or from/to), bind with at least <b>name and duration</b> (<b>default duration 0 = never plays</b>). The <code>animation</code> shorthand: name, duration, timing-function (linear, <b>ease</b>, ease-in, ease-out), delay, iteration-count (1 default, infinite), direction (normal, alternate).</li>
+</ul>
+
+<h3>Responsive design</h3>
+<ul>
+  <li>Responsive design = one HTML/CSS codebase that looks good on all devices, using <b>only HTML and CSS</b>. Step 1 is the <b>viewport meta tag</b>.</li>
+  <li><b>Fluid grid</b>: widths proportional to the viewport, often 6 or 12 columns. Prep rule: <code>* {box-sizing:border-box; margin:0;}</code>.</li>
+  <li><b>Grid</b> (<code>display:grid</code>, <b>2-D</b>): direct children become items. <code>grid-template-columns: auto auto auto</code> (or <code>100px 200px auto</code>), <code>grid-template-rows</code>, <code>gap: row col</code>, items span with <code>grid-column-start/-end</code>, <code>grid-row-start/-end</code>.</li>
+  <li><b>Flexbox</b> (<code>display:flex</code>, <b>1-D</b>): <code>flex-direction</code> (<b>row</b>, column, row-reverse, column-reverse), <code>flex-wrap</code> (nowrap, wrap, wrap-reverse).</li>
+  <li><code>justify-content</code> = <b>main axis</b>, default <b>flex-start</b> (flex-start, flex-end, center, space-between, space-around, space-evenly). <code>align-items</code> = <b>cross axis</b> (vertical), default <b>stretch</b>. Both work for grid and flex.</li>
+  <li>Media queries: <code>@media only screen and (max-width:800px) { body{color:Navy;} }</code>. Media types: <b>all (default), print, screen, speech</b>. Features: orientation (landscape/portrait), max-width, min-width. Also usable in <code>&lt;link media="screen and (min-width:900px)" ...&gt;</code>.</li>
+  <li>Responsive images: <code>img {max-width:100%; height:auto;}</code> (with <code>width:100%</code> the image could be scaled above its original size).</li>
+  <li><code>&lt;picture&gt;</code> holds <code>&lt;source media="(min-width:800px)" srcset="wide.jpg"&gt;</code> elements followed by a fallback <code>&lt;img&gt;</code>. <b>Order matters</b>: the first matching source wins.</li>
+</ul>
+
+<h3>Frameworks: Bootstrap &amp; Tailwind</h3>
+<ul>
+  <li>Framework benefits: faster development, consistency, cross-browser compatibility, easier responsive design.</li>
+  <li><b>Bootstrap</b> (~80% usage, <b>component-based</b>: <code>.navbar</code>, <code>.card</code>; pro: looks professional fast; con: generic look). Made by Mark Otto &amp; Jacob Thornton at Twitter, open-sourced Aug 2011; v5 in 2021. Load from a CDN (CSS link + JS bundle).</li>
+  <li><b>Tailwind</b> (runner-up, <b>utility-first</b>: <code>flex pt-4 text-center</code>; pro: no CSS file, no naming fatigue; con: bloated class lists). Others like Bootstrap: Materialize, Foundation, Bulma.</li>
+  <li>Bootstrap grid = <b>12 columns</b>. Classes: <code>.col-</code> (&lt;576px), <code>.col-sm-</code> (&ge;576), <code>.col-md-</code> (&ge;768), <code>.col-lg-</code> (&ge;992), <code>.col-xl-</code> (&ge;1200), <code>.col-xxl-</code> (&ge;1400). Spans in a row should add to 12. <code>col-sm-4 &times; 3</code> = three equal columns that stack below 576px.</li>
+  <li><code>.container</code> = responsive fixed width. <code>.container-fluid</code> = full width. <b>Containers don't nest.</b> Rows: <code>&lt;div class="row"&gt;</code>.</li>
+  <li>Bootstrap colour names: primary, secondary, success, danger, warning, info, light, dark. Buttons: <code>btn btn-primary</code>, outline variants <code>btn-outline-danger</code> (they have a hover effect). <code>.btn-group</code> (+ <code>-lg</code>, <code>-sm</code>, <code>-vertical</code>). Dropdowns use <code>data-bs-toggle="dropdown"</code>. Collapsibles use <code>.collapse</code> + <code>data-bs-toggle="collapse" data-bs-target="#id"</code>. <code>.navbar</code>.</li>
+  <li>Carousel: outer div with an <b>id (mandatory)</b>, <code>class="carousel slide"</code>, <code>data-bs-ride="carousel"</code>; then <code>.carousel-indicators</code> (buttons with <code>data-bs-target</code>, <code>data-bs-slide-to</code>); <code>.carousel-inner</code> holding <code>.carousel-item</code> divs (<b>one must be active</b>); prev/next controls use <code>data-bs-slide="prev|next"</code>.</li>
+  <li>Tailwind: CDN script <code>@tailwindcss/browser@4</code> (fine for prototypes; use the CLI/Vite for production). <b>Responsive by default and mobile-first.</b> No prebuilt components.</li>
+  <li>Tailwind utilities: <code>p-4</code> = padding 1rem (16px); px/py/pt/pb/pl/pr. <code>m-</code> margins, <b><code>mx-auto</code> centres horizontally</b>. <code>text-sm|lg|3xl</code> (size), <code>font-bold</code>, <code>bg-blue-200</code>, <code>text-red-400</code> (colour), saturation 50&ndash;950. <code>flex items-center justify-between</code>, <code>rounded-2xl</code>, <code>shadow-lg</code>, <code>w-</code>/<code>h-</code>/<code>max-w-sm</code> (24rem = 384px), <code>hover:bg-blue-600</code>, <code>block|inline-block|flex|grid|hidden</code>, <code>grid-cols-3 gap-2</code>, <code>container</code>, <code>text-lg/7</code> (size/line-height).</li>
+  <li><b>Breakpoint prefixes</b> (<code>md:</code>, <code>lg:</code>) apply <b>from that width and up</b>. So <code>bg-blue-500 md:bg-green-500 lg:bg-red-500</code> = blue on small, green on medium, red on large screens.</li>
+</ul>
+
+<div class="trap"><div class="lbl">Lesson 3 traps</div><ul>
+<li><b><code>font-color</code> does not exist.</b> Text colour is <code>color</code>. Background colour is <code>background-color</code> (not bgcolor, not backgroundColor, which is the JavaScript name).</li>
+<li><b><code>colour</code></b> (British) is invalid CSS, so <code>.class3 {colour:red;}</code> won't work. A missing semicolon after the <b>last</b> declaration is fine.</li>
+<li>The <b>inline</b> style beats internal and external. Among equal selectors, the <b>last one defined</b> wins. id beats class.</li>
+<li>content-box <code>width</code> excludes padding and border. border-box includes them but <b>never the margin</b>.</li>
+<li><b>Pseudo-class = one colon</b> (state). <b>Pseudo-element = two colons</b> (part).</li>
+<li><code>display:none</code> frees the space. <code>visibility:hidden</code> keeps it.</li>
+<li><code>z-index</code> does nothing on a <code>position:static</code> element.</li>
+<li>Grid = 2-D, flexbox = 1-D. justify-content = main axis, align-items = cross axis.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== L4 ============================== -->
+<h2 id="l4"><span class="tag">L4</span>Client-Side Programming with JavaScript<span class="w">9 questions</span></h2>
+
+<h3>Background &amp; placement</h3>
+<ul>
+  <li>Invented as <b>LiveScript by Brendan Eich (Netscape) in 1995</b>. ECMA standard in 1997, official name <b>ECMAScript</b>. Used by 97% of websites. "Vanilla JS" = no libraries or frameworks.</li>
+  <li>Runs <b>client-side</b> in the browser, so <b>the code is visible</b> to visitors. No special file extension is needed (still .html).</li>
+  <li>Embedded with <code>&lt;script&gt;</code> or external <code>.js</code> files (pure JS, <b>no &lt;script&gt; tag inside</b>) via <code>&lt;script src="pop.js"&gt;&lt;/script&gt;</code>.</li>
+  <li>Function definitions usually go in the head, calls in the body. Scripts at the end of the body load faster. <b><code>defer</code></b> downloads in parallel and runs <b>after the DOM is ready</b>. <b><code>async</code></b> downloads in parallel and runs <b>as soon as it's ready</b> (analytics/ads).</li>
+</ul>
+
+<h3>DOM &amp; events</h3>
+<ul>
+  <li><b>DOM = Document Object Model</b>: a cross-platform, language-independent interface treating HTML/XML as a <b>tree of objects</b>. Every tag is an object, nested tags are children, and text is an object too. <code>document</code> is the top of the tree, <code>document.body</code> is &lt;body&gt;.</li>
+  <li>Events are HTML attributes whose value is a script or function call: <code>onclick</code>, <code>onload</code>/<code>onunload</code> (enter/leave page), <code>onfocus</code>/<code>onblur</code>/<code>onchange</code> (form objects), <b><code>onsubmit</code></b> (validate before sending), <code>onmouseover</code>/<code>onmouseout</code>.</li>
+</ul>
+
+<h3>Data, variables, operators</h3>
+<ul>
+  <li>Types: number, string, boolean, symbol, undefined, null. <b>All numbers are floating point</b> (no integers). Strings use <code>"</code>, <code>'</code> or backticks (template literals with <code>${expr}</code>). Escapes: <code>\' \" \\ \n</code>.</li>
+  <li><b><code>+</code> concatenates, and if either operand is a string, both are treated as strings</b>: <code>7+"up"</code> = "7up", <code>"5"+2+"3"</code> = "523". <b>But</b> <code>2+5+"x"</code> = "7x" (left to right).</li>
+  <li>Variable names: letters, digits, underscore, not starting with a digit, case sensitive, no length limit, not reserved words. Undeclared or <code>var</code> variables are global to the program (local to a function) and can be re-declared.</li>
+  <li><b><code>let</code></b> = block-scoped, can be updated, <b>can't be re-declared</b>. <b><code>const</code></b> = block-scoped, <b>can't be updated</b>. A const array's <b>elements can still change</b>, but the array can't be reassigned.</li>
+  <li>Arithmetic: <code>+ - * / %</code>, <b><code>**</code></b> exponent, <code>++ -- +=</code>. <code>5 % 3</code> = 2, <code>3/6</code> = 0.5.</li>
+  <li><b><code>==</code> loose (value only): <code>5 == "5"</code> is true. <code>===</code> strict (value and type): <code>5 === "5"</code> is false.</b> Logic: <code>&amp;&amp; || !</code>. Ternary <code>(cond) ? a : b</code>. <code>typeof 45</code> = "number".</li>
+  <li><b><code>switch</code> uses strict equality (===)</b>: <code>let x = "0"; switch(x){case 0: ...}</code> falls to default.</li>
+  <li><code>Math.random()</code> gives a float in [0, 1). <code>Math.floor()</code> rounds down. So <code>1 + Math.floor(Math.random()*4)</code> gives 1&ndash;4.</li>
+</ul>
+
+<h3>Arrays &amp; objects</h3>
+<table>
+<tr><th>Method</th><th>Does</th><th>Returns / notes</th></tr>
+<tr><td><code>push(x)</code> / <code>unshift(x)</code></td><td>add at end / start</td><td><b>new length</b></td></tr>
+<tr><td><code>pop()</code> / <code>shift()</code></td><td>remove last / first</td><td><b>the removed element</b></td></tr>
+<tr><td><code>sort()</code>, <code>reverse()</code></td><td>sort ascending, reverse</td><td>change the array</td></tr>
+<tr><td><code>toString()</code>, <code>join(" | ")</code></td><td>array &rarr; string</td><td>toString uses commas</td></tr>
+<tr><td><code>at(i)</code></td><td>like [i]</td><td><b>negative counts from the end</b>: <code>at(-1)</code> = last</td></tr>
+<tr><td><code>concat(b)</code></td><td>merge arrays</td><td>originals unchanged</td></tr>
+<tr><td><code>splice(i, n, items...)</code></td><td>remove n at i, insert items</td><td><b>changes the original</b>, returns the removed</td></tr>
+<tr><td><code>slice(start, end)</code></td><td>copy a piece, <b>end excluded</b></td><td>original unchanged</td></tr>
+<tr><td><code>copyWithin(t, s, e)</code></td><td>move elements inside</td><td>doesn't extend the array</td></tr>
+<tr><td><code>flat()</code></td><td>2-D &rarr; 1-D</td><td>original unchanged</td></tr>
+</table>
+<ul>
+  <li><code>length</code> can be set: <code>stars.length = 2</code> truncates. Assigning <code>cats[6]</code> on a 3-item array leaves holes: <code>jaguar,leopard,tiger,,,,lion</code>. Last item: <code>a[a.length-1]</code>.</li>
+  <li><code>document.write(array)</code> prints it <b>comma-separated</b> (Perl prints without commas!).</li>
+  <li>Objects: <code>const car = {make:"Audi", colour:"red"}</code>. Access <code>car.colour</code> or <code>car["colour"]</code>. Add <code>car.motor = "6cyl"</code>, remove <code>delete car.motor</code>, nest objects. Methods use <code>this</code>. Objects are like Python dicts, Perl/Ruby hashes and PHP associative arrays.</li>
+  <li>Loops: <code>for</code>, <b><code>for/in</code> (object properties)</b>, <b><code>for/of</code> (values of an iterable)</b>, <code>while</code>, <code>do/while</code> (checks at the end, so it runs at least once).</li>
+</ul>
+
+<h3>Strings &amp; regex</h3>
+<ul>
+  <li><code>length</code>, <code>split(" ")</code> &rarr; array, <code>search(regex)</code> &rarr; <b>position of the first match or -1</b>, <code>replace(pattern, string)</code>: <b>without /g only the first match is replaced</b>. <code>/i</code> = case-insensitive.</li>
+  <li><code>includes(p, start)</code>, <code>startsWith(p, start)</code>, <code>endsWith(p, length)</code> all return booleans.</li>
+  <li>Regex bits: <code>[^16]</code> = any char <b>except</b> 1 or 6, <code>^...$</code> = whole string, <code>[0-9]+</code> = one or more digits, <code>\w</code> = word char, <code>|</code> = or.</li>
+</ul>
+<pre>"Toronto Ottawa Hamilton Windsor".search(/on|to/)  &rarr; 3     ("onto" in Toronto)
+"123456789".replace(/[^16]/g, "?")                 &rarr; "1????6???"
+"Toronto Ottawa".replace(/on/g, "$")                &rarr; "Tor$to Ottawa"</pre>
+
+<h3>Dialogs, timers, windows, dates</h3>
+<ul>
+  <li><code>alert()</code> = OK only. <code>confirm()</code> = OK/Cancel, returns true/false. <code>window.location = "url"</code> redirects.</li>
+  <li><code>setTimeout(fn, ms)</code> runs once after a delay. <b><code>setInterval(fn, ms)</code></b> repeats and returns an id, stopped with <code>clearInterval(id)</code>. Times are in <b>milliseconds</b>.</li>
+  <li><code>window.open(url, name, "popup=1, height=600, width=400, left=200, top=200, status=1")</code>.</li>
+  <li><code>new Date()</code> is a static snapshot of the <b>client's</b> clock. <code>getTime()</code> = ms since 1/1/1970, <code>getSeconds/Minutes</code> 0&ndash;59, <code>getHours</code> 0&ndash;23, <b><code>getDay()</code> = weekday 0&ndash;6 (0 = Sunday)</b>, <code>getDate()</code> = day of the month, <b><code>getMonth()</code> = 0&ndash;11</b>, <code>getFullYear()</code> = 4 digits.</li>
+  <li><code>String(obj)</code> converts to a string. <code>"5".padStart(2,'0')</code> = "05".</li>
+</ul>
+
+<h3>Changing the page</h3>
+<ul>
+  <li><code>document.getElementById("id")</code> is the most common way to reach an element.</li>
+  <li><code>.innerText</code> = visible text (respects CSS). <code>.innerHTML</code> = <b>parses HTML tags</b>. <code>.textContent</code> = all text, ignores styling, <b>safer and faster</b> (tags treated as text, which protects against <b>XSS</b>, a code-injection attack putting malicious scripts in a trusted site).</li>
+  <li>Attributes: <code>el.src = "zion.jpg"</code>. Styles use <b>camelCase JS names</b>: <code>el.style.fontSize = "3.5rem"</code>, <code>el.style.backgroundColor</code>.</li>
+  <li>Form validation: check before sending to the server. <code>elem.value.length == 0</code> (empty), regex <code>/^[0-9]+$/</code> (numeric), length range checks, an email regex. <b><code>&lt;form onSubmit="return formValidator()"&gt;</code></b>: returning false/0 blocks submission.</li>
+  <li>APIs: browser APIs (geolocation, form validation) vs third-party APIs (Google Maps, Facebook, Disqus). Geolocation: <code>navigator.geolocation.getCurrentPosition(fn)</code> &rarr; <code>position.coords.latitude</code>. Validation API: min, max, step, required attributes; <code>checkValidity()</code>, <code>setCustomValidity()</code>; validity properties <code>rangeOverflow</code> (above max), <code>rangeUnderflow</code> (below min), <code>stepMismatch</code>, <code>patternMismatch</code>, <code>tooLong</code>, <code>typeMismatch</code>, <code>valueMissing</code>, <code>valid</code>.</li>
+</ul>
+
+<h3>Frameworks</h3>
+<ul>
+  <li>Frameworks are faster to develop with, heavier, risk becoming obsolete, update the DOM automatically, and give high team consistency. Vanilla is slower to build but ultra-fast and future-proof. On shared hosting (CDN only): jQuery, React, Vue, Alpine.</li>
+  <li><b>jQuery</b>: by <b>John Resig, 2006</b>, still on ~75% of sites (WordPress, Shopify, Drupal). Load from a CDN in the head. Place jQuery scripts just before &lt;/body&gt;.
+    <ul>
+      <li>Syntax <b><code>$(selector).action()</code></b>: <code>$(this)</code>, <code>$("p")</code>, <code>$(".test")</code>, <code>$("#test")</code>, <code>$("*")</code>, <code>$("p:first")</code>, <code>$("ul li:first")</code> (first li of the first ul) vs <code>$("ul li:first-child")</code> (first li of <b>every</b> ul), <code>$("[src]")</code>, <code>$(":button")</code>, <code>$("tr:even")</code>/<code>:odd</code>.</li>
+      <li>Events: <code>$("p").click(function(){...})</code>, dblclick, hover, keypress, submit, change, focus, blur&hellip; <code>.on({mouseenter: fn, mouseout: fn})</code> binds several.</li>
+      <li><code>.css("background-color","Pink")</code> (accepts CSS or JS names). <code>hide(ms, callback)</code>, <code>show()</code>, <code>toggle()</code>, <code>fadeIn/fadeOut/fadeToggle</code>, <b><code>fadeTo(speed, opacity)</code></b>, <code>slideDown/slideUp/slideToggle</code> (accordion).</li>
+      <li><b><code>$(selector).animate({properties}, speed, callback)</code></b>: properties are required, and <b>colours can't be animated</b>. Use JS names (<code>fontSize</code>). Values can be cumulative (<code>'+=50px'</code>). The element needs <code>position</code> relative/fixed/absolute to move. Chained animate calls <b>queue</b> one after another.</li>
+    </ul></li>
+  <li><b>React</b> (Meta): <b>declarative</b> (describe the UI for a state) vs jQuery/vanilla <b>imperative</b> (step by step). <b>JSX</b> = HTML-like markup in JS, with <code>{variable}</code> injection. Components are functions returning JSX and <b>must be capitalized</b>. <code>const [count, setCount] = useState(0)</code>. CDN needs <b>react, react-dom and Babel</b> (to transpile JSX). <code>ReactDOM.createRoot(document.getElementById('root'))</code> then <code>root.render(&lt;App /&gt;)</code>.</li>
+  <li><b>Vue</b>: lighter than React/Angular, CDN script, mount target <code>&lt;div id="app"&gt;</code>. <code>{{ message }}</code> = text interpolation ("Mustache"; <b>not allowed inside attributes</b>). <b><code>v-bind:</code> / <code>:</code></b> = attribute binding. <code>v-if</code>/<code>v-else</code> <b>add/remove</b> the element, <b><code>v-show</code> only hides it</b>. <b><code>v-on</code> / <code>@click</code></b> = events. <code>v-for="item in list" :key="item.id"</code>. <code>ref(0)</code> makes data reactive (<code>count.value</code>).</li>
+  <li><b>Alpine</b>: "Tailwind for JavaScript", ~15 KB, no build step, <b>no virtual DOM</b> (purely DOM-based), Vue-like syntax. <code>x-data="{open:false}"</code> (component state), <code>x-text</code>, <code>x-init</code> (runs code on start), <code>@click</code>, <code>x-show</code> (+ <code>x-transition</code>, defaults <b>150 ms enter / 75 ms leave</b>), <b><code>x-model</code> = two-way binding</b> (modifiers like <code>.trim</code>), <code>x-for</code>.</li>
+</ul>
+
+<div class="trap"><div class="lbl">Lesson 4 traps</div><ul>
+<li><b>"5" + 2 + "3" = "523"</b>, not 10. Strings win with <code>+</code>. (The sample uses <code>response.write</code>, but the logic is the same.)</li>
+<li><code>==</code> converts types, <code>===</code> doesn't. <b>switch uses ===.</b></li>
+<li><code>getMonth()</code> is 0-based (December = 11). <code>getDay()</code> is the <b>weekday</b>, <code>getDate()</code> is the <b>day of the month</b>.</li>
+<li><code>push/unshift</code> return the new <b>length</b>. <code>pop/shift</code> return the removed <b>element</b>.</li>
+<li><code>slice</code> doesn't change the original. <b><code>splice</code> does.</b> slice's end index is excluded.</li>
+<li>Reassigning a <code>const</code> is an error, but changing <code>constArray[2]</code> is fine. Re-declaring a <code>let</code> is an error.</li>
+<li><code>replace()</code> without <code>g</code> changes only the <b>first</b> match.</li>
+<li>In <code>$(A).animate(B,C,D)</code>: A = selector, B = properties, <b>C = speed</b>, D = callback.</li>
+<li>DOM = <b>Document Object Model</b>.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== L5 ============================== -->
+<h2 id="l5"><span class="tag">L5</span>Scalable Vector Graphics (SVG) &amp; HTML Canvas<span class="w">4 questions</span></h2>
+
+<h3>SVG essentials</h3>
+<ul>
+  <li>SVG = Scalable Vector Graphics, a <b>W3C recommendation</b>, defined in <b>XML</b>. Every element and attribute can be animated. It integrates with the DOM. Lightweight (a few KB), sharp at any size, good for icons, logos, charts and print.</li>
+  <li>Inline <code>&lt;svg&gt;</code> lets CSS/JS style the individual shapes. Linking it with <code>&lt;img src="x.svg"&gt;</code> treats it like a raster image (good for caching, but you <b>can't style the internal paths</b>).</li>
+  <li>An external .svg file <b>needs <code>xmlns="http://www.w3.org/2000/svg"</code></b> on the &lt;svg&gt; tag.</li>
+  <li>Rules: case-sensitive, every tag closed (or self-closed <code>/&gt;</code>), proper nesting, <b>one root &lt;svg&gt;</b>, all attribute values quoted. Whitespace inside elements is kept, whitespace between them is ignored. Entities are supported.</li>
+  <li>Defaults: <b><code>fill</code> = black</b>, <b><code>stroke</code> = none</b>, <b><code>stroke-width</code> = 1</b>. You can use attributes (<code>fill="Red"</code>) or <code>style="fill:Red; stroke:Green;"</code>.</li>
+</ul>
+<table>
+<tr><th>Element</th><th>Key attributes</th><th>Notes</th></tr>
+<tr><td><code>&lt;rect&gt;</code></td><td>x, y, width, height</td><td>x/y = top-left corner, default 0,0</td></tr>
+<tr><td><code>&lt;circle&gt;</code></td><td><b>cx, cy, r</b></td><td>centre defaults to (0,0)</td></tr>
+<tr><td><code>&lt;ellipse&gt;</code></td><td><b>cx, cy, rx, ry</b></td><td>two radii (<b>no r</b>)</td></tr>
+<tr><td><code>&lt;line&gt;</code></td><td>x1, y1, x2, y2</td><td>stroke + stroke-width (no fill)</td></tr>
+<tr><td><code>&lt;polygon&gt;</code></td><td>points="x,y x,y ..."</td><td>&ge;3 sides, <b>auto-closed</b>, fill-rule: nonzero | evenodd</td></tr>
+<tr><td><code>&lt;polyline&gt;</code></td><td>points</td><td><b>not closed</b>, set <code>fill:none</code> for plain lines</td></tr>
+<tr><td><code>&lt;path&gt;</code></td><td><b>d</b> (commands)</td><td>most powerful: lines, curves, arcs</td></tr>
+<tr><td><code>&lt;text&gt;</code> / <code>&lt;tspan&gt;</code></td><td>x, y, fill</td><td>tspan = sub-groups with their own format and position</td></tr>
+</table>
+<ul>
+  <li><b>Path commands</b>: <b>uppercase = absolute, lowercase = relative</b>. M (move, <b>every path starts with it</b>), L (line), H (horizontal), V (vertical), C (cubic curve: 2 control points + end), S (smooth curve), Q (quadratic B&eacute;zier: 1 control point + end), T (smooth quadratic), A (arc, 7 numbers: rx ry rotation large-arc sweep x y), <b>Z (close the path back to its start)</b>.</li>
+  <li><b>fill-rule</b>: <b>nonzero</b> counts crossings +1/&minus;1 by direction, and a nonzero total = filled (a star is filled solid). <b>evenodd</b>: an odd crossing count = filled, even = hollow (the star's centre is hollow). No effect on simple convex shapes.</li>
+  <li>Transforms (<code>transform</code> attribute): <code>translate(x,y)</code>, <code>scale(f)</code> or <code>scale(x,y)</code>, <code>rotate(a, cx, cy)</code> (degrees, centre defaults to 0,0), <code>skewX()</code>, <code>skewY()</code>, <code>matrix()</code>. Combine them with spaces. They <b>can't be applied to &lt;tspan&gt; or to the whole &lt;svg&gt;</b>, so use <b>&lt;g&gt;</b> to group shapes and transform them together.</li>
+  <li><code>&lt;clipPath id="v"&gt;</code> + <code>clip-path="url(#v)"</code>: only the part inside the clip shape shows.</li>
+  <li>Gradients: <code>&lt;linearGradient&gt;</code> / <code>&lt;radialGradient&gt;</code> with <code>&lt;stop offset="20%" stop-color="Gold"/&gt;</code> (and stop-opacity). Use with <code>fill="url('#id')"</code>. Rotate with <code>gradientTransform</code>.</li>
+  <li><code>&lt;use href="#id" x="100"&gt;</code> duplicates an element. <code>&lt;symbol&gt;</code> defines a template that is <b>not rendered</b> until it is used.</li>
+  <li><b><code>viewBox="minx miny width height"</code></b> maps user space onto the viewport, which works like zooming (<code>viewBox="0 0 30 10"</code> on a 300&times;100 svg = 10&times; zoom).</li>
+</ul>
+
+<h3>Canvas</h3>
+<ul>
+  <li><code>&lt;canvas id width height&gt;</code> = a transparent area. <b>Nothing shows without JavaScript.</b> It's pixel-based (immediate mode): once drawn, objects are forgotten, so moving something means redrawing.</li>
+  <li>Origin (0,0) = <b>top-left</b>. <code>ctx = canvas.getContext("2d")</code> (or "webgl"). Put the script just before &lt;/body&gt;.</li>
+  <li><b>The only primitive shape is the rectangle.</b> <code>fillRect(x,y,w,h)</code> = filled, <b>no outline</b>. <code>strokeRect()</code> = outline only. <code>clearRect()</code> erases.</li>
+  <li>Paths: <code>beginPath()</code>, <code>moveTo()</code>, <code>lineTo()</code>, <code>rect()</code>, <code>arc(x, y, r, start, end)</code> (full circle end = <code>Math.PI*2</code>), <code>closePath()</code>, then <code>fill()</code> / <code>stroke()</code>.</li>
+  <li>Styles: <code>fillStyle</code>, <code>strokeStyle</code>, <code>lineWidth</code>, <code>font = "30px Verdana"</code>. Text: <code>fillText()</code>, <code>strokeText()</code>. Gradient: <code>createLinearGradient(x0,y0,x1,y1)</code> + <code>addColorStop("0.5","Green")</code>. <code>drawImage()</code> for images/video.</li>
+  <li>Animation loop: <b><code>requestAnimationFrame()</code></b>, about 60 FPS, clearing and redrawing each frame.</li>
+</ul>
+<table>
+<tr><th></th><th>SVG</th><th>Canvas</th></tr>
+<tr><td>Model</td><td>Vector, retained in the DOM (declarative)</td><td>Pixel buffer, immediate mode (imperative raster)</td></tr>
+<tr><td>Interactivity</td><td>Easy: event listeners on shapes</td><td>Manual hit detection with x,y</td></tr>
+<tr><td>Performance</td><td>Drops with thousands of nodes</td><td>High with thousands of moving objects</td></tr>
+<tr><td>Scaling</td><td>Crisp at any resolution</td><td>Pixelated if scaled up</td></tr>
+<tr><td>Best for</td><td>Icons, charts, UI diagrams</td><td>Games, particles, image/video processing</td></tr>
+</table>
+
+<div class="trap"><div class="lbl">Lesson 5 traps</div><ul>
+<li>A circle centre is <b><code>cx</code>/<code>cy</code></b>, not x/y, left/top or center-x. An <code>&lt;ellipse&gt;</code> uses <b>rx/ry</b>, not r.</li>
+<li><b>Polygon closes itself, polyline doesn't.</b> Z closes a path.</li>
+<li>Setting <code>strokeStyle</code> and then calling only <code>fillRect()</code> gives a <b>solid rectangle with no outline</b>. Stroking needs <code>strokeRect()</code> or <code>stroke()</code>.</li>
+<li>The SVG fill default is black, not transparent. Canvas starts transparent.</li>
+<li>Uppercase path command = absolute, lowercase = relative.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== L6 ============================== -->
+<h2 id="l6"><span class="tag">L6</span>Server-Side Programming with Perl &amp; Classic ASP<span class="w">6 questions</span></h2>
+
+<h3>Perl &amp; CGI basics</h3>
+<ul>
+  <li>Perl = <b>Practical Extraction and Report Language</b>, by <b>Larry Wall, 1986</b>. Runs on the server and generates HTML. <b>CGI (Common Gateway Interface)</b> is the bridge that lets a script act as a web back end.</li>
+  <li><b>Sigils</b>: <code>$scalar</code>, <code>@array</code>, <code>%hash</code>. An element of an array is a scalar: <code>$array[1]</code>. Of a hash: <code>$hash{'key'}</code>.</li>
+  <li><code>print</code> works with or without parentheses. <b>Printing an array gives no commas</b> (<code>print @a</code> &rarr; 732AudiTT2023), but <b>inside double quotes</b> <code>"@a"</code> separates the elements with spaces.</li>
+  <li>Hash: <code>%h = (age=&gt;45, species=&gt;'lion')</code> or <code>("age",45,"species","lion")</code>.</li>
+  <li>A function's <b>result vs return value</b>: <code>shift(@m)</code> <i>results</i> in the array losing its first item and <i>returns</i> that item.</li>
+  <li><b>Single quotes are literal</b> (<code>'Hello\n$word'</code> prints exactly that). <b>Double quotes interpolate</b>. Quote functions: <code>q()</code> = single, <code>qq()</code> = double (great for HTML with attribute quotes), <code>qw()</code> = list of words.</li>
+  <li>Statements end with <code>;</code>, blocks use <code>{}</code>. <b>String concatenation is <code>.</code></b>. <b>Strings compare with <code>eq ne lt gt le ge</code></b>, numbers with <code>== != &lt; &gt; &lt;= &gt;=</code>. Escape sigils: <code>\$ \@ \%</code>.</li>
+  <li>Variables are global by default. <b><code>my</code></b> makes a private (block) variable, like JS <code>let</code>.</li>
+</ul>
+
+<h3>Script skeleton &amp; hosting</h3>
+<pre>#!/usr/bin/perl -T                 &larr; shebang (mandatory on Unix/Apache), -T = taint security
+use warnings;                      &larr; or -w in the shebang
+use CGI ':standard';               &larr; gives param(), cookie()
+use CGI::Carp qw(warningsToBrowser fatalsToBrowser);   &larr; friendly errors instead of "500"
+print "Content-type: text/html\n\n";   &larr; header + blank line, BEFORE any HTML</pre>
+<ul>
+  <li>Save as <b>.cgi or .pl</b>, Unix file names (lowercase, letters/digits/_), upload to <b>cgi-bin</b>. The cgi-bin directory and scripts need <b>711</b>. A Windows/IIS shebang (<code>#!C:\Perl\bin\perl.exe</code>) is optional. Comments start with <code>#</code>.</li>
+  <li>Form data: <b><code>my $name = param('name');</code></b> (the same function works for POST forms and GET query strings). Checkboxes with the same name: <code>@food = param('dish');</code>.</li>
+  <li>Query string: <code>script.cgi?city=Toronto&amp;day=Monday</code> (<code>?</code> starts it, <code>&amp;</code> separates the pairs).</li>
+</ul>
+
+<h3>Control flow &amp; built-ins</h3>
+<ul>
+  <li><code>if (...) {...} <b>elsif</b> (...) {...} else {...}</code>. <b>Braces are required even for one statement.</b></li>
+  <li><code>while</code> (while true), <b><code>until</code></b> (while false), <code>for ($i=1;$i&lt;=10;++$i)</code>, <code>do {...} while (...)</code> (runs at least once), <code>foreach $e (@arr)</code>.</li>
+  <li><code>localtime()</code> = the <b>server's</b> local time (a string, or a list in array context). <code>gmtime()</code> = GMT.</li>
+  <li>Array length: <code>scalar(@a)</code> / <code>@a</code> in a numeric context. <b><code>$#a</code> = highest index</b>.</li>
+  <li><code>($v) = @a</code> takes the first element. <code>($a,$b,@rest) = @arr</code>. Slice <code>@arr[2,5,0]</code>. <code>push</code>/<code>unshift</code> add, <code>pop</code>/<code>shift</code> remove, <code>splice(@a, offset, length)</code> (negative offset counts from the end). <b><code>reverse()</code> returns a new list and doesn't change the array</b>, so use <code>@a = reverse(@a)</code>.</li>
+  <li>Sort: <code>sort(@a)</code> = ascending <b>ASCII</b>, <code>sort{$b cmp $a}</code> = reverse ASCII, <code>sort{$a &lt;=&gt; $b}</code> = numeric ascending, <code>sort{$b &lt;=&gt; $a}</code> = numeric descending.</li>
+  <li>Hashes: <code>$h{'key'}</code>, assign to change, <code>delete $h{'k'}</code>, <code>keys %h</code>, <code>values %h</code>, <code>while (($k,$v) = each(%h))</code>, <code>exists $h{'k'}</code>, slice <code>@h{'a','b'}</code>.</li>
+  <li>Heredoc: <code>print &lt;&lt;"CAPTION"; ... CAPTION</code> (the semicolon goes on the opening line).</li>
+  <li>Subroutines: <b><code>sub name {...}</code></b>, arguments in <b><code>@_</code></b> (<code>$_[0]</code>, <code>$_[1]</code>). The return value = an explicit <code>return</code> or the <b>last expression evaluated</b>. External library files <b>must end with <code>1;</code></b> and are linked with <b><code>require 'external.lib';</code></b>.</li>
+</ul>
+<pre>sub formula1 { $x = 10 - $_[0]; $y = 5 - $_[1]; return ($x-$y); }
+print formula1(3,8);     &rarr; x=7, y=-3, prints 10</pre>
+
+<h3>Regex &amp; strings</h3>
+<ul>
+  <li>Match <b><code>$s =~ m/pattern/i</code></b> (i = case-insensitive). Substitute <b><code>$s =~ s/old/new/gi</code></b> (g = all occurrences). Captured groups go in <b><code>$1, $2, ...</code></b>. After a match: <code>$&amp;</code> = the matched text, <code>$'</code> = the text after it.</li>
+  <li><code>m/(\d)/</code> &rarr; first digit. <code>m/(\d+)/</code> &rarr; first number. <code>while ($s =~ m/(\d+)/g)</code> &rarr; every number.</li>
+  <li><b><code>split(/;/, $rec)</code></b> &rarr; array. The pattern is consumed: <code>split(/ colour /, $x)</code> removes " colour " including its spaces.</li>
+  <li><code>uc</code> (ALL CAPS), <code>ucfirst</code> (First letter), <code>lc</code>, <code>lcfirst</code>.</li>
+</ul>
+
+<h3>State &amp; files</h3>
+<ul>
+  <li><b>Hidden fields</b> (<code>&lt;input type="hidden"&gt;</code>) carry data from form to form. They're visible in the source, so <b>not secure</b>.</li>
+  <li><b>Cookies</b>: text files in the browser's cookie collection. Perl sends <code>print "Set-Cookie:Name=$value\n";</code> <b>before</b> the Content-type line. Options: <code>;expires=3-May-2027 00:00:00 GMT</code>, <code>;domain=</code>, <code>;path=</code>. Read with <b><code>cookie('Name')</code></b>.</li>
+  <li>Files: <code>open(my $out, '&gt;', 'file') or die "...$!";</code>. Modes: <b><code>&lt;</code> read, <code>&gt;</code> write (overwrite), <code>&gt;&gt;</code> append</b>. <code>print $out "text\n";</code>, <code>close($out);</code>. Read with the line input operator <code>&lt;$in&gt;</code> and <code>chomp()</code> to strip the \n.</li>
+  <li>Upload: <code>&lt;input type="file"&gt;</code> + <code>enctype="multipart/form-data"</code>.</li>
+</ul>
+
+<h3>Classic ASP (VBScript)</h3>
+<ul>
+  <li>Microsoft's server-side engine, default language <b>VBScript</b>. <b>Not ASP.NET</b> (C#). Runs on <b>IIS</b> (free host: somee.com). Files are <b>.asp</b>. IIS has <b>no public_html, no cgi-bin and no permission settings</b>.</li>
+  <li>Code is <b>embedded in HTML</b> between <b><code>&lt;% ... %&gt;</code></b>. <b><code>&lt;%= var %&gt;</code></b> prints a value. <b><code>Response.Write()</code></b> = print.</li>
+  <li><b>No <code>;</code>, no <code>$</code>, no <code>{ }</code>.</b> No <code>++</code>, <code>--</code>, <code>+=</code>. Comments start with an apostrophe <code>'</code>.</li>
+  <li>Operators: <b>concatenation <code>&amp;</code></b>, <b>equality <code>=</code></b>, <b>not equal <code>&lt;&gt;</code></b>, logic <code>and or not</code>, exponent <code>^</code>.</li>
+  <li>Variable names start with a letter, no periods (hyphens allowed), &le;255 characters, unique in scope. <b>Not case sensitive</b> (Response.Write = response.write).</li>
+  <li><code>If cond Then ... ElseIf cond Then ... Else ... End If</code> (no parentheses needed around the condition). <code>Select Case True / Case distance &lt;= 500 / Case Else / End Select</code> (ranges are allowed). <code>Do While count &gt; 0 ... Loop</code>. <code>For Each item In arr ... Next</code>.</li>
+  <li><b><code>Dim arr(3)</code> = highest index 3, so it holds 4 elements.</b> For 50 cells, use <code>Dim arr(49)</code>. Dynamic: <code>Dim a()</code>, <code>ReDim a(1)</code>. <b><code>ReDim Preserve</code></b> keeps the existing data (plain ReDim erases it).</li>
+  <li>Forms: <b><code>Request.Form("name")</code> for POST</b>, <b><code>Request.QueryString("name")</code> for GET</b>/query strings. The form and script can be in the same directory.</li>
+  <li>Cookies: set <b><code>Response.Cookies("Name") = value</code></b>, read <b><code>Request.Cookies("Name")</code></b>.</li>
+</ul>
+
+<div class="trap"><div class="lbl">Lesson 6 traps</div><ul>
+<li>Perl concatenation = <b><code>.</code></b>. ASP concatenation = <b><code>&amp;</code></b>. JS concatenation = <code>+</code>.</li>
+<li>In Perl, <code>"abc" == "xyz"</code> compares <b>numerically</b> (both are 0, so it's true!). Use <code>eq</code> for strings.</li>
+<li>External Perl subs: <b><code>require</code></b>, and the file ends with <b><code>1;</code></b>.</li>
+<li>Perl uses <b>elsif</b>, PHP uses <b>elseif</b>, ASP uses <b>ElseIf</b>, JS uses <b>else if</b>, Ruby uses <b>elsif</b>, Python uses <b>elif</b>.</li>
+<li>The ASP POST method uses <b>Request.Form</b>, not Request.Post or Response.Form.</li>
+<li><code>Dim a(49)</code> = 50 cells. The number is the <b>last index</b>.</li>
+<li>Set-Cookie must be printed <b>before</b> <code>Content-type</code>.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== L7 ============================== -->
+<h2 id="l7"><span class="tag">L7</span>Server-Side Programming with PHP &amp; MySQL<span class="w">9 questions</span></h2>
+
+<h3>PHP syntax</h3>
+<ul>
+  <li>PHP (Personal Home Page), embedded in HTML like ASP. Code goes between <b><code>&lt;?php ... ?&gt;</code></b>, and everything outside is plain HTML.</li>
+  <li>Variables use <b><code>$</code>, the only sigil</b> (arrays too). No declared type. <b>Statements end with <code>;</code>, identifiers are case sensitive</b>, blocks use <code>{}</code>.</li>
+  <li>Comments: <code>//</code>, <code>#</code> and <code>/* ... */</code>.</li>
+  <li>Output: <b><code>echo</code> and <code>print</code></b>. Single quotes = literal (<code>'$animal'</code> prints $animal), double quotes = evaluated.</li>
+  <li><b>Concatenation is <code>.</code></b> (like Perl). Operators match JS: <code>+ - * / % ++ -- **</code>, <code>&amp;&amp; || !</code>, <code>== != === !==</code>.</li>
+  <li><code>round(3.1428)</code> = 3, <code>round(3.1428, 3)</code> = 3.143. <code>number_format(6423.1428, 2, '.', ',')</code> = "6,423.14".</li>
+  <li>Files are saved as <b>.php</b> (<code>index.php</code> for a home page), <b>anywhere in public_html except cgi-bin</b>, with permission <b>644</b>.</li>
+  <li>Heredoc: <code>$s = &lt;&lt;&lt;ABC</code> (no ; there) &hellip; closing <code>ABC;</code> on its own line, <b>not indented, with the ;</b>.</li>
+  <li><b><code>include()</code></b> inserts a file (any type, same server). If it is missing, the rest of the script <b>still runs</b>. <b><code>require()</code></b> is the same, but if the file is missing it <b>kills the rest of the script</b>.</li>
+  <li><code>if ... <b>elseif</b> ... else</code>. Braces are optional for a single statement (like JS, unlike Perl). <code>switch/case/break/default</code>, <code>while</code>, <code>for</code>, <code>do/while</code>.</li>
+  <li>Arrays: <code>$a[0] = "Honda";</code> or <code>array("a","b")</code>. Associative: <code>$prices["Ferrari"] = 350000;</code>. <b><code>foreach ($car as $key =&gt; $value)</code></b>.</li>
+  <li>Functions: <code>function ftoc($f) { return (5/9)*($f-32); }</code>.</li>
+</ul>
+
+<h3>Forms, query strings, cookies</h3>
+<ul>
+  <li><b><code>$_POST['guests']</code></b> for POST forms, <b><code>$_GET['province']</code></b> for GET/query strings. <b>No param() needed</b>, they're superglobal associative arrays. Use percent encoding in URLs (<code>%20</code> = space).</li>
+  <li><b><code>setcookie(name, value, expiration)</code></b>. Expiry = a Unix timestamp, e.g. <code>time() + 60*60*24*60</code> (two months). <b>No expiry = session cookie</b> (deleted when the browser closes).</li>
+  <li>Read cookies with <b><code>$_COOKIE['lastVisit']</code></b>, checking with <code>isset()</code> first.</li>
+</ul>
+
+<h3>Dates</h3>
+<p><code>date("m/d/y")</code> &rarr; 10/20/24 (server time). <code>gmdate()</code> = GMT. Letters: <b>d</b> day 01&ndash;31, <b>j</b> day 1&ndash;31, <b>D</b> Sun&ndash;Sat, <b>l</b> Sunday&ndash;Saturday, <b>w</b> weekday 0&ndash;6, <b>z</b> day of year, <b>m</b> month 01&ndash;12, <b>n</b> month 1&ndash;12, <b>M</b> Jan, <b>F</b> January, <b>Y</b> 4-digit year, <b>y</b> 2-digit year, <b>t</b> days in month, <b>L</b> leap year (1/0), <b>a</b> am/pm, <b>A</b> AM/PM, <b>g</b> 12h no zeros, <b>G</b> 24h no zeros, <b>h</b> 12h with zeros, <b>H</b> 24h with zeros, <b>i</b> minutes, <b>s</b> seconds, <b>T</b> EST, <b>e</b> America/Toronto. <code>strtotime('+1 week')</code>.</p>
+
+<h3>Files</h3>
+<ul>
+  <li><code>$fid = fopen($name, 'w') or die("can't open file");</code>, then <code>fclose($fid);</code>.</li>
+  <li>Modes: <b>'r'</b> read, <b>'w'</b> write (<b>erases</b>), <b>'a'</b> append (preserves), <b>'r+'</b> read/write with the pointer at the start, <b>'w+'</b> read/write and erase.</li>
+  <li><b><code>fwrite($fid, $string)</code></b> writes. <code>fread($fid, nbytes)</code> reads bytes (whole file: <code>fread($fid, filesize($name))</code>). <code>fgets($fid)</code> reads <b>one line</b>. <b><code>unlink($file)</code> deletes</b> a file (it can't be undone, and the file must not be open).</li>
+</ul>
+
+<h3>String functions</h3>
+<table>
+<tr><th>Function</th><th>Example &rarr; result</th></tr>
+<tr><td><code>strlen($s)</code></td><td>length</td></tr>
+<tr><td><code>str_word_count($s)</code></td><td>number of words</td></tr>
+<tr><td><code>trim($s)</code></td><td>removes whitespace at both ends</td></tr>
+<tr><td><code>strpos($s, $p [, $start])</code></td><td>first position, 0-based, <b>case-sensitive</b>: <code>strpos("The Commonwealth...","m")</code> = 6</td></tr>
+<tr><td><code>str_replace(old, new, subject [, $count])</code></td><td>replaces all occurrences, $count = how many</td></tr>
+<tr><td><code>substr_replace($s, $rep, $start, $len)</code></td><td><code>substr_replace("toronto","o",-2,2)</code> = <b>"torono"</b> (the last 2 chars "to" become "o")</td></tr>
+<tr><td><code>explode("-", "416-979-5000")</code></td><td>array ["416","979","5000"] (like split)</td></tr>
+<tr><td><code>implode(", ", $arr)</code></td><td>array &rarr; string (like join)</td></tr>
+</table>
+
+<h3>MySQL with mysqli</h3>
+<ul>
+  <li>MySQL = a free relational database that runs on the web server and uses standard SQL. It's part of <b>LAMP (Linux, Apache, MySQL, PHP/Perl/Python)</b>. LEMP uses <b>Nginx</b> instead of Apache. Data is stored in <b>tables</b> of columns (fields) and rows (records).</li>
+  <li>phpMyAdmin is the usual admin tool, but <b>at TMU it isn't available</b>: use PHP scripts on <b>webdev.cs.torontomu.ca</b>, through the <b>VPN</b>.</li>
+  <li>Connect: <b><code>$connect = mysqli_connect($host, $user, $pass, $db);</code></b> in its <b>own file</b> (it holds credentials), wrapped in try/catch (<code>mysqli_sql_exception</code>).</li>
+  <li>Run any SQL with <b><code>mysqli_query($connect, $sql)</code></b>. Rows: <code>mysqli_num_rows($result)</code>. Loop <code>while ($row = mysqli_fetch_assoc($result))</code> and use <code>$row['make']</code>. <code>mysqli_affected_rows($connect)</code> = rows changed by INSERT/UPDATE/DELETE. <code>mysqli_free_result()</code>, <code>mysqli_close()</code> (optional).</li>
+</ul>
+<pre>CREATE TABLE Automobiles (inv_nb INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  make VARCHAR(20) NOT NULL, model VARCHAR(50) NOT NULL, year SMALLINT UNSIGNED)
+INSERT INTO Automobiles (make, model, year) VALUES ('VW','Tiguan',2021), ('BMW','Z3',2011)
+SELECT make, COUNT(*) AS total FROM Automobiles WHERE year &gt; 2010
+       GROUP BY make HAVING total &gt; 1 ORDER BY total DESC LIMIT 20 OFFSET 50
+UPDATE Automobiles SET model='Jetta' WHERE inv_nb = 3
+DELETE FROM Automobiles WHERE make = 'BMW'</pre>
+<ul>
+  <li><b>Clause order: SELECT &rarr; FROM &rarr; WHERE &rarr; GROUP BY &rarr; HAVING &rarr; ORDER BY &rarr; LIMIT</b> (out of order = syntax error). WHERE filters rows. HAVING filters groups (after GROUP BY). ORDER BY ASC (default)/DESC.</li>
+  <li>Aggregates: <code>COUNT()</code> (<code>COUNT(*)</code> includes NULLs), <code>SUM</code>, <code>AVG</code>, <code>MIN</code>, <code>MAX</code>. <code>AS</code> = alias.</li>
+  <li><b><code>LIMIT 20 OFFSET 50</code></b> = up to 20 rows starting after skipping 50 (records 51&ndash;70). OFFSET defaults to 0. LIMIT is a <b>maximum</b>, so fewer rows come back if there aren't enough ("2 records or less").</li>
+  <li><code>utf8mb4</code> = MySQL's full UTF-8 (4-byte characters, emojis). <b>Collation</b> = sorting/comparison rules (<code>utf8mb4_general_ci</code>).</li>
+</ul>
+
+<h3>PHP frameworks</h3>
+<ul>
+  <li>Most use <b>MVC: Model = data &amp; logic, View = UI, Controller = handles requests (GET/POST)</b>. REST = Representational State Transfer.</li>
+  <li><b>Laravel</b> (most popular: SaaS, full-stack, prototyping), <b>Symfony</b> (enterprise, complex), <b>CodeIgniter</b> (simple MVC, light REST), <b>Slim</b> (single-purpose API microservices), <b>Flight PHP</b> (ultra-fast microservices).</li>
+  <li>Plain PHP = zero overhead and full control, but boilerplate-heavy. Frameworks = fast delivery (auth, DB, security), but a learning curve and memory overhead. Use one when you need DB migrations, authentication/roles, routing, validation/threat protection.</li>
+</ul>
+
+<div class="trap"><div class="lbl">Lesson 7 traps</div><ul>
+<li>Writing to a file is <b><code>fwrite</code></b> (not fprintf, writef or response.write).</li>
+<li><b>include</b> keeps going if the file is missing. <b>require</b> stops.</li>
+<li>'w' <b>erases</b>, 'a' <b>appends</b>.</li>
+<li>Negative offsets in <code>substr_replace</code> count from the end.</li>
+<li><code>strpos</code> is 0-based and case-sensitive.</li>
+<li>LIMIT n returns <b>at most</b> n rows.</li>
+<li>PHP uses <b>elseif</b> (one word). Perl and Ruby use <b>elsif</b>.</li>
+<li>PHP files go in public_html with 644, <b>not</b> cgi-bin with 711.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== L8 ============================== -->
+<h2 id="l8"><span class="tag">L8</span>Apache Server Management, Ruby &amp; Python<span class="w">5 questions</span></h2>
+
+<h3>Apache &amp; .htaccess</h3>
+<ul>
+  <li>Apache HTTP Server = free, open source. Install: <code>sudo yum install httpd</code> (CentOS) / <code>sudo apt install apache2</code> (Ubuntu). Start: <code>sudo service httpd|apache2 start</code>.</li>
+  <li>On shared hosting you can't edit the main config, so you use <b><code>.htaccess</code></b> (hypertext access): a <b>directory-level</b> config file. The name is exactly <code>.htaccess</code>, not file.htaccess.</li>
+  <li>Uses: <b>access &amp; authentication</b> (with .htpasswd), <b>custom error pages</b>, <b>URL rewriting</b> (mod_rewrite), <b>redirects &amp; canonicalization</b> (HTTP&rarr;HTTPS, www&rarr;non-www, 301).</li>
+  <li>Write it in a plain-text editor, upload as <b>ASCII</b> (LF line endings), <b>644 for .htaccess, 755 for its directory</b> (711 stops Apache reading it). Keep <b>.htpasswd outside the web root</b>. The main config file is faster and more secure if you have access to it.</li>
+  <li>Rules apply to the directory <b>and all subdirectories</b> (unless overridden by a deeper .htaccess). <b>One command per line</b>, comments on their own lines, and watch for infinite redirect loops.</li>
+  <li><code>ErrorDocument 404 /errors/notfound.html</code> (local path starting with /, not a full URL). Inline HTML also works (good for 500 errors).</li>
+  <li>Password protection: an <b>.htpasswd</b> file (<code>user:encryptedpw</code>) plus an .htaccess with <code>AuthUserFile /full/path/.htpasswd</code>, <code>AuthType Basic</code>, <code>AuthName "..."</code>, <code>Require valid-user</code>. Protect one file with <code>&lt;Files "x.html"&gt;</code>.</li>
+  <li>Blocking: <code>&lt;RequireAll&gt; Require all granted / Require not ip 123.45.6.7 / Require not host x.com &lt;/RequireAll&gt;</code>. All rules must pass, otherwise <b>403 Forbidden</b>.</li>
+  <li>mod_rewrite: <code>RewriteEngine On</code>. <b>RewriteCond = "if", RewriteRule = "then"</b>. Variables <code>%{HTTP_REFERER}</code> (the page the visitor came from), <code>%{HTTP_HOST}</code>, <code>%{REQUEST_URI}</code>, <code>%{HTTPS}</code>. Flags: <b>[NC]</b> no case, <b>[OR]</b> or with the next condition, <b>[F]</b> 403 Forbidden, <b>[L]</b> last rule, <b>[R]</b> redirect (default 302, <code>R=301</code> permanent), <b>[NE]</b> no escape.</li>
+  <li><b>Hotlinking</b> = showing another site's assets with a direct link, stealing its bandwidth. Block it by checking that the referer is empty or your own domain, then <code>RewriteRule \.(jpg|png|gif...)$ - [NC,F,L]</code>.</li>
+  <li>Removing www avoids duplicate SEO indexing. <b>Extension mapping</b> (clean URLs <code>/midi</code> &rarr; midi.php): <code>Options +MultiViews</code> (simple, unpredictable, <b>disabled on moon</b>), or mod_rewrite rules. The webdev workaround is <code>MultiviewsMatch Any</code>.</li>
+</ul>
+
+<h3>CGI/Ruby</h3>
+<ul>
+  <li>Syntax like Perl but more readable, <b>case sensitive</b>. Ordinary variables have <b>no sigil</b>. <code>$</code> marks <b>globals</b>. Blocks are <code>if ... end</code>, <code>while ... end</code> (no braces). A line break ends a statement (<code>;</code> optional). Comments start with <code>#</code>, multi-line ones use <code>=begin</code>/<code>=end</code>.</li>
+  <li>Skeleton: <code>#!/usr/bin/ruby</code> + <code>print "Content-type: text/html\n\n"</code>. It lives in <b>cgi-bin with 711</b>, is <b>not embedded in HTML</b>, and on moon needs the VPN + www2.</li>
+  <li><b><code>+</code> concatenates strings, but numbers must be converted with <code>.to_s</code></b> (<code>"Answer: " + m.to_s</code>). <code>"hello".to_i</code> = 0, <code>3.5.to_i</code> = 3, <code>4.to_f</code> = 4.0.</li>
+  <li>String methods: <code>"ho " * 3</code> = "ho ho ho ", <code>capitalize</code>, <code>reverse</code>, <code>next</code> ("hello" &rarr; "hellp"), <code>upcase</code>, <code>downcase</code>, <code>swapcase</code>, <code>length</code>.</li>
+  <li>Interpolation <b><code>#{expr}</code></b> in double quotes only. Heredocs <code>&lt;&lt;HERE1 ... HERE1</code> (no ;).</li>
+  <li>Operators: <code>**</code> exponent (ASP uses <code>^</code>), <b><code>&lt;=&gt;</code> spaceship (&minus;1, 0, 1)</b>, <code>&amp;&amp; || !</code> (or and/or/not), ranges <b><code>1..10</code> = 1&ndash;10, <code>1...10</code> = 1&ndash;9</b>.</li>
+  <li><code>4.times do ... end</code> = counting loop. <code>if / <b>elsif</b> / else / end</code>, modifier form <code>print "x" if humid &gt; 80</code>. <code>case age when 0..2 ... else ... end</code>.</li>
+  <li>Arrays are heterogeneous and can have holes (<b>nil</b>). <code>%w(a b c)</code> = single-quoted words, <code>%W()</code> = double-quoted (interpolates). Negative index <code>arr[-1]</code> = last.</li>
+  <li><b><code>puts</code> adds a newline after each argument (an array prints one item per line), <code>print</code> doesn't</b> (an array prints as <code>["a", "b"]</code>).</li>
+  <li>Array methods: <code>index()</code>, <code>first</code>, <code>last</code>, <code>push</code>, <code>unshift</code>, <code>delete(value)</code> (all matching), <code>delete_at(i)</code>, <code>pop</code>, <code>shift</code>, <code>sort</code> (returns a sorted copy, original unchanged), <code>reverse</code>, <code>length</code>, <code>to_s</code>.</li>
+  <li><b><code>arr.each do |c| ... end</code></b> = preferred loop. Hashes: <code>{"k" =&gt; "v"}</code>, <code>h.each do |key, value|</code>.</li>
+  <li>Functions: <b><code>def name(args) ... end</code></b>, parentheses on calls are optional.</li>
+  <li>Forms: <code>require 'cgi'</code>, <code>cgi = CGI.new</code>, <code>cgi['island'].to_s</code> (GET and POST handled automatically). <b><code>CGI.escapeHTML()</code></b> blocks XSS.</li>
+  <li>Cookies: <code>CGI::Cookie.new('name'=&gt;..., 'value'=&gt;..., 'expires'=&gt;Time.now + 3600)</code>, sent with <code>cgi.out('cookie' =&gt; c) do ... end</code>, read with <code>cgi.cookies['Name'][0]</code> (each entry is an array). No expiry = session cookie.</li>
+  <li>Frameworks: <b>Rails</b> (full-stack MVC, "Convention over Configuration", <b>DRY</b>; GitHub, Shopify, Airbnb), <b>Sinatra</b> (microframework; Apple, LinkedIn, BBC), <b>Hanami</b> (modular, clean domain boundaries). CGI suits low-traffic single-file scripts. Switch frameworks for routes, a DB or real traffic.</li>
+</ul>
+
+<h3>CGI/Python</h3>
+<ul>
+  <li>Skeleton: <code>#!/usr/bin/python3</code>, <code>print("Content-type: text/html\n")</code> (print adds the second newline), then HTML prints. Save with <b>LF endings</b>, <b>.cgi</b> extension (.py doesn't always work), in cgi-bin, <b>711</b>. Many hosts still run Python 2.</li>
+  <li><b>The browser renders the HTML</b>: the header lines are consumed by the server and the &lt;title&gt; goes to the tab, so the viewport shows only the body content, styled.</li>
+  <li>Files: <code>open(path, "r"|"w"|"a")</code> (use <code>with ... as f:</code>), <code>write()</code>, <code>close()</code>, <code>read()</code> (fixed amount or all), <b><code>readline()</code> one line, <code>readlines()</code> list of all lines</b>, <code>os.unlink()</code> deletes.</li>
+  <li>Forms: <b><code>cgi.FieldStorage()</code></b> parses GET and POST without distinguishing them, then <b><code>.getvalue("key")</code></b>. Use <b><code>html.escape()</code></b> against XSS.</li>
+  <li>Cookies: <code>from http import cookies</code>, <code>c = cookies.SimpleCookie()</code>, <code>c["FavouriteBird"] = value</code>, <code>print(c)</code> <b>before the Content-type line</b>. Reading needs the <b>os</b> module (the cookie string comes from an environment variable).</li>
+  <li>Frameworks: <b>FastAPI</b> (async, type hints, auto OpenAPI docs), <b>Django</b> (full-stack, ORM, admin portal, auth), <b>Flask</b> (minimalist).</li>
+</ul>
+
+<div class="trap"><div class="lbl">Lesson 8 traps</div><ul>
+<li>Ruby defines functions with <b><code>def</code></b> (Python too). Perl uses <code>sub</code>, JS and PHP use <code>function</code>.</li>
+<li>Ruby: <code>"x" + 5</code> is an <b>error</b>, so use <code>5.to_s</code>.</li>
+<li><code>1...10</code> excludes 10. <code>1..10</code> includes it.</li>
+<li>The .htaccess <b>directory needs 755</b>, not 711.</li>
+<li>[F] = 403 Forbidden. [R] defaults to a <b>302</b> (temporary) redirect.</li>
+<li>Cookies (Perl, Python) are output <b>before</b> the Content-type header.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== L9 ============================== -->
+<h2 id="l9"><span class="tag">L9</span>XML, JSON &amp; Traffic Optimization<span class="w">3 questions</span></h2>
+
+<h3>XML</h3>
+<ul>
+  <li>XML = <b>Extensible Markup Language</b>. Like HTML but with <b>no predefined tags</b>. It <b>stores</b> information and doesn't display it. Scripts must extract and show the data.</li>
+  <li>A tree from <b>one root</b> to leaves. Start with <code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;</code>.</li>
+  <li>Element names: letters, numbers and other characters. They <b>can't start with a number or punctuation, can't start with "xml"</b>, and can't contain spaces (the slide also lists dots, colons, hyphens).</li>
+  <li>All attribute values must be <b>quoted</b> (even numbers). All tags must be <b>closed</b> (or self-closed). Unlike HTML, the browser <b>shows errors</b>. Raw XML displays as source.</li>
+  <li><b>Elements beat attributes</b>: attributes can't hold multiple values or trees and aren't easily expandable. The best design breaks data into nested elements (<code>&lt;date&gt;&lt;year&gt;...</code>).</li>
+</ul>
+
+<h3>XSL / XSLT / XPath</h3>
+<ul>
+  <li><b>XSL</b> = Extensible Stylesheet Language. <b>XSLT</b> = transforms XML into other formats (e.g. HTML). <b>XPath</b> = the path syntax for navigating the XML tree.</li>
+</ul>
+<table>
+<tr><th>XPath</th><th>Selects</th></tr>
+<tr><td><code>bookstore</code></td><td>all child nodes of bookstore</td></tr>
+<tr><td><code>/bookstore</code></td><td>the root element bookstore (a leading / = absolute path)</td></tr>
+<tr><td><code>bookstore/book</code></td><td>book elements that are <b>children</b> of bookstore</td></tr>
+<tr><td><code>//book</code></td><td>all book elements <b>anywhere</b> in the document</td></tr>
+<tr><td><code>bookstore//book</code></td><td>book <b>descendants</b> of bookstore at any depth</td></tr>
+<tr><td><code>//@lang</code></td><td>all attributes named lang</td></tr>
+<tr><td><code>/dealership/car[1]</code>, <code>[last()]</code>, <code>[last()-1]</code>, <code>[position()&lt;3]</code></td><td>first, last, second-to-last, first two (<b>XPath counts from 1</b>)</td></tr>
+<tr><td><code>/dealership/car[price&gt;30000]</code></td><td>cars with a price child &gt; 30000</td></tr>
+<tr><td><code>//model[@opt]</code>, <code>//model[@opt="Turbo"]</code></td><td>models having an opt attribute / where opt = Turbo</td></tr>
+<tr><td><code>*</code>, <code>@*</code>, <code>node()</code></td><td>any element, any attribute, any node</td></tr>
+<tr><td><code>/car/*</code>, <code>//*</code>, <code>//colour[@*]</code></td><td>all children of car, all elements, colours with any attribute</td></tr>
+<tr><td><code>//car/make | //car/model</code></td><td><code>|</code> = union of both sets</td></tr>
+</table>
+<ul>
+  <li>XSL stylesheet: it's itself XML. <code>&lt;xsl:stylesheet version="1.0" xmlns:xsl="..."&gt;</code>, <b><code>&lt;xsl:template match="/"&gt;</code></b> (root), <b><code>&lt;xsl:for-each select="dealership/car[colour='Red']"&gt;</code></b> (loop + filter), <b><code>&lt;xsl:value-of select="make"/&gt;</code></b> (output), <code>&lt;xsl:sort select="make" order="ascending"/&gt;</code> (inside for-each), <b><code>&lt;xsl:choose&gt; &lt;xsl:when test="year &gt;= 2020"&gt; &lt;xsl:otherwise&gt;</code></b> (if / else).</li>
+  <li>Applying it: client-side with JavaScript (<b>XMLHttpRequest</b>: <code>open()</code>, <code>send()</code>, in <code>loadXMLDoc()</code>), or server-side with PHP (<code>DOMDocument-&gt;load()</code>, <b><code>XSLTProcessor</code></b>, <code>importStyleSheet()</code>, <code>transformToXML()</code>) or ASP (<code>Server.CreateObject("Microsoft.XMLDOM")</code>, <code>async = false</code>, <code>transformNode()</code>).</li>
+</ul>
+
+<h3>JSON</h3>
+<ul>
+  <li>JSON = <b>JavaScript Object Notation</b>. Stores and exchanges data like XML but is based on JS syntax, so it's <b>simpler and shorter</b>, uses <b><code>{ }</code> for objects and <code>[ ]</code> for arrays</b> instead of end tags, and is saved as <b>.json</b>.</li>
+  <li>Key/value pairs: <b>keys are strings in double quotes</b>, colon, value (string, number, ...), pairs separated by commas.</li>
+  <li>No XSLT needed: JSON maps straight onto native structures. PHP: <code>$json = file_get_contents("cars.json");</code> &rarr; <b><code>$a = json_decode($json, true);</code></b> (true = associative array) &rarr; inspect with <code>print_r()</code> inside &lt;pre&gt; &rarr; <code>$a['dealership']['car'][2]['make']</code> (0-based, so [2] is the third car, Honda).</li>
+</ul>
+
+<h3>Traffic optimization (SEO)</h3>
+<ul>
+  <li>Never buy bot traffic, earn backlinks, write original content (avoid duplicate penalties), write naturally (no keyword stuffing).</li>
+  <li><b>Meta description 70&ndash;160 characters</b>. <b>Title 10&ndash;70 characters (50&ndash;60 ideal)</b>. Descriptive <b>alt</b> attributes. Semantic HTML with a proper h1&ndash;h3 hierarchy.</li>
+  <li>Clean URLs: <b>hyphens, not underscores</b>, avoid query strings. <b>301 redirects</b> between www/non-www and HTTP/HTTPS. <b>robots.txt</b> blocks low-value pages, <b>sitemap.xml</b> highlights key URLs. Text-to-HTML ratio 15%+ (25&ndash;70% ideal).</li>
+  <li><b>Mobile-first</b> (Google uses mobile-first indexing). Favicon + Open Graph (<code>og:image</code>). Fresh content. <b>Canonical URL</b>: <code>&lt;link rel="canonical" href="..."&gt;</code> in the head.</li>
+  <li>Promote with social media and paid ads (Google Ads). Track with <b>Google Analytics</b> (behaviour) + <b>Google Search Console</b> (search visibility). Monetize with AdSense, Taboola/Outbrain, affiliate links, tips (Ko-fi). Avoid intrusive interstitials.</li>
+</ul>
+
+<div class="trap"><div class="lbl">Lesson 9 traps</div><ul>
+<li><code>car/engine</code> = engine <b>children</b> of car. <code>//engine</code> = all engines anywhere. <code>@engine</code> = an attribute.</li>
+<li>XPath positions start at <b>1</b>. JSON/PHP arrays start at <b>0</b>.</li>
+<li>XML is for storing data, HTML for displaying it. XML tags are all custom.</li>
+<li>JSON keys use double quotes, and JSON uses no closing tags.</li>
+</ul></div>
+
+<hr>
+
+<!-- ============================== COMPARE ============================== -->
+<h2 id="cmp"><span class="tag">&#9733;</span>Cross-language cheat table</h2>
+<p class="chapline">Most "trick" questions swap one language's syntax into another. Read across the rows.</p>
+<div style="overflow-x:auto">
+<table style="font-size:13.5px">
+<tr><th></th><th>JavaScript</th><th>Perl</th><th>Classic ASP</th><th>PHP</th><th>Ruby</th><th>Python</th></tr>
+<tr><td><b>Runs</b></td><td>client</td><td>server, CGI</td><td>server, IIS</td><td>server</td><td>server, CGI</td><td>server, CGI</td></tr>
+<tr><td><b>Embedding</b></td><td><code>&lt;script&gt;</code></td><td>separate .cgi/.pl</td><td><code>&lt;% %&gt;</code> in .asp</td><td><code>&lt;?php ?&gt;</code> in .php</td><td>separate .cgi/.rb</td><td>separate .cgi</td></tr>
+<tr><td><b>Where / chmod</b></td><td>anywhere</td><td>cgi-bin, 711</td><td>no permissions</td><td>public_html, 644</td><td>cgi-bin, 711</td><td>cgi-bin, 711</td></tr>
+<tr><td><b>Output</b></td><td><code>document.write</code></td><td><code>print</code></td><td><code>Response.Write</code>, <code>&lt;%= %&gt;</code></td><td><code>echo</code>, <code>print</code></td><td><code>print</code>, <code>puts</code></td><td><code>print()</code></td></tr>
+<tr><td><b>Variables</b></td><td><code>let x</code></td><td><code>$x @a %h</code>, <code>my</code></td><td>no sigil, <code>Dim</code></td><td><code>$x</code> only</td><td>no sigil (<code>$</code> = global)</td><td>no sigil</td></tr>
+<tr><td><b>Concat</b></td><td><code>+</code></td><td><code>.</code></td><td><code>&amp;</code></td><td><code>.</code></td><td><code>+</code> (+ <code>.to_s</code>)</td><td><code>+</code></td></tr>
+<tr><td><b>Equal / not</b></td><td><code>== ===</code> / <code>!= !==</code></td><td><code>==</code> / <code>eq</code>, <code>ne</code></td><td><code>=</code> / <code>&lt;&gt;</code></td><td><code>== ===</code> / <code>!=</code></td><td><code>==</code> / <code>!=</code></td><td><code>==</code> / <code>!=</code></td></tr>
+<tr><td><b>Else-if</b></td><td><code>else if</code></td><td><code>elsif</code></td><td><code>ElseIf ... Then</code></td><td><code>elseif</code></td><td><code>elsif</code></td><td><code>elif</code></td></tr>
+<tr><td><b>Block end</b></td><td><code>}</code></td><td><code>}</code> (required)</td><td><code>End If</code>, <code>Loop</code>, <code>Next</code></td><td><code>}</code></td><td><code>end</code></td><td>indentation</td></tr>
+<tr><td><b>Function</b></td><td><code>function f()</code></td><td><code>sub f {}</code>, args <code>@_</code></td><td>(Sub/Function)</td><td><code>function f()</code></td><td><code>def f ... end</code></td><td><code>def f():</code></td></tr>
+<tr><td><b>Comment</b></td><td><code>// /* */</code></td><td><code>#</code></td><td><code>'</code></td><td><code>// # /* */</code></td><td><code>#</code>, <code>=begin =end</code></td><td><code>#</code></td></tr>
+<tr><td><b>Exponent</b></td><td><code>**</code></td><td><code>**</code></td><td><code>^</code></td><td><code>**</code></td><td><code>**</code></td><td><code>**</code></td></tr>
+<tr><td><b>Interpolation</b></td><td><code>`${x}`</code></td><td><code>"$x"</code></td><td>&mdash; (use &amp;)</td><td><code>"$x"</code></td><td><code>"#{x}"</code></td><td>f-strings</td></tr>
+<tr><td><b>Form data</b></td><td><code>.value</code> of element</td><td><code>param('n')</code></td><td><code>Request.Form</code> / <code>.QueryString</code></td><td><code>$_POST</code> / <code>$_GET</code></td><td><code>cgi['n']</code></td><td><code>FieldStorage().getvalue</code></td></tr>
+<tr><td><b>Set cookie</b></td><td>&mdash;</td><td><code>print "Set-Cookie:..."</code></td><td><code>Response.Cookies("n")=v</code></td><td><code>setcookie()</code></td><td><code>CGI::Cookie.new</code> + <code>cgi.out</code></td><td><code>SimpleCookie</code>, <code>print(c)</code></td></tr>
+<tr><td><b>Read cookie</b></td><td>&mdash;</td><td><code>cookie('n')</code></td><td><code>Request.Cookies("n")</code></td><td><code>$_COOKIE['n']</code></td><td><code>cgi.cookies['n'][0]</code></td><td>os env + SimpleCookie</td></tr>
+<tr><td><b>Split / join</b></td><td><code>split</code> / <code>join</code></td><td><code>split(/;/,$s)</code> / <code>join</code></td><td>&mdash;</td><td><code>explode</code> / <code>implode</code></td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td><b>Write file</b></td><td>&mdash;</td><td><code>open(...,'&gt;')</code> + <code>print $fh</code></td><td>&mdash;</td><td><code>fopen</code> + <b><code>fwrite</code></b></td><td>&mdash;</td><td><code>open(...,"w")</code> + <code>write()</code></td></tr>
+<tr><td><b>Include file</b></td><td><code>&lt;script src&gt;</code></td><td><code>require</code> (file ends <code>1;</code>)</td><td>&mdash;</td><td><code>include</code> / <code>require</code></td><td><code>require 'cgi'</code></td><td><code>import</code></td></tr>
+<tr><td><b>Heredoc</b></td><td>&mdash;</td><td><code>&lt;&lt;"END";</code></td><td>&mdash;</td><td><code>&lt;&lt;&lt;END</code> &hellip; <code>END;</code></td><td><code>&lt;&lt;END</code> (no ;)</td><td>&mdash;</td></tr>
+</table>
+</div>
+
+<hr>
+
+<!-- ============================== SAMPLES ============================== -->
+<h2 id="samples"><span class="tag">&#9733;</span>The 25 sample questions, answered</h2>
+<p class="chapline">The prof isn't posting answers. These are worked out from the slides, and the code traces were run in real interpreters (Perl, JavaScript). They are also in the quiz trainer as their own set.</p>
+<div class="card">
+<div class="sq"><b>S1.</b> Red hex code &rarr; <span class="a">c) #ff293c</span>. RR = ff (full), GG = 29 and BB = 3c are low.</div>
+<div class="sq"><b>S2.</b> Image tag &rarr; <span class="a">b) &lt;img&gt;</span></div>
+<div class="sq"><b>S3.</b> Not a text-style property &rarr; <span class="a">d) font-color</span>. It doesn't exist. Text colour is <code>color</code>.</div>
+<div class="sq"><b>S4.</b> Background colour property &rarr; <span class="a">e) background-color</span>. backgroundColor is the JS name and bgcolor is an old HTML attribute.</div>
+<div class="sq"><b>S5.</b> Which won't work &rarr; <span class="a">c) .class3 {colour:red;}</span>. <code>colour</code> isn't a CSS property. (b, with no final semicolon, is fine.)</div>
+<div class="sq"><b>S6.</b> Mostly server-side &rarr; <span class="a">d) Perl</span></div>
+<div class="sq"><b>S7.</b> <code>"5" + 2 + "3"</code> &rarr; <span class="a">d) 523</span>. String + number = string concatenation.</div>
+<div class="sq"><b>S8.</b> Specify an audio file &rarr; <span class="a">b) &lt;source src="mysong.mp3" type="audio/mpeg" /&gt;</span>. The &lt;source&gt; tag takes src + MIME type (inside &lt;audio&gt;).</div>
+<div class="sq"><b>S9.</b> PHP write to file &rarr; <span class="a">d) fwrite</span></div>
+<div class="sq"><b>S10.</b> Perl concatenation &rarr; <span class="a">a) .</span></div>
+<div class="sq"><b>S11.</b> ASP POST data &rarr; <span class="a">a) Request.Form</span></div>
+<div class="sq"><b>S12.</b> DOM &rarr; <span class="a">a) Document Object Model</span></div>
+<div class="sq"><b>S13.</b> Ruby function keyword &rarr; <span class="a">b) def</span></div>
+<div class="sq"><b>S14.</b> <code>$(A).animate(B,C,D)</code>, part C &rarr; <span class="a">b) the speed</span>. A = selector, B = {properties}, C = speed, D = callback.</div>
+<div class="sq"><b>S15.</b> engine children of car &rarr; <span class="a">a) car/engine</span></div>
+<div class="sq"><b>S16.</b> <code>split(/ colour /, $x); print $a[1];</code> &rarr; <span class="a">c) property is used to set the</span>. Pieces: "The" | "property is used to set the" | "of the text". (Verified in Perl.)</div>
+<div class="sq"><b>S17.</b> Link an external Perl subroutine file &rarr; <span class="a">c) require</span></div>
+<div class="sq"><b>S18.</b> Python CGI output in the viewport &rarr; <span class="a">d) "This is my first CGI program written in Python" in large red text</span>. The header is consumed by the server, the title goes to the tab, and the div is rendered.</div>
+<div class="sq"><b>S19.</b> ASP array with 50 cells &rarr; <span class="a">d) dim array (49)</span>. The number is the highest index, 0&ndash;49 = 50 cells.</div>
+<div class="sq"><b>S20.</b> <code>substr_replace("toronto","o",-2,2)</code> &rarr; <span class="a">c) torono</span>. The last two characters "to" become "o".</div>
+<div class="sq"><b>S21.</b> <code>"123456789".replace(/[^16]/g,"?")</code> &rarr; <span class="a">c) 1????6???</span>. Every character that is <b>not</b> 1 or 6 is replaced. (Verified in Node.)</div>
+<div class="sq"><b>S22.</b> <code>LIMIT 2 OFFSET 10</code> &rarr; <span class="a">e) 2 records or less</span>. LIMIT is a maximum, and there may be fewer than 12 rows.</div>
+<div class="sq"><b>S23.</b> Circle centred at (50,60) &rarr; <span class="a">b) &lt;circle cx="50" cy="60" r="25" /&gt;</span></div>
+<div class="sq"><b>S24.</b> fillStyle blue, strokeStyle red, only fillRect &rarr; <span class="a">b) a solid blue rectangle with no outline</span>. Nothing was stroked.</div>
+<div class="sq"><b>S25.</b> <code>bg-blue-500 md:bg-green-500 lg:bg-red-500</code> &rarr; <span class="a">b) blue on small, green on medium, red on large screens</span>. Tailwind is mobile-first and its prefixes apply from that breakpoint up.</div>
+</div>
+
+<hr>
+
+<!-- ============================== LAST HOUR ============================== -->
+<h2 id="last"><span class="tag">&#9733;</span>Final-hour checklist</h2>
+<div class="card"><ul>
+<li><b>Concatenation:</b> JS <code>+</code>, Perl/PHP <code>.</code>, ASP <code>&amp;</code>, Ruby <code>+</code> with <code>.to_s</code>.</li>
+<li><b>Else-if:</b> JS <code>else if</code>, Perl/Ruby <code>elsif</code>, PHP <code>elseif</code>, ASP <code>ElseIf</code>, Python <code>elif</code>.</li>
+<li><b>Functions:</b> JS/PHP <code>function</code>, Perl <code>sub</code>, Ruby/Python <code>def</code>.</li>
+<li><b>Form data:</b> Perl <code>param()</code>, ASP <code>Request.Form</code>/<code>Request.QueryString</code>, PHP <code>$_POST</code>/<code>$_GET</code>, Python <code>FieldStorage().getvalue()</code>, Ruby <code>cgi['x']</code>.</li>
+<li><b>Permissions:</b> 644 docs/PHP/.htaccess, 711 cgi-bin + CGI scripts, 755 the .htaccess directory, never 777.</li>
+<li><b>Box model:</b> content-box width + 2&times;padding + 2&times;border (+ 2&times;margin for space taken).</li>
+<li><b>Cascade:</b> default &lt; external &lt; internal &lt; inline. id &gt; class. Last one wins on ties.</li>
+<li><b>JS:</b> "5"+2 = "52", 5+2+"3" = "73", <code>==</code> vs <code>===</code>, switch is strict, getMonth 0&ndash;11, getDay 0 = Sunday, push returns the length, splice mutates and slice doesn't.</li>
+<li><b>jQuery:</b> <code>$(sel).animate({props}, speed, callback)</code>, <code>fadeTo(speed, opacity)</code>.</li>
+<li><b>SVG:</b> circle cx/cy/r, ellipse rx/ry, polygon closes and polyline doesn't, fill default black, path uppercase = absolute.</li>
+<li><b>Canvas:</b> fillRect = no outline. getContext("2d"). arc end = Math.PI*2. requestAnimationFrame.</li>
+<li><b>ASP:</b> <code>Dim a(49)</code> = 50 cells. ReDim Preserve keeps data. <code>&lt;&gt;</code> = not equal. <code>'</code> = comment.</li>
+<li><b>PHP:</b> fwrite / fread / fgets / unlink. include continues and require dies. 'w' erases and 'a' appends. substr_replace negatives count from the end.</li>
+<li><b>SQL:</b> SELECT FROM WHERE GROUP BY HAVING ORDER BY LIMIT. LIMIT = at most.</li>
+<li><b>HTTP:</b> 1xx info, 2xx OK, 3xx redirect, 4xx client error, 5xx server error. Ports 80/443.</li>
+<li><b>XPath:</b> <code>a/b</code> children, <code>//b</code> anywhere, <code>@x</code> attribute, <code>[1]</code> first.</li>
+<li><b>Tailwind:</b> mobile-first, <code>md:</code> = medium and up. <b>Bootstrap:</b> 12 columns, sm 576, md 768, lg 992, xl 1200, xxl 1400.</li>
+</ul></div>
+
+</div>
+</body>
+</html>
