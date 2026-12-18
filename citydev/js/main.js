@@ -41,7 +41,7 @@ import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStand
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, RAIL } from './game/contractdata.js';
 import { infillWeek } from './game/infill.js';
-import { asBuiltTrack, cityLine, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
+import { asBuiltTrack, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
@@ -998,14 +998,23 @@ async function boot() {
 
   // ---------------- Build → Change (SPEC §12.3 stage 1c): select stretches of a line and plan a change to them
   // A built line of yours, shaped as a city line for Build → Change (player's ask, 2026-12-17: infill stations on
-  // it): its run as planned, and its track in stretches between its stations, with the plan's grades.
+  // it): its run as planned, and its track in stretches between its stations, with the plan's grades. A built
+  // extension too (player's ask, same day), from the station it leaves (fixed: that station is its line's, not
+  // the extension's to close) outward.
   const ownCache = new Map();
   const ownLine = (id) => {
     const p = plans.get(id);
-    if (!p?.project?.built || p.extend || p.kind === 'change') return null;
+    if (!p?.project?.built || p.kind === 'change') return null;
     if (ownCache.has(id)) return ownCache.get(id);
     const ev = evalOf(p);
-    const run = newLine(p, ev, ev.m.at(-1));
+    let run = newLine(p, ev, ev.m.at(-1));
+    const base = p.extend && lineFor(p.extend.line);
+    if (p.extend) {
+      if (!base) return null;
+      const e = extOf(p, true);
+      const k = cumOf(e.path).at(-1) / (e.lengthM || 1);
+      run = { ...run, path: e.path, stops: e.stations.map((s) => [s.id, Math.round(s.m * k)]) };
+    }
     const sts = ev.stations;
     const scale = (run.stops.at(-1)[1] - run.stops[0][1]) / ((sts.at(-1).m - sts[0].m) || 1); // the plan's metres onto the run's
     const runs = [];
@@ -1016,8 +1025,8 @@ async function boot() {
         .reduce((out, [a, b, g]) => { if (out.length && out.at(-1)[2] === g) out.at(-1)[1] = b; else out.push([a, b, g]); return out; }, []);
       return { from: run.stops[k][0], to, m0, m1, grades, tracks: 2 };
     });
-    const line = { id, ref: p.ref, name: planName(p), mode: p.mode, colour: p.colour, vehicle: run.vehicle, own: true,
-      services: [{ path: run.path, stops: run.stops }], paths: [run.path] };
+    const line = { id, ref: p.ref ?? base?.ref, name: planName(p), mode: p.mode ?? base.mode, colour: p.colour ?? base?.colour, vehicle: run.vehicle,
+      own: true, fixed: p.extend ? [p.extend.station] : [], services: [{ path: run.path, stops: run.stops }], paths: [run.path] };
     ownCache.set(id, { line, arr });
     return ownCache.get(id);
   };
@@ -1078,13 +1087,12 @@ async function boot() {
   });
   const reopenChange = (plan, isNew) => changeEditor.open(plan, isNew, lineFor(plan.line), stretchesFor(plan.line));
   const changeList = document.getElementById('change-lines');
-  // The city's subway, LRT and GO lines, and lines of yours once built (stations only).
+  // The city's subway, LRT and GO lines, and lines and extensions of yours once built (stations only).
   const drawChangeList = () => {
     changeList.innerHTML = [...rail.lines.filter((l) => track.lines[l.id]).map((l) => [l.id, chip(l), l.name]),
       ...railPlans().filter((p) => ownLine(p.id)).map((p) => [p.id, planChip(p), planName(p)])]
       .map(([id, c, name]) => `<button class="extend-line" data-key="${id}">${c}<span>${name}</span></button>`).join('');
   };
-  drawChangeList();
   changeList.onclick = (e) => {
     const b = e.target.closest('[data-key]');
     if (!b || building()) return;
@@ -1224,7 +1232,7 @@ async function boot() {
 
   // ---------------- construction (SPEC §12.3 stage 2): a plan started as a project, built phase by phase
   let today = 0; // the game day now (from the frames)
-  const titleOf = (p) => (p.kind === 'change' ? `${lineFor(p.line).name.replace(/^(Line \d+).*/, '$1')} ${changeName(p)}` : planName(p));
+  const titleOf = (p) => (p.kind === 'change' ? `${lineFor(p.line).own ? lineFor(p.line).name : lineFor(p.line).name.replace(/^(Line \d+).*/, '$1')} ${changeName(p)}` : planName(p));
   const phasesOf = (p) => (p.kind === 'change' ? changePhases(evalOf(p), changeName(p), p.change.grade === 'tunnel' && p.change.type !== 'stations' && p.change.type !== 'tracks' ? 1 : 0)
     : linePhases(p, evalOf(p), p.project?.cuts ?? p.cuts ?? []));
   const building_ = (p) => p.project && !p.project.built;
@@ -1250,14 +1258,28 @@ async function boot() {
     return n ? phases[n - 1].b : 0;
   };
   // An opened extension, for railservice.cityLine.
-  const extOf = (p) => {
+  // An opened extension (withExts), with the stations its finished Change plans added and closed (not when raw).
+  const extOf = (p, raw = false) => {
     const ev = evalOf(p);
     const to = openedTo(p);
     const { path, m: lengthM } = pathTo(ev.ll, ev.m, to);
     const first = linesById[p.extend.line] ? linesById[p.extend.line].services[0].stops[0][0] : `${p.extend.line}:0`; // (a line of yours)
-    return { atStart: first === p.extend.station, path, lengthM,
-      stations: ev.stations.map((s, k) => ({ id: s.terminal ? p.extend.station : `${p.id}:${k}`, name: s.name, lon: s.lon, lat: s.lat, m: s.m, t: s.t }))
-        .filter((s) => s.m <= to + 0.5) };
+    let stations = ev.stations.map((s, k) => ({ id: s.terminal ? p.extend.station : `${p.id}:${k}`, name: s.name, lon: s.lon, lat: s.lat, m: s.m, t: s.t }))
+      .filter((s) => s.m <= to + 0.5);
+    const st = !raw && railService.lines[p.id];
+    if (st && (st.added.length || st.closed.length)) {
+      const k = cumOf(path).at(-1) / (lengthM || 1); // a station's m in Change is on the run's measure
+      const tAt = (m) => {
+        let i = 0;
+        while (i < stations.length - 2 && stations[i + 1].m < m) i++;
+        const [a, b] = [stations[i], stations[i + 1]];
+        return a.t + (b.t - a.t) * Math.max(0, Math.min(1, (m - a.m) / (b.m - a.m || 1)));
+      };
+      const added = st.added.map((a) => ({ id: a.id, name: a.name, lon: a.lon, lat: a.lat, m: a.m / k }))
+        .filter((a) => a.m > stations[0].m && a.m < stations.at(-1).m).map((a) => ({ ...a, t: tAt(a.m) }));
+      stations = [...stations.filter((s) => s.id === p.extend.station || !st.closed.includes(s.id)), ...added].sort((a, b) => a.m - b.m);
+    }
+    return { atStart: first === p.extend.station, path, lengthM, stations };
   };
   const baseNeed = new Map(); // city line → the trains it came with (today's service)
   // A city streetcar line (feedback after M6): its timetable and vehicles, run on its street (no track); the worker
@@ -1683,6 +1705,7 @@ async function boot() {
   };
   window.citydev.landDay = landDay;
   listPlans();
+  drawChangeList();
   syncWorks();
   // ---------------- dock (SPEC §9.1): a tab opens its page beside the tabs; the open tab closes it (L, O, F).
   // Details of something selected (#info) take the dock's place over the tab's page, with Back to the tab (or

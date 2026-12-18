@@ -83,7 +83,7 @@ export class ChangeEditor {
     const c = d.change;
     const byId = Object.fromEntries(this.hooks.ctx.stations.map((s) => [s.id, s]));
     const ids = [...new Set(this.stretches.flatMap((s) => [s.from, s.to]))];
-    const stations = ids.filter((id) => byId[id]).map((id) => ({ id, name: byId[id].name, lon: byId[id].lon, lat: byId[id].lat,
+    const stations = ids.filter((id) => byId[id] && !this.line.fixed?.includes(id)).map((id) => ({ id, name: byId[id].name, lon: byId[id].lon, lat: byId[id].lat,
       state: c.type === 'stations' && c.close.includes(id) ? 'closed' : '' }));
     if (c.type === 'stations') for (const s of c.add) stations.push({ id: `new:${s.m}`, name: s.name, lon: s.lon, lat: s.lat, state: 'new' });
     setChangeView(this.map, { stretches: this.stretches, colour: this.line.colour, sel: this.ev.sel, closed: this.ev.closed, stations });

@@ -37,7 +37,7 @@ const LAT0 = 43.7;
 const KX = 111320 * Math.cos((LAT0 * Math.PI) / 180);
 const KY = 110540; // as the pipeline measured the line paths and stops
 
-const cumOf = (path) => {
+export const cumOf = (path) => {
   const cum = [0];
   for (let i = 1; i < path.length; i++) {
     cum.push(cum[i - 1] + Math.hypot((path[i][0] - path[i - 1][0]) * KX, (path[i][1] - path[i - 1][1]) * KY));
