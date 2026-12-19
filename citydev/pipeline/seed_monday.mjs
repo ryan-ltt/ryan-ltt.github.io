@@ -34,6 +34,7 @@ globalThis.postMessage = (m) => {
 };
 globalThis.onmessage = null;
 await import(pathToFileURL(path.join(ROOT, 'js', 'sim', 'worker.js')).href);
+globalThis.onmessage({ data: { type: 'clock', minute: null } }); // (the worker waits for the game's saved clock: none, a new game)
 while (timers.length < 3) await new Promise((r) => setTimeout(r, 20));
 const [tick, frame] = timers.map((t) => t[0]);
 globalThis.onmessage({ data: { type: 'speed', value: 2000 } });

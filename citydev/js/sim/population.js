@@ -10,7 +10,7 @@
 
 import { cumulative, mulberry32, pick } from './rng.js';
 
-export const K = 20; // real residents per agent
+export const K = 10; // real residents per agent (20 until 2026-12-19: 10 keeps 500× with room to spare, player's ask)
 export const AGES = ['under5', 'school', 'teen', 'young', 'adult', 'senior'];
 export const ROLES = ['none', 'worker', 'school', 'campus', 'outWorker', 'inWorker'];
 export const CATEGORIES = ['manufacturing', 'retail', 'service', 'office', 'institutional', 'community'];

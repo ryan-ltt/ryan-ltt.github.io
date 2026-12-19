@@ -64,13 +64,52 @@ async function loadJSON(url) {
   return res.json();
 }
 
-// Hard reset (Settings): asked for before the reload, done here before anything reads the save, so nothing the
-// old page saved on its way out survives. The settings and the map key's state stay.
+// The saved game's keys: every citydev.* key but the settings and the map key's state (kept through a hard reset,
+// and not part of a saved copy).
+const KEEP = new Set(['citydev.settings.v1', 'citydev.legend.open']);
+const gameKeys = () => Object.keys(localStorage).filter((k) => k.startsWith('citydev.') && !KEEP.has(k));
+
+// Saved copies (player's ask, 2026-12-19, after a test save was found reset to a new game): the save as the game
+// last started cleanly ('start') and as it was when a hard reset erased it ('reset'), in their own IndexedDB
+// database, which a hard reset leaves alone. {at: when copied, minute: its game clock, keys: {key: value}}. A game
+// less than a day old isn't copied, so a new game never replaces a played one.
+const backupDo = (mode, fn) => new Promise((res) => {
+  try {
+    const r = indexedDB.open('citydev-backup', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onerror = () => res(null);
+    r.onsuccess = () => {
+      const t = r.result.transaction('kv', mode);
+      const q = fn(t.objectStore('kv'));
+      t.oncomplete = () => res(q.result ?? null);
+      t.onerror = t.onabort = () => res(null);
+    };
+  } catch { res(null); }
+});
+const getBackup = (slot) => backupDo('readonly', (s) => s.get(slot));
+const putBackup = (slot) => {
+  const keys = Object.fromEntries(gameKeys().map((k) => [k, localStorage.getItem(k)]));
+  const minute = Number(keys['citydev.clock.v1']) || 0;
+  if (minute < DAY_MIN) return Promise.resolve(null);
+  return backupDo('readwrite', (s) => s.put({ at: Date.now(), minute, keys }, slot));
+};
+
+// Hard reset and restore (Settings): asked for before the reload, done here before anything reads the save, so
+// nothing the old page saved on its way out survives. The settings and the map key's state stay.
 if (sessionStorage.getItem('citydev.reset')) {
   sessionStorage.removeItem('citydev.reset');
-  const keep = new Set(['citydev.settings.v1', 'citydev.legend.open']);
-  for (const k of Object.keys(localStorage)) if (k.startsWith('citydev.') && !keep.has(k)) localStorage.removeItem(k);
+  for (const k of gameKeys()) localStorage.removeItem(k);
   indexedDB.deleteDatabase('citydev'); // the day so far (below, saveDay)
+}
+const restoreSlot = sessionStorage.getItem('citydev.restore');
+if (restoreSlot) {
+  sessionStorage.removeItem('citydev.restore');
+  const b = await getBackup(restoreSlot);
+  if (b) {
+    for (const k of gameKeys()) localStorage.removeItem(k);
+    for (const [k, v] of Object.entries(b.keys)) localStorage.setItem(k, v);
+    indexedDB.deleteDatabase('citydev');
+  }
 }
 
 async function boot() {
@@ -1896,7 +1935,7 @@ async function boot() {
   settingsTabs.onclick = (e) => {
     const sub = e.target.closest('[data-sub]')?.dataset.sub;
     if (!sub) return;
-    if (sub === 'game') drawVersion();
+    if (sub === 'game') { drawVersion(); backupAsk = null; drawBackups(); }
     settingsTabs.querySelectorAll('[data-sub]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sub === sub)));
     settingsTabs.parentElement.querySelectorAll('[data-subpane]').forEach((p) => { p.hidden = p.dataset.subpane !== sub; });
     drawReset(false); // a reset half-asked is forgotten on leaving
@@ -1917,12 +1956,43 @@ async function boot() {
     if (act === 'ask') drawReset(true);
     else if (act === 'no') drawReset(false);
     else if (act === 'yes') {
-      sessionStorage.setItem('citydev.reset', '1');
-      sim?.terminate();
-      location.reload();
+      putBackup('reset').then(() => { // (the game as it is now, to be restored from Settings)
+        sessionStorage.setItem('citydev.reset', '1');
+        sim?.terminate();
+        location.reload();
+      });
     }
   };
   drawReset(false);
+  // Saved copies (above, putBackup): restore one in place of the game being played, asked twice like a reset.
+  const backupEl = document.getElementById('settings-backup');
+  let backupAsk = null;
+  const drawBackups = async () => {
+    const copies = [['start', 'The game as it last started'], ['reset', 'The game before the hard reset']];
+    const got = await Promise.all(copies.map(([slot]) => getBackup(slot)));
+    const when = (b) => `${formatClock(b.minute)} · copied ${new Date(b.at).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })}`;
+    backupEl.innerHTML = copies.map(([slot, title], i) => {
+      const b = got[i];
+      if (!b) return '';
+      return backupAsk === slot
+        ? `<button class="tool-card danger" data-restore="yes" data-slot="${slot}"><b>Replace the game you are playing with this copy</b>
+            <span>${when(b)} · what you did after it is gone</span></button>
+          <button class="tool-card" data-restore="no"><b>Keep playing</b></button>`
+        : `<button class="tool-card" data-restore="ask" data-slot="${slot}"><b>${title}</b><span>${when(b)}</span></button>`;
+    }).join('') || '<div class="note">None yet. A copy is kept each time a game at least a day old starts, and when a hard reset erases one.</div>';
+  };
+  backupEl.onclick = (e) => {
+    const b = e.target.closest('[data-restore]');
+    if (!b) return;
+    if (b.dataset.restore === 'yes') {
+      sessionStorage.setItem('citydev.restore', b.dataset.slot);
+      sim?.terminate();
+      location.reload();
+      return;
+    }
+    backupAsk = b.dataset.restore === 'ask' ? b.dataset.slot : null;
+    drawBackups();
+  };
 
   // ---------------- the Agency tab (A): the in-house team
   const agencyEl = document.getElementById('agency-team');
@@ -2632,6 +2702,7 @@ async function boot() {
     const m = e.data;
     if (m.type === 'ready') {
       simInfo = m;
+      putBackup('start'); // the save loaded and the game started: a copy worth keeping
       movers = new Movers(map, m, 'station-connectors-outline');
       setUpLegend(document.getElementById('map-legend'), m.k);
       window.citydev.movers = movers;
