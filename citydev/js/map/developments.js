@@ -340,8 +340,9 @@ export function setDesignHandles(map, d, custom, sel) {
   if (!map.getSource('dz-handles')) {
     map.addSource('dz-handles', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({ id: 'dz-handle', type: 'circle', source: 'dz-handles',
-      paint: { 'circle-radius': ['match', ['get', 'h'], 'move', 8, 7], 'circle-color': ['match', ['get', 'h'], 'move', '#2b2620', 'size', '#2b2620', '#fff'],
-        'circle-stroke-color': ['match', ['get', 'h'], 'move', '#fff', 'size', '#fff', COLOUR.outline], 'circle-stroke-width': 2.5 } });
+      paint: { 'circle-radius': ['match', ['get', 'h'], 'move', 8, 'site', 10, 7],
+        'circle-color': ['match', ['get', 'h'], 'move', '#2b2620', 'size', '#2b2620', 'site', '#e3a92b', '#fff'],
+        'circle-stroke-color': ['match', ['get', 'h'], 'move', '#fff', 'size', '#fff', 'site', '#2b2620', COLOUR.outline], 'circle-stroke-width': 2.5 } });
   }
   const features = [];
   if (d) {
@@ -352,6 +353,7 @@ export function setDesignHandles(map, d, custom, sel) {
     pt('lot-x0', L.x0, L.y1 / 2);
     pt('lot-x1', L.x1, L.y1 / 2);
     pt('lot-y1', (L.x0 + L.x1) / 2, L.y1);
+    pt('site', (L.x0 + L.x1) / 2, 0); // (gold, at the front: drags the whole site)
     const q = sel != null ? custom.parts[sel] : null;
     if (q) {
       pt('move', q.x, q.y + q.d / 2);

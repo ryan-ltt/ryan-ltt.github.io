@@ -211,6 +211,8 @@ export function showDesign(panel, v, on) {
       ${t.jobs ? `<dt>Jobs</dt><dd>${fmt(t.jobs)} in shops</dd>` : ''}
       <dt>Parking</dt><dd>${fmt(t.cars)} car${t.cars === 1 ? '' : 's'}${t.levels ? ` (${t.levels} level${t.levels > 1 ? 's' : ''} underground)` : ''}, ${fmt(t.bikes)} bike${t.bikes === 1 ? '' : 's'}</dd>
       ${v.lot ? `<dt>Site</dt><dd>a parking lot<small>${fmt(v.lot.spaces)} parking spaces gone</small></dd>` : ''}
+      <dt>Displaces</dt><dd${v.under?.standing ? ' class="neg"' : ''}>${!v.under ? 'counting…' : !(v.under.res || v.under.jobs) ? 'nobody: no homes or jobs here'
+        : `${[v.under.res && `${fmt(v.under.res)} residents`, v.under.jobs && `${fmt(v.under.jobs)} jobs`].filter(Boolean).join(', ')}<small>${v.under.standing ? `Community standing −${v.under.standing}; ` : ''}they move nearby, residents first in line for its homes</small>`}</dd>
       <dt>Cost</dt><dd>${v.money(t.cost)}${v.own ? '' : `<small>suggested: ${v.money(t.budget)}</small>`}</dd>
       <dt>${v.own ? 'You pay' : 'Your share'}</dt><dd><b>${v.money(t.share)}</b> as work starts${v.own ? `<small>${v.payPct}% of the cost: no developer pays in</small>` : ''}</dd>
       <dt>Approval</dt><dd${t.approvalDays ? ' class="neg"' : ''}>${t.approvalDays ? `${t.approvalDays} days before work starts<small>Community standing −${t.standing}</small>` : 'None needed'}</dd>
@@ -235,7 +237,7 @@ export function showDesign(panel, v, on) {
         ${v.canShop ? opt('retail', p.retail ? 0 : 1, 'Shops on the ground floor', !!p.retail) : ''}
         <button data-remove>Remove this part</button>
       </div>
-    </div>` : '<p class="note">Pick a part to change it, or click it on the map. On the map, drag a part\'s middle dot to move it, its corner dot to size it, and the lot\'s edge dots to move the lot\'s edges.</p>';
+    </div>` : '<p class="note">Pick a part to change it, or click it on the map. On the map, drag the gold dot to move the whole site, a part\'s middle dot to move it, its corner dot to size it, and the lot\'s edge dots to move the lot\'s edges.</p>';
   panel.innerHTML = `
     <button class="close back">Back</button>
     <h2>${esc(v.title)}</h2>

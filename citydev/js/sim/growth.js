@@ -145,22 +145,42 @@ function dropWork(city, b) {
   }
 }
 
+// The city's buildings (not developments, not cleared already) under a lot's ring.
+function buildingsIn(G, city, ring) {
+  const lons = ring.map((p) => p[0]);
+  const lats = ring.map((p) => p[1]);
+  const [x0, x1, y0, y1] = [Math.min(...lons), Math.max(...lons), Math.min(...lats), Math.max(...lats)];
+  const out = new Set();
+  for (let b = 0; b < G.nb0; b++) {
+    const lon = city.blon[b];
+    const lat = city.blat[b];
+    if (lon >= x0 && lon <= x1 && lat >= y0 && lat <= y1 && !G.gone?.has(b) && inRing(lon, lat, ring)) out.add(b);
+  }
+  return out;
+}
+
+// Who a lot would displace (a design being planned): {res, jobs (real people), buildings}.
+export function underLot(G, city, ring) {
+  const A = city.agents;
+  const under = buildingsIn(G, city, ring);
+  let res = 0;
+  let jobs = 0;
+  if (under.size) {
+    for (let i = 0; i < A.n; i++) {
+      if (A.home[i] >= 0 && under.has(A.home[i])) res++;
+      if (A.anchor[i] >= 0 && (A.role[i] === 1 || A.role[i] === 5) && under.has(A.anchor[i])) jobs++;
+    }
+  }
+  return { res: res * K, jobs: jobs * K, buildings: under.size };
+}
+
 // Empty the city's buildings under development d's lot (d.clear) into others nearby. s.back: the residents who left,
 // first in line for its homes; s.cleared: how many people (real) lost their homes and jobs.
 function clearSite(G, city, d, s, out, bump) {
   const A = city.agents;
-  const ring = d.clear;
-  const lons = ring.map((p) => p[0]);
-  const lats = ring.map((p) => p[1]);
-  const [x0, x1, y0, y1] = [Math.min(...lons), Math.max(...lons), Math.min(...lats), Math.max(...lats)];
   s.cleared = { res: 0, jobs: 0, buildings: 0 };
   s.back = [];
-  const gone = new Set();
-  for (let b = 0; b < G.nb0; b++) {
-    const lon = city.blon[b];
-    const lat = city.blat[b];
-    if (lon >= x0 && lon <= x1 && lat >= y0 && lat <= y1 && inRing(lon, lat, ring)) gone.add(b);
-  }
+  const gone = buildingsIn(G, city, d.clear);
   if (!gone.size) return;
   s.cleared.buildings = gone.size;
   G.gone ??= new Set();

@@ -694,6 +694,7 @@ async function boot() {
         approvalDays: m.approvalDays, standing: m.standing,
         buildDays: Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(m.height / 5)),
         rentYear: own ? m.cost * DEVS.public.rentYield : share * DEVS.partner.rentYield },
+      under: p.under && { res: p.under.res, jobs: p.under.jobs, standing: Math.min(DISPLACE.max, Math.round((p.under.res / DISPLACE.perPoint) * 2) / 2) },
       own, payPct: Math.round(DEVS.public.pay * 100), lot: p.lot && { spaces: spacesLost(p.lot.spaces, c.lot) }, money, canAfford: share <= finance.available, m };
   };
   const preview = (m) => {
@@ -703,11 +704,29 @@ async function boot() {
     drawDevelopments(map, [...developments.list, d]);
     setDesignHandles(map, d, devPick.custom, devPick.sel);
   };
-  const quick = () => { const w = designView(); preview(w.m); devPick.update(w); }; // the map and numbers only
+  // Who the lot would displace (the worker counts the people in the city's buildings under it), asked a moment after
+  // the lot stops changing.
+  let underReq = 0;
+  let underTimer = 0;
+  const askUnder = () => {
+    clearTimeout(underTimer);
+    underTimer = setTimeout(() => {
+      const p = devPick;
+      if (!p?.custom || !sim) return;
+      const ring = lotRing({ frame: p.site.frame, massing: { lot: p.custom.lot } });
+      const key = JSON.stringify(ring);
+      if (key === p.underKey) return;
+      p.underKey = key;
+      p.underReq = ++underReq;
+      sim.postMessage({ type: 'underLot', req: underReq, ring });
+    }, 150);
+  };
+  const quick = () => { const w = designView(); preview(w.m); devPick.update(w); askUnder(); }; // the map and numbers only
   const renderDesign = () => {
     const p = devPick;
     const v = designView();
     preview(v.m);
+    askUnder();
     const part = () => p.custom.parts[p.sel];
     p.update = showDesign(panel, v, {
       start: (f) => { startFrom(f); renderDesign(); },
@@ -749,12 +768,41 @@ async function boot() {
   // Dragging a handle (setDesignHandles): a part's middle or back corner, or one of the lot's edges.
   let drag = null;
   const endDrag = () => { if (drag) { drag = null; map.dragPan.enable(); } };
+  let siteDrag = null; // dragging the whole site: {from: the lngLat it started at, frame0, dlon, dlat}
   map.on('mousedown', 'dz-handle', (e) => {
     if (!devPick?.custom) return;
     e.preventDefault();
     drag = e.features[0].properties.h;
+    if (drag === 'site') siteDrag = { from: e.lngLat, frame0: devPick.site.frame, dlon: 0, dlat: 0 };
     map.dragPan.disable();
   });
+  // Let go: the site where it was dropped, facing its nearest street (its frame and room fitted again); the design is
+  // kept, its parts kept on the new block. Outside the area it goes back.
+  const dropSite = async () => {
+    const p = devPick;
+    const { dlon, dlat, frame0 } = siteDrag;
+    siteDrag = null;
+    const lon = p.lon + dlon;
+    const lat = p.lat + dlat;
+    const ok = p.c.within ? p.c.within(lon, lat) : p.c.zones.includes(developments.zoneOf(lon, lat));
+    if (!ok) {
+      p.site.frame = frame0;
+      toasts.show({ text: p.c.own ? `Keep it within ${DEVS.public.radiusM} m of a subway or LRT station.` : 'Keep it inside the purple area, near the stations.', tone: 'warn' });
+      renderDesign();
+      return;
+    }
+    const site = await developments.site(lon, lat);
+    if (devPick !== p) return;
+    Object.assign(p, { lon, lat, site, lot: parking?.at(lon, lat) ?? null, under: null, underKey: null });
+    const L = p.custom.lot;
+    const R = roomOf();
+    for (const q of p.custom.parts) keepIn(q);
+    L.x0 = Math.max(L.x0, -R.left);
+    L.x1 = Math.min(L.x1, R.right);
+    L.y1 = Math.min(L.y1, Math.max(20, Math.min(R.back, 120)));
+    fitLot();
+    renderDesign();
+  };
   const dragTo = (e) => {
     const p = devPick;
     const c = p.custom;
@@ -762,6 +810,13 @@ async function boot() {
     const R = roomOf();
     const [x, y] = fromMap(p.frame, e.lngLat.lng, e.lngLat.lat);
     const q = p.sel != null ? c.parts[p.sel] : null;
+    if (drag === 'site') {
+      siteDrag.dlon = e.lngLat.lng - siteDrag.from.lng;
+      siteDrag.dlat = e.lngLat.lat - siteDrag.from.lat;
+      p.site.frame = { ...siteDrag.frame0, lon: siteDrag.frame0.lon + siteDrag.dlon, lat: siteDrag.frame0.lat + siteDrag.dlat };
+      quick();
+      return;
+    }
     if (drag === 'move' && q) { q.x = Math.round(x); q.y = Math.round(y - q.d / 2); keepIn(q); }
     else if (drag === 'size' && q) {
       const x0 = q.x - q.w / 2;
@@ -782,7 +837,12 @@ async function boot() {
     fitLot();
     quick();
   };
-  map.on('mouseup', () => { if (drag) { endDrag(); renderDesign(); } });
+  map.on('mouseup', () => {
+    if (!drag) return;
+    const site = drag === 'site';
+    endDrag();
+    if (site) dropSite(); else renderDesign();
+  });
   // A click on the map while designing picks the part clicked (Pick another spot to move the site).
   const designClick = (e) => {
     const f = map.queryRenderedFeatures(e.point, { layers: [is3D ? 'dev-3d' : 'dev-flat'] }).find((x) => x.properties.dev === 'preview');
@@ -803,7 +863,7 @@ async function boot() {
     const [lon, la] = lot && ok(...lot.centre) ? lot.centre : [lng, lat];
     const site = await developments.site(lon, la);
     if (devPick !== p) return;
-    Object.assign(p, { lon, lat: la, site, lot });
+    Object.assign(p, { lon, lat: la, site, lot, under: null, underKey: null });
     startFrom(formsFor('homes', site.setting)[0]);
     renderDesign();
   };
@@ -2875,6 +2935,8 @@ async function boot() {
       faresPanel.refresh();
     } else if (m.type === 'project') {
       if (m.req === projectReq && editor.active) { contracts.applyProjection(m.out, m.theta); drawContracts(); }
+    } else if (m.type === 'underLot') {
+      if (devPick?.custom && m.req === devPick.underReq) { devPick.under = m; devPick.update?.(designView()); }
     } else if (m.type === 'developed') {
       // Sites cleared: the people who lost homes and jobs, kept on the development (the first time only: a reload
       // clears them again). Your choices (a contract or your own) cost Community standing for the homes.
