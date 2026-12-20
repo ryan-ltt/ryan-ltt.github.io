@@ -19,7 +19,7 @@ area(3600{rel})->.city;
   way["amenity"="parking"](area.city);
   relation["amenity"="parking"]["type"="multipolygon"](area.city);
 );
-out tags geom;
+out geom;
 """
 
 SKIP = {"underground", "multi-storey", "rooftop", "street_side", "lane", "on_street", "carports", "garage_boxes"}

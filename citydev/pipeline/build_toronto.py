@@ -28,6 +28,7 @@ from streets import QUERY as STREETS_QUERY, build_streets
 from outside import query as outside_query, build_outside
 from signals import QUERY as SIGNALS_QUERY, build_signals
 from parking import QUERY as PARKING_QUERY, build_parking
+from water import QUERY as WATER_QUERY, build_water
 from railtrack import build_track
 from buildings import Buildings
 from gateways import build_gateways
@@ -693,8 +694,8 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
-    ap.add_argument("--only", default="rail,track,streets,outside,signals,parking,zones,gateways",
-                    help="comma-separated layers to rebuild: rail, track, streets, outside, signals, parking, zones, gateways (default: "
+    ap.add_argument("--only", default="rail,track,streets,outside,signals,parking,water,zones,gateways",
+                    help="comma-separated layers to rebuild: rail, track, streets, outside, signals, parking, water, zones, gateways (default: "
                          "all; track reads rail.json; signals, zones and gateways read streets.json, gateways also "
                          "rail.json)")
     args = ap.parse_args()
@@ -734,6 +735,12 @@ def main():
         raw = overpass(PARKING_QUERY.format(rel=TORONTO_RELATION), "parking.json", args.refresh)
         lots, summary = build_parking(raw, to_xy, simplify)
         write_json("parking.json", lots)
+        print(f"  {summary}")
+    if "water" in only:
+        print("water...")
+        raw = overpass(WATER_QUERY.format(rel=TORONTO_RELATION), "water.json", args.refresh)
+        water, summary = build_water(raw, to_xy, simplify)
+        write_json("water.json", water)
         print(f"  {summary}")
     if "signals" in only:
         print("traffic signals...")

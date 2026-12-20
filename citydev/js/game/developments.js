@@ -147,10 +147,10 @@ export class Developments {
     form ??= pickForm(use, setting, { budget, homes, jobs, towers, room });
     let brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats, room, setting };
     let massing = design({ use, ...brief, seed });
-    // A design bigger than its room (a form has a smallest lot) near rail track: the site fitted again for that lot,
-    // so it never spills onto the track (player's report 2026-12-19).
+    // A design bigger than its room (a form has a smallest lot): the site fitted again for that lot, so it never
+    // spills across a street, onto track or into water (player's reports 2026-12-19).
     const L = massing.lot;
-    if (room && frame.railM < 100 && (L.y1 > room.back + 0.5 || L.x1 > room.right + 0.5 || L.x0 < -room.left - 0.5)) {
+    if (room && (L.y1 > room.back + 0.5 || L.x1 > room.right + 0.5 || L.x0 < -room.left - 0.5)) {
       ({ frame, zone, setting } = await this.site(lon, lat, { w: L.x1 - L.x0 + 6, d: L.y1 + 3 }));
       room = frame.room;
       brief = { ...brief, room, setting };

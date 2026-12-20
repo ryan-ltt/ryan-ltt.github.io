@@ -53,16 +53,17 @@ function loadStreets() {
   return streets;
 }
 
-// ---------------------------------------------------------------- rail
+// ---------------------------------------------------------------- barriers: rail and water
 
-// Track at the surface or elevated (not in a tunnel; player's report 2026-12-19, towers on the Barrie line): a lot
-// keeps RAIL_CLEAR metres off it, never faces a street across it, and developers don't pick a site beside it
+// Lines a lot keeps off besides streets (player's reports 2026-12-19): rail track at the surface or elevated (towers
+// on the Barrie line; setRailTrack) and water's edge (the lake shore, rivers, ponds: water.json; setWater). A lot
+// keeps CLEAR metres off them and never faces a street across one; developers don't pick a site beside track
 // (railNear). Segments [lon0, lat0, lon1, lat1] in the street grid's cells, cut short so each sits in its cell.
-let railGrid = new Map();
-const RAIL_CLEAR = 15; // metres from a track's centre line: a two-track corridor and its fence
-const OPEN_CLEAR = 100; // a site with no street near (its lot centred on it) moves this far from track
-export function setRailTrack(polylines) {
-  railGrid = new Map();
+const CLEAR = { rail: 15, water: 5 }; // metres from the line: a two-track corridor and its fence; a shore path
+const OPEN_CLEAR = 100; // a site with no street near (its lot centred on it) moves this far from a barrier
+const barrierGrids = { rail: new Map(), water: new Map() };
+function gridOf(polylines) {
+  const grid = new Map();
   for (const pts of polylines) {
     for (let j = 1; j < pts.length; j++) {
       const [a, b] = [pts[j - 1], pts[j]];
@@ -70,22 +71,36 @@ export function setRailTrack(polylines) {
       for (let k = 0; k < n; k++) {
         const seg = [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n, a[0] + ((b[0] - a[0]) * (k + 1)) / n, a[1] + ((b[1] - a[1]) * (k + 1)) / n];
         const key = `${Math.floor((seg[0] + seg[2]) / 2 / CELL)},${Math.floor((seg[1] + seg[3]) / 2 / CELL)}`;
-        if (!railGrid.has(key)) railGrid.set(key, []);
-        railGrid.get(key).push(seg);
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(seg);
       }
     }
   }
+  return grid;
 }
-// The track around a point, in metres from it (east, north): [[ax, ay, bx, by]].
-function railAround(lon, lat) {
+export function setRailTrack(polylines) { barrierGrids.rail = gridOf(polylines); }
+// water.json's lines (delta-encoded, 1e-5 degrees).
+export function setWater(data) {
+  barrierGrids.water = gridOf(data.lines.map((flat) => {
+    const pts = [];
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < flat.length; i += 2) { x += flat[i]; y += flat[i + 1]; pts.push([x / 1e5, y / 1e5]); }
+    return pts;
+  }));
+}
+// The barriers around a point, in metres from it (east, north): [[ax, ay, bx, by, clear, kind]].
+function barriersAround(lon, lat, kinds = ['rail', 'water']) {
   const kx = mLon(lat);
   const cx = Math.floor(lon / CELL);
   const cy = Math.floor(lat / CELL);
   const out = [];
-  for (let i = -2; i <= 2; i++) {
-    for (let j = -2; j <= 2; j++) {
-      for (const [x0, y0, x1, y1] of railGrid.get(`${cx + i},${cy + j}`) ?? []) {
-        out.push([(x0 - lon) * kx, (y0 - lat) * M_LAT, (x1 - lon) * kx, (y1 - lat) * M_LAT]);
+  for (const kind of kinds) {
+    for (let i = -2; i <= 2; i++) {
+      for (let j = -2; j <= 2; j++) {
+        for (const [x0, y0, x1, y1] of barrierGrids[kind].get(`${cx + i},${cy + j}`) ?? []) {
+          out.push([(x0 - lon) * kx, (y0 - lat) * M_LAT, (x1 - lon) * kx, (y1 - lat) * M_LAT, CLEAR[kind], kind]);
+        }
       }
     }
   }
@@ -97,11 +112,14 @@ const distToSeg = (px, py, [ax, ay, bx, by]) => {
   const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(ax + t * dx - px, ay + t * dy - py);
 };
+const nearestOf = (segs, x = 0, y = 0) => {
+  let best = null;
+  for (const s of segs) { const d = distToSeg(x, y, s); if (!best || d < best.d) best = { d, s }; }
+  return best;
+};
 // Metres from a point to the nearest surface or elevated track (Infinity past about 300 m).
 export function railNear(lon, lat) {
-  let best = Infinity;
-  for (const s of railAround(lon, lat)) best = Math.min(best, distToSeg(0, 0, s));
-  return best;
+  return nearestOf(barriersAround(lon, lat, ['rail']))?.d ?? Infinity;
 }
 // Whether segment (0,0)–(px,py) crosses segment s.
 const crosses = (px, py, [ax, ay, bx, by]) => {
@@ -110,31 +128,36 @@ const crosses = (px, py, [ax, ay, bx, by]) => {
 };
 
 // The street a site faces: the lot's frame, its origin on the street's edge nearest the site, x along the
-// street and y toward the site. {lon, lat, ux, uy, vx, vy, cls, highwayM}; with no street near, a north-facing
-// frame centred on the site. A lot never faces a motorway; highwayM is how far the site is from one (Infinity
-// past the search), so infill keeps off them. room: how far the block runs from the lot's origin to the next
-// streets, to each side and behind ({left, right, back} metres, at most ROOM_M), so a lot keeps off them, and off
-// rail track (railM: how far the site is from it).
+// street and y toward the site. {lon, lat, ux, uy, vx, vy, cls, highwayM, railM, room, blocked}; with no street
+// near, a north-facing frame centred on the site. A lot never faces a motorway; highwayM is how far the site is from
+// one (Infinity past the search), so infill keeps off them, and railM from track. room: how far the block runs from
+// the lot's origin to the next streets and barriers, to each side and behind ({left, right, back} metres, at most
+// ROOM_M), so a lot keeps off them. blocked: a barrier at the lot's own frontage.
 const ROOM_M = 250;
 const HALF = { motorway: 15, trunk: 12, primary: 10, secondary: 9, tertiary: 7 }; // half a street's width, metres
-// A site the track leaves too cramped for a lot (a pick right on a line): tried again SHIFT_M to each side of the
-// nearest track (twice that if neither side has room), keeping whichever has more room. need: the lot it must hold ({w, d} metres; a design's, when it
-// outgrew the room it was given: developments.js plan).
+// A site too cramped for its lot: a barrier at its frontage, or a design that outgrew the room it was given (need:
+// the lot it must hold, {w, d} metres; developments.js plan). Tried again SHIFT_M away to each side of the nearest
+// barrier, or along the street both ways and behind the block, then twice as far, keeping the roomiest.
 const SHIFT_M = 45;
-export async function fitStreet(lon, lat, need = { w: 30, d: 20 }) {
-  const cramped = (x) => x.railBlocked || (x.room && (x.room.back < need.d || x.room.left + x.room.right < need.w));
+export async function fitStreet(lon, lat, need = null) {
+  const want = need ?? { w: 30, d: 20 };
+  const cramped = (x) => x.blocked || (x.room && (x.room.back < want.d || x.room.left + x.room.right < want.w));
   const f = await fitAt(lon, lat);
-  if (!cramped(f) || f.railM > 100) return f;
-  let near = null;
-  for (const seg of railAround(lon, lat)) { const d = distToSeg(0, 0, seg); if (!near || d < near.d) near = { d, seg }; }
-  const [ax, ay, bx, by] = near.seg;
-  const n = Math.hypot(bx - ax, by - ay) || 1;
+  if (!cramped(f) || (!need && !f.blocked)) return f;
+  const near = nearestOf(barriersAround(lon, lat));
+  let dirs;
+  if (near && near.d < 100) {
+    const [ax, ay, bx, by] = near.s;
+    const n = Math.hypot(bx - ax, by - ay) || 1;
+    dirs = [[-(by - ay) / n, (bx - ax) / n], [(by - ay) / n, -(bx - ax) / n]];
+  } else if (f.cls) dirs = [[f.ux, f.uy], [-f.ux, -f.uy], [f.vx, f.vy]];
+  else return f;
   const kx = mLon(lat);
-  let best = f;
   const area = (x) => (x.room ? (x.room.left + x.room.right) * x.room.back : Infinity);
-  for (const far of [SHIFT_M, 2 * SHIFT_M]) { // (twice as far when neither side has room)
-    for (const sign of [1, -1]) {
-      const g = await fitAt(lon + (sign * -(by - ay) / n * far) / kx, lat + (sign * (bx - ax) / n * far) / M_LAT);
+  let best = f;
+  for (const far of [SHIFT_M, 2 * SHIFT_M]) {
+    for (const [dx, dy] of dirs) {
+      const g = await fitAt(lon + (dx * far) / kx, lat + (dy * far) / M_LAT);
       if ((cramped(best) && !cramped(g)) || (cramped(best) === cramped(g) && area(g) > area(best))) best = g;
     }
     if (!cramped(best)) break;
@@ -148,9 +171,10 @@ async function fitAt(lon, lat) {
   const cy = Math.floor(lat / CELL);
   let best = null;
   let highwayM = Infinity;
-  const near = []; // the street segments around, metres from the site: [ax, ay, bx, by, cls]
-  const rail = railAround(lon, lat);
-  const railM = rail.reduce((m, s) => Math.min(m, distToSeg(0, 0, s)), Infinity);
+  const near = []; // the street segments around, metres from the site: [ax, ay, bx, by, half width]
+  const motorways = []; // of them, motorways
+  const bars = barriersAround(lon, lat);
+  const railM = nearestOf(bars.filter((s) => s[5] === 'rail'))?.d ?? Infinity;
   for (let i = -2; i <= 2; i++) {
     for (let j = -2; j <= 2; j++) {
       for (const [x0, y0, x1, y1, cls] of grid.get(`${cx + i},${cy + j}`) ?? []) {
@@ -158,28 +182,29 @@ async function fitAt(lon, lat) {
         const ay = (y0 - lat) * M_LAT;
         const dx = (x1 - x0) * kx;
         const dy = (y1 - y0) * M_LAT;
-        near.push([ax, ay, ax + dx, ay + dy, cls]);
+        near.push([ax, ay, ax + dx, ay + dy, HALF[cls] ?? 5]);
         const len2 = dx * dx + dy * dy;
         if (len2 < 1) continue;
         const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
         const px = ax + t * dx;
         const py = ay + t * dy;
         const d = Math.hypot(px, py);
-        if (cls === 'motorway') { highwayM = Math.min(highwayM, d); continue; }
-        if (d <= SEARCH_M && (!best || d < best.d) && !rail.some((s) => crosses(px, py, s))) best = { d, px, py, dx, dy, cls };
+        if (cls === 'motorway') { highwayM = Math.min(highwayM, d); motorways.push([ax, ay, ax + dx, ay + dy]); continue; }
+        if (d <= SEARCH_M && (!best || d < best.d) && !bars.some((s) => crosses(px, py, s))) best = { d, px, py, dx, dy, cls };
       }
     }
   }
   if (!best) {
     // An open site (no street near; player's report 2026-12-19, a lot on Brown's Line): its lot is centred on it, so
-    // the site moves straight away from any track nearer than OPEN_CLEAR, a few times for track on two sides.
+    // the site moves straight away from any barrier or motorway nearer than OPEN_CLEAR (an interchange's land), a few
+    // times for some on two sides.
+    const avoid = [...bars, ...motorways];
     let sx = 0;
     let sy = 0;
     for (let t = 0; t < 4; t++) {
-      let near = null;
-      for (const seg of rail) { const d = distToSeg(sx, sy, seg); if (!near || d < near.d) near = { d, seg }; }
-      if (!near || near.d >= OPEN_CLEAR) break;
-      const [ax, ay, bx, by] = near.seg;
+      const nb = nearestOf(avoid, sx, sy);
+      if (!nb || nb.d >= OPEN_CLEAR) break;
+      const [ax, ay, bx, by] = nb.s;
       const dx = bx - ax;
       const dy = by - ay;
       const k = Math.max(0, Math.min(1, ((sx - ax) * dx + (sy - ay) * dy) / (dx * dx + dy * dy || 1)));
@@ -187,12 +212,12 @@ async function fitAt(lon, lat) {
       const fy = ay + k * dy;
       let nx = sx - fx;
       let ny = sy - fy;
-      if (Math.hypot(nx, ny) < 0.5) { nx = -dy; ny = dx; } // on the track: off to one side
+      if (Math.hypot(nx, ny) < 0.5) { nx = -dy; ny = dx; } // on the line: off to one side
       const n = Math.hypot(nx, ny) || 1;
       sx = fx + (nx / n) * OPEN_CLEAR;
       sy = fy + (ny / n) * OPEN_CLEAR;
     }
-    const at = rail.reduce((m, seg) => Math.min(m, distToSeg(sx, sy, seg)), Infinity);
+    const at = nearestOf(bars.filter((s) => s[5] === 'rail'), sx, sy)?.d ?? Infinity;
     return { lon: lon + sx / kx, lat: lat + sy / M_LAT, ux: 1, uy: 0, vx: 0, vy: 1, cls: null, centre: true, highwayM, railM: at };
   }
   const len = Math.hypot(best.dx, best.dy);
@@ -205,61 +230,48 @@ async function fitAt(lon, lat) {
   // The street's edge: a few metres off its centre line.
   const half = HALF[best.cls] ?? 5;
   // Track along the street on the site's side of its centre line (a line of yours drawn down the road's edge;
-  // player's report 2026-12-19): the lot's front moves back from the street edge to RAIL_CLEAR behind it. Track down
-  // the far half of the street leaves the lot facing the street, as along any line in a median.
+  // player's report 2026-12-19): the lot's front moves back from the street edge to its clearance behind it. Track
+  // down the far half of the street leaves the lot facing the street, as along any line in a median.
   let set = 0;
-  for (const [ax, ay, bx, by] of rail) {
+  for (const [ax, ay, bx, by, clear, kind] of bars) {
+    if (kind !== 'rail') continue;
     const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 4));
     for (let k = 0; k <= n; k++) {
       const qx = ax + ((bx - ax) * k) / n - best.px;
       const qy = ay + ((by - ay) * k) / n - best.py;
       const x = qx * ux + qy * uy;
       const y = qx * vx + qy * vy - half; // from the street's edge, toward the site
-      if (Math.abs(x) <= 30 && y > -half && y < RAIL_CLEAR) set = Math.max(set, y + RAIL_CLEAR);
+      if (Math.abs(x) <= 30 && y > -half && y < clear) set = Math.max(set, y + clear);
     }
   }
   const ox = best.px + vx * (half + set);
   const oy = best.py + vy * (half + set);
-  // The block: in the lot's frame, the nearest street crossing lines run back from the frontage (at x −15, 0,
-  // 15) and along it (8 m and 25 m in), less half that street's width.
+  // The block (player's report 2026-12-19: lots across streets): every street and barrier around, as points every
+  // 4 m in the lot's frame, nearest first; each the block would reach cuts its back or the side it is on, whichever
+  // keeps more, to the line's clearance (half a street's width; a barrier's CLEAR). A line on the street's side of
+  // the frontage cuts only a side, and only where it crosses the frontage (a cross street, not the street itself or
+  // a line down its median).
   const room = { left: ROOM_M, right: ROOM_M, back: ROOM_M };
-  const local = near.map(([ax, ay, bx, by, cls]) => [(ax - ox) * ux + (ay - oy) * uy, (ax - ox) * vx + (ay - oy) * vy,
-    (bx - ox) * ux + (by - oy) * uy, (bx - ox) * vx + (by - oy) * vy, HALF[cls] ?? 5]);
-  for (const [x0, y0, x1, y1, h] of local) {
-    for (const x of [-15, 0, 15]) {
-      if ((x0 - x) * (x1 - x) > 0 || x0 === x1) continue;
-      const y = y0 + ((x - x0) / (x1 - x0)) * (y1 - y0);
-      if (y > 6) room.back = Math.min(room.back, y - h);
-    }
-    for (const y of [8, 25]) {
-      if ((y0 - y) * (y1 - y) > 0 || y0 === y1) continue;
-      const x = x0 + ((y - y0) / (y1 - y0)) * (x1 - x0);
-      if (x > 0) room.right = Math.min(room.right, x - h);
-      else room.left = Math.min(room.left, -x - h);
-    }
-  }
-  // Track (a line in any direction, so the probes above could miss it): each point along it, every 4 m and nearest
-  // first, that the block would reach cuts the block's back or the side it is on, whichever keeps more. Track on the
-  // street's side of the frontage cuts only a side, and only where it crosses the frontage (not a line down the
-  // street's median).
   const pts = [];
-  for (const [ax, ay, bx, by] of rail) {
+  const lines = [...near.map((s) => [...s, 'street']), ...bars];
+  for (const [ax, ay, bx, by, clear, kind] of lines) {
     const [x0, y0, x1, y1] = [(ax - ox) * ux + (ay - oy) * uy, (ax - ox) * vx + (ay - oy) * vy, (bx - ox) * ux + (by - oy) * uy, (bx - ox) * vx + (by - oy) * vy];
+    if (Math.max(y0, y1) <= -clear || Math.min(y0, y1) >= ROOM_M + clear || Math.max(x0, x1) <= -ROOM_M - clear || Math.min(x0, x1) >= ROOM_M + clear) continue;
     const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 4));
     const across = Math.max(y0, y1) > 0;
-    for (let k = 0; k <= n; k++) pts.push([x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n, across]);
+    for (let k = 0; k <= n; k++) pts.push([x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n, clear, across, kind]);
   }
   pts.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
-  for (const [x, y, across] of pts) {
-    if (y <= -RAIL_CLEAR || y >= room.back + RAIL_CLEAR || x <= -room.left - RAIL_CLEAR || x >= room.right + RAIL_CLEAR) continue;
-    const side = Math.max(0, Math.abs(x) - RAIL_CLEAR);
+  for (const [x, y, clear, across] of pts) {
+    if (y <= -clear || y >= room.back + clear || x <= -room.left - clear || x >= room.right + clear) continue;
+    const side = Math.max(0, Math.abs(x) - clear);
     if (y <= 0) {
       if (!across) continue;
       if (x >= 0) room.right = Math.min(room.right, side);
       else room.left = Math.min(room.left, side);
       continue;
     }
-    const back = Math.max(0, y - RAIL_CLEAR);
+    const back = Math.max(0, y - clear);
     const byBack = (room.left + room.right) * back;
     const bySide = (x >= 0 ? room.left + side : side + room.right) * room.back;
     if (byBack >= bySide) room.back = back;
@@ -267,9 +279,9 @@ async function fitAt(lon, lat) {
     else room.left = side;
   }
   for (const k in room) room[k] = Math.max(0, Math.round(room[k]));
-  // Track at the lot's own frontage (a lot always reaches the origin, and is at least 20 × 15 m): no room cut helps.
-  const railBlocked = pts.some(([x, y, across]) => Math.abs(x) < RAIL_CLEAR && (y > 0 || (across && y > -RAIL_CLEAR)) && y < 15 + RAIL_CLEAR);
-  return { lon: lon + ox / kx, lat: lat + oy / M_LAT, ux, uy, vx, vy, cls: best.cls, highwayM, railM, room, railBlocked };
+  // A barrier at the lot's own frontage (a lot always reaches the origin, and is at least 20 × 15 m): no cut helps.
+  const blocked = pts.some(([x, y, clear, across, kind]) => kind !== 'street' && Math.abs(x) < clear && (y > 0 || (across && y > -clear)) && y < 15 + clear);
+  return { lon: lon + ox / kx, lat: lat + oy / M_LAT, ux, uy, vx, vy, cls: best.cls, highwayM, railM, room, blocked };
 }
 
 // ---------------------------------------------------------------- geometry
