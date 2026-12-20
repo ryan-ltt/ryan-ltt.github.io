@@ -508,17 +508,22 @@ function postTraffic() {
 
 function roadTick() {
   if (minute >= occurrence.end) {
-    // A new period: keep what was driven in this one for next time, switch to the prepared car times.
+    // A new period: keep what was driven in this one for next time, switch to the prepared car times. Not ready
+    // yet (a fast game, or just loaded): the last period's until they are, finished a slice a tick (finished at
+    // once, they froze the game for up to a second).
     lastFlows.set(occurrence.key, flows);
     flows = new Flows(roads.Z);
     occurrence = occurrenceAt(minute);
     if (!roadJob || roadJob.occ.start !== occurrence.start) startRoadJob(occurrence);
-    finishRoadJob(true);
-    useRoadJob();
-    postTraffic();
+    roadJob.urgent = true;
   }
-  if (!roadJob) startRoadJob(occurrenceAt(occurrence.end));
-  finishRoadJob(false);
+  if (roadJob?.occ.start === occurrence.start) {
+    finishRoadJob(false);
+    if (roadJob.learnedKept) { useRoadJob(); postTraffic(); }
+  } else {
+    if (!roadJob) startRoadJob(occurrenceAt(occurrence.end));
+    finishRoadJob(false);
+  }
   if (bikeJobState && runJob(bikeJobState, bootMinute + BIKE_DEADLINE_MIN)) {
     travel.bikeSkim = bikeJobState.result;
     bikeJobState = null;
@@ -551,9 +556,7 @@ function transitTick() {
     transitOcc = transitAt(minute);
     const j = transitJob;
     if (!j || j.occ.start !== transitOcc.start || j.version !== net.version) startTransitJob(transitOcc);
-    runJob(transitJob, 0, true);
-    usePaths(transitJob.result);
-    transitJob = null;
+    transitJob.urgent = true; // (not ready: the last period's paths until it is, as for the roads)
   }
   if (!transitJob) startTransitJob(transitAt(transitOcc.end));
   const j = transitJob;
