@@ -20,9 +20,12 @@ const bandOf = (r) => {
 };
 
 export class Traffic {
-  constructor(map, edges, beforeId) {
+  // playerFrom: the first street edge past the city's own (M7); playerGeom: their lines from there, in order.
+  constructor(map, edges, beforeId, playerFrom = Infinity, playerGeom = []) {
     this.map = map;
     this.edges = edges; // street edge ids the worker reports on, in order
+    this.playerFrom = playerFrom;
+    this.playerGeom = playerGeom;
     this.beforeId = beforeId;
     this.ratios = null;
     this.bands = null;
@@ -38,27 +41,9 @@ export class Traffic {
   }
 
   async load() {
-    const s = await (await fetch('data/toronto/streets.json')).json();
-    const E = s.edges;
-    const features = new Array(this.edges.length);
-    for (let i = 0; i < this.edges.length; i++) {
-      const k = this.edges[i];
-      const a = E.a[k];
-      let x = s.nodes[2 * a];
-      let y = s.nodes[2 * a + 1];
-      const line = [[x / 1e5, y / 1e5]];
-      const g = s.geom[k];
-      for (let j = 0; j < g.length; j += 2) {
-        x += g[j];
-        y += g[j + 1];
-        line.push([x / 1e5, y / 1e5]);
-      }
-      const b = E.b[k];
-      line.push([s.nodes[2 * b] / 1e5, s.nodes[2 * b + 1] / 1e5]);
-      features[i] = { type: 'Feature', id: i, properties: { cls: s.classes[E.cls[k]] }, geometry: { type: 'LineString', coordinates: line } };
-    }
+    this.streets ??= await (await fetch('data/toronto/streets.json')).json();
+    this.map.addSource('traffic', { type: 'geojson', data: this.features() });
     const widthAt = (i) => ['match', ['get', 'cls'], ...Object.entries(WIDTH).flatMap(([c, w]) => [c, w[i]]), WIDTH_OTHER[i]];
-    this.map.addSource('traffic', { type: 'geojson', data: { type: 'FeatureCollection', features } });
     this.map.addLayer({
       id: 'traffic',
       type: 'line',
@@ -74,6 +59,46 @@ export class Traffic {
     if (this.ratios) this.apply();
   }
 
+  // The streets the worker reports on changed (a street of yours opened): drawn again.
+  reset(edges, playerFrom, playerGeom = []) {
+    this.edges = edges;
+    this.playerFrom = playerFrom;
+    this.playerGeom = playerGeom;
+    if (!this.bands) return;
+    this.map.getSource('traffic').setData(this.features());
+    this.bands = new Int8Array(edges.length).fill(0);
+    if (this.ratios?.length === edges.length) this.apply();
+  }
+
+  features() {
+    const s = this.streets;
+    const E = s.edges;
+    const own = this.playerGeom;
+    const features = [];
+    for (let i = 0; i < this.edges.length; i++) {
+      const k = this.edges[i];
+      if (k >= this.playerFrom) { // a street of yours, or a piece of a city street one joins partway along
+        const g = own[k - this.playerFrom];
+        if (g) features.push({ type: 'Feature', id: i, properties: { cls: 'other' }, geometry: { type: 'LineString', coordinates: g } });
+        continue;
+      }
+      const a = E.a[k];
+      let x = s.nodes[2 * a];
+      let y = s.nodes[2 * a + 1];
+      const line = [[x / 1e5, y / 1e5]];
+      const g = s.geom[k];
+      for (let j = 0; j < g.length; j += 2) {
+        x += g[j];
+        y += g[j + 1];
+        line.push([x / 1e5, y / 1e5]);
+      }
+      const b = E.b[k];
+      line.push([s.nodes[2 * b] / 1e5, s.nodes[2 * b + 1] / 1e5]);
+      features.push({ type: 'Feature', id: i, properties: { cls: s.classes[E.cls[k]] }, geometry: { type: 'LineString', coordinates: line } });
+    }
+    return { type: 'FeatureCollection', features };
+  }
+
   // ratios: Uint8 per edge, 0..255 = 1×..6× free-flow time.
   update(ratios) {
     this.ratios = ratios;
@@ -82,6 +107,7 @@ export class Traffic {
 
   apply() {
     const r = this.ratios;
+    if (r.length !== this.bands.length) return; // (ratios for the streets before yours opened: the next ones fit)
     for (let i = 0; i < r.length; i++) {
       const v = 1 + (5 * r[i]) / 255;
       const b = bandOf(v);

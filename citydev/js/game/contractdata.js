@@ -7,6 +7,8 @@ export const ISSUERS = {
   employers: { label: 'Employers & institutions', short: 'Employers', weight: 1.15 },
   community: { label: 'Community groups', short: 'Community', weight: 0.7 },
   developers: { label: 'Developers', short: 'Developers', weight: 1.2 },
+  // Motorists, trucking and suburban business groups (SPEC §7.2, M7 stage 1): road projects and links.
+  drivers: { label: 'Drivers & freight', short: 'Drivers', weight: 1.1 },
 };
 
 export const FAMILIES = {
@@ -21,7 +23,11 @@ export const FAMILIES = {
   weekend: { label: 'Weekend destination', unit: 15000, deadline: 3, sustain: 3 }, // per extra transit trip a day
   event: { label: 'Big event', unit: 300, deadline: 1, sustain: 0 }, // per fan, paid in full if met
   jobs: { label: 'Job-centre access', unit: 300, deadline: 3, sustain: 3 }, // per resident brought within reach
+  // A street link (M7 stage 1): streets of yours joining the city's that reach the places named; paid the typical
+  // cost of building it (gap: a collector along the places, LINK) × the issuer's weight, so a well-drawn street pays.
+  link: { label: 'Street link', unit: 1, deadline: 8, sustain: 1 },
 };
+export const LINK = { endM: 100, placeM: 150, detour: 1.3, margin: 1.25 }; // join within endM of an end; pass within placeM of a place
 
 // Development contracts (SPEC §6.4, M6 stage 4), from the Developers, offered where land value is high or rising.
 // connect (developer-led): the developer picks the site and design; taken, it is announced and built (untaken, it
@@ -164,7 +170,7 @@ export const HOLD = { days: 3, easy: 2, easyFamilies: ['coverage', 'partner', 'c
 // Judged on the median of the last days held (2 of any 3 on target): their counts swing from day to day, a line's
 // with bunching, a commute's with who goes in to the office that day.
 export const onMedian = (c) => c.family === 'relief' || c.family === 'commute';
-export const holdOf = (c) => (c.family === 'weekend' ? HOLD.weekend : HOLD.easyFamilies.includes(c.family) ? HOLD.easy : HOLD.days);
+export const holdOf = (c) => (c.family === 'link' ? 1 : c.family === 'weekend' ? HOLD.weekend : HOLD.easyFamilies.includes(c.family) ? HOLD.easy : HOLD.days);
 
 // Overachievement (SPEC §7.10): the held part of the pay × (1 + bonus), the bonus growing to `max` at `at` × the
 // target (the average over the days held).

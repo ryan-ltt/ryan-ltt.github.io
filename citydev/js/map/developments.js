@@ -52,6 +52,22 @@ function loadStreets() {
   });
   return streets;
 }
+// Streets you built and opened (M7): their segments in a grid of their own, looked up with the city's.
+let ownGrid = new Map();
+export function setPlayerStreets(segs) {
+  ownGrid = new Map();
+  // (in pieces under half a cell, as the city's are short: a site looks only a few cells around it)
+  for (const [x0, y0, x1, y1, cls] of segs) {
+    const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) / (CELL / 2)));
+    for (let i = 0; i < n; i++) {
+      const seg = [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n, x0 + ((x1 - x0) * (i + 1)) / n, y0 + ((y1 - y0) * (i + 1)) / n, cls];
+      const key = `${Math.floor((seg[0] + seg[2]) / 2 / CELL)},${Math.floor((seg[1] + seg[3]) / 2 / CELL)}`;
+      if (!ownGrid.has(key)) ownGrid.set(key, []);
+      ownGrid.get(key).push(seg);
+    }
+  }
+}
+const segsAt = (grid, key) => { const a = grid.get(key); const b = ownGrid.get(key); return b ? [...(a ?? []), ...b] : a; };
 
 // ---------------------------------------------------------------- barriers: rail and water
 
@@ -177,7 +193,7 @@ async function fitAt(lon, lat) {
   const railM = nearestOf(bars.filter((s) => s[5] === 'rail'))?.d ?? Infinity;
   for (let i = -2; i <= 2; i++) {
     for (let j = -2; j <= 2; j++) {
-      for (const [x0, y0, x1, y1, cls] of grid.get(`${cx + i},${cy + j}`) ?? []) {
+      for (const [x0, y0, x1, y1, cls] of segsAt(grid, `${cx + i},${cy + j}`) ?? []) {
         const ax = (x0 - lon) * kx;
         const ay = (y0 - lat) * M_LAT;
         const dx = (x1 - x0) * kx;

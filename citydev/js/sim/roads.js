@@ -53,7 +53,19 @@ export function buildRoads(streets, city, gateways) {
   }
   const cls = (k) => streets.classes[E.cls[k]];
   const sim = new Uint8Array(E.a.length);
-  for (let k = 0; k < E.a.length; k++) sim[k] = SIMULATED.includes(cls(k)) ? 1 : 0;
+  // (streets.skip: streets outside the city, in a graph with yours: playerstreets.js)
+  for (let k = 0; k < E.a.length; k++) sim[k] = !streets.skip?.[k] && SIMULATED.includes(cls(k)) ? 1 : 0;
+  // A collector or arterial of yours carries traffic only where it reaches the city's simulated roads: on its own
+  // (joined only to local streets) it would be an island, and the zones nearest it would reach no road at all.
+  const P0 = streets.playerFrom ?? E.a.length;
+  if (P0 < E.a.length) {
+    const up = Int32Array.from({ length: N }, (_, i) => i);
+    const root = (x) => { while (up[x] !== x) x = up[x] = up[up[x]]; return x; };
+    for (let k = 0; k < E.a.length; k++) if (sim[k]) up[root(E.a[k])] = root(E.b[k]);
+    const city = new Uint8Array(N);
+    for (let k = 0; k < P0; k++) if (sim[k]) city[root(E.a[k])] = 1;
+    for (let k = P0; k < E.a.length; k++) if (sim[k] && !city[root(E.a[k])]) sim[k] = 0;
+  }
 
   // Directed arcs of the simulated roads.
   const outs = Array.from({ length: N }, () => []);
@@ -93,6 +105,7 @@ export function buildRoads(streets, city, gateways) {
   const arcEdges = [];
   const arcT0 = [];
   const arcCap = [];
+  const arcNode0 = []; // the street node each arc leaves from
   for (let u = 0; u < N; u++) {
     if (junction[u] < 0) continue;
     for (const [first, k0] of outs[u]) {
@@ -115,6 +128,7 @@ export function buildRoads(streets, city, gateways) {
         cap = Math.min(cap, E.cap[k] || 600);
       }
       arcFrom.push(junction[u]);
+      arcNode0.push(u);
       arcTo.push(junction[cur]);
       arcEdges.push(edges);
       arcT0.push(t0);
@@ -172,7 +186,7 @@ export function buildRoads(streets, city, gateways) {
   }));
 
   return {
-    J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges,
+    J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges, arcNode0: Int32Array.from(arcNode0), E, origin: streets.origin ?? null,
     t0: Float32Array.from(arcT0), cap: Float32Array.from(arcCap), cap0: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
     jx: Float64Array.from(jx), jy: Float64Array.from(jy), arcTo: Int32Array.from(arcTo),
     simEdges: Int32Array.from([...edgeArcs.keys()]).sort(),
@@ -205,6 +219,37 @@ export function decodeSlowdown(R, b64) {
   for (let a = 0; a < R.A; a++) out[a] = R.t0[a] * (1 + ((MAX_SLOWDOWN - 1) * bin.charCodeAt(a)) / 255);
   return out;
 }
+// Times learned on one road graph carried to another (a street of yours opened, M7): each street edge's slowdown,
+// by the direction it is driven, from the old graph (a piece of a city street split by a junction of yours, the
+// whole street's); a new arc takes its edges' mean (free flow on new streets).
+export function remapTimes(old, times, R) {
+  const slow = new Map();
+  for (let a = 0; a < old.A; a++) {
+    let node = old.arcNode0[a];
+    const r = times[a] / old.t0[a];
+    for (const k of old.arcEdges[a]) {
+      const fwd = old.E.a[k] === node;
+      slow.set(2 * k + (fwd ? 0 : 1), r);
+      node = fwd ? old.E.b[k] : old.E.a[k];
+    }
+  }
+  const out = new Float32Array(R.A);
+  for (let a = 0; a < R.A; a++) {
+    let node = R.arcNode0[a];
+    let sum = 0;
+    let n = 0;
+    for (const k of R.arcEdges[a]) {
+      const fwd = R.E.a[k] === node;
+      const o = R.origin?.[k] ?? k;
+      const r = slow.get(2 * k + (fwd ? 0 : 1)) ?? (o >= 0 && o !== k ? slow.get(2 * o + (fwd ? 0 : 1)) : undefined);
+      if (r !== undefined) { sum += r; n++; }
+      node = fwd ? R.E.b[k] : R.E.a[k];
+    }
+    out[a] = R.t0[a] * (n ? sum / n : 1);
+  }
+  return out;
+}
+
 // A fingerprint of the car network, so a warm start built for another street graph is ignored.
 export const roadsKey = (R) => `${R.J}:${R.A}:${Math.round(R.t0.reduce((x, y) => x + y, 0))}`;
 

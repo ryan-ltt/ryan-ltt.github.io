@@ -640,6 +640,7 @@ export class Contracts {
   // last value kept (c.now). null before anything was measured.
   measure(c, days = this.recentDays()) {
     if (c.family === 'coverage') return this.coverageFor(c);
+    if (c.family === 'link') return this.streetLink?.(c) ?? 0;
     if (c.family === 'partner') return c.dev ? this.developments.get(c.dev)?.occupancy ?? 0 : null;
     if (c.family === 'event') return c.now ?? null;
     if (c.family === 'relief') { // held, the median of its last days (what it is judged on); offered, a usual weekday's
@@ -748,6 +749,7 @@ export class Contracts {
       if (c.guided || c.family === 'event' || (c.family === 'weekend') !== weekend) continue;
       if (c.season !== undefined && c.season !== this.season) continue;
       const v = c.family === 'coverage' ? this.coverageFor(c)
+        : c.family === 'link' ? this.streetLink?.(c) ?? 0
         : c.family === 'partner' ? (c.dev ? this.developments.get(c.dev)?.occupancy ?? 0 : null)
         : c.family === 'jobs' ? (this.reach.has(c.centre) ? this.within(c.centre, c.maxMin) : null)
         : (c.family === 'connect' || c.family === 'civic') && this.developments.get(c.dev)?.state !== 'open' ? null
@@ -1579,6 +1581,11 @@ export class Contracts {
 
   // The target as a sentence, and the value as text.
   targetText(c) {
+    if (c.family === 'link') {
+      const ends = c.places.filter((p) => p.join).map((p) => p.name);
+      const past = c.places.filter((p) => !p.join).map((p) => p.name);
+      return `A street of yours (Build → Street), open, joining ${ends.join(' and ')}${past.length ? `, past ${past.join(' and ')}` : ''}: streets you build that connect count together`;
+    }
     if (c.family === 'coverage' && c.sites) return `${c.target}% of the people in ${c.sites.map((x) => x.name).join(' and ')} within ${TUNING.coverage.walkM} m of a stop with service every ${TUNING.coverage.maxHeadway} min or better on weekday mornings`;
     if (c.family === 'coverage') return `${c.target}% of ${this.nb[c.area].name}'s ${fmt(this.nb[c.area].residents)} residents within ${TUNING.coverage.walkM} m of a stop with service every ${TUNING.coverage.maxHeadway} min or better on weekday mornings`;
     if (c.family === 'commute' && c.fromSet) {
@@ -1607,6 +1614,7 @@ export class Contracts {
   valueText(c, v) {
     if (v === null || v === undefined) return '—';
     if (c.family === 'coverage') return `${Math.round(v)}%`;
+    if (c.family === 'link') return `${Math.round(v * c.places.length)} of ${c.places.length} places`;
     if (c.family === 'share' || c.family === 'connect' || c.family === 'civic' || c.family === 'partner' || c.family === 'event') return `${Math.round(v * 100)}%`;
     return fmt(v);
   }

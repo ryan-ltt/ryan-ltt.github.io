@@ -56,7 +56,8 @@ import { develop, makeGrowth, underLot } from './growth.js';
 import { attachRoads, buildNetwork, computePaths, DETOUR, headway, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, setPlayerLines, stopsNear, Trains, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { chooseTrip, destCost, KNOBS, MODES, setHubStops, setUpTravel, transitFrom } from './travel.js';
-import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, roadsKey, skimJob } from './roads.js';
+import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, remapTimes, roadsKey, skimJob } from './roads.js';
+import { edgeCoords, withPlayerStreets } from './playerstreets.js';
 import { mulberry32 } from './rng.js';
 import { buildBusGraph, withOutside, placeName, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
 import { along, buildStreetPaths, streetPath as walkPath } from './streetpaths.js';
@@ -219,6 +220,15 @@ let minute = START_MINUTE;
 // The saved game clock (main.js 'clock'), which the city is built at: the game goes on where it was left.
 let clockSet;
 const clockKnown = new Promise((resolve) => { clockSet = resolve; });
+// Streets you built and opened (playerstreets.js), sent by the game before the street graph is built and again as
+// each one opens.
+let playerStreets = [];
+let streetsSet;
+const streetsKnown = new Promise((resolve) => { streetsSet = resolve; });
+let outsideData = null;
+let signalsData = null;
+let gatewaysData = null;
+let booted = false;
 let speed = 1;
 let paused = false;
 const batches = []; // planned days: {day, trips, next}
@@ -309,14 +319,19 @@ async function boot() {
       'track.json'].map(data));
   markStreetLegs(rail, track);
   minute = (await clockKnown) ?? START_MINUTE;
-  const busStreets = withOutside(streets, outside); // buses may run past the boundary to a hub
+  await streetsKnown;
+  outsideData = outside;
+  signalsData = signals;
+  gatewaysData = gateways.gateways;
+  // Buses may run past the boundary to a hub, and on your streets.
+  const busStreets = withPlayerStreets(withOutside(streets, outside), playerStreets);
   city = buildPopulation(zones, buildings, gateways, SEED);
   city.events = events;
   walking = walkWeights(city);
   net = buildNetwork(rail, city.kx, city.ky, walking.at);
   railData = rail;
   streetsData = streets;
-  roads = buildRoads(streets, city, gateways.gateways);
+  roads = buildRoads(playerStreets.length ? busStreets : streets, city, gateways.gateways);
   applyWorks(roads, works, city.kx, city.ky);
   busGraph = buildBusGraph(busStreets, city.kx, city.ky);
   trackGraph = buildBusGraph(streets, city.kx, city.ky, false); // track ignores one-way rules
@@ -325,8 +340,13 @@ async function boot() {
     ...rail.stops.filter((s) => s.id.startsWith('SC')).map((s) => ({ ...s, streetcar: true }))];
   // Congestion learned offline (pipeline/warm_traffic.mjs), if it was built for this street graph.
   const warm = await data('traffic.json').catch(() => null);
-  if (warm?.roads === roadsKey(roads)) {
-    for (const [key, b64] of Object.entries(warm.slowdown)) setLearned(key, decodeSlowdown(roads, b64));
+  // (with streets of yours, learned for the city's own and carried over)
+  const cityRoads = playerStreets.length ? buildRoads(streets, city, gateways.gateways) : roads;
+  if (warm?.roads === roadsKey(cityRoads)) {
+    for (const [key, b64] of Object.entries(warm.slowdown)) {
+      const t = decodeSlowdown(cityRoads, b64);
+      setLearned(key, cityRoads === roads ? t : remapTimes(cityRoads, t, roads));
+    }
   } else console.warn('traffic.json missing or built for another street graph: roads start at free flow');
   // Streetcars and buses run at the congested road speed of the streets they use.
   net.streets = { len: busStreets.edges.len, kmh: busStreets.edges.kmh };
@@ -390,10 +410,13 @@ async function boot() {
     ...servicePaths(net.services.map((_, v) => v)),
     lines: lineInfo(),
     trafficEdges: roads.simEdges,
+    playerFrom: busStreets.playerFrom ?? busStreets.edges.a.length,
+    playerGeom: playerGeom(busStreets),
     signals: signalsForMap(net.signals),
     minute,
   });
   postTraffic();
+  booted = true;
   setInterval(tick, TICK_MS);
   setInterval(() => { if (paused) frame(); }, 250); // one last frame on pause (frame() sends it once)
   setInterval(stats, STATS_MS);
@@ -463,6 +486,18 @@ function roadRatio(kind, period) {
     let sum = 0;
     for (const a of arcs) sum += times[a] / roads.t0[a];
     ratio[k] = sum / arcs.length;
+  }
+  // A city street split by a junction of yours: the pieces are driven, routes that name the whole go at their pace.
+  const origin = busGraph.streets.origin;
+  if (origin) {
+    const sum = new Map();
+    for (const k of roads.simEdges) {
+      const o = origin[k];
+      if (o < 0 || o === k) continue;
+      const [t, n] = sum.get(o) ?? [0, 0];
+      sum.set(o, [t + ratio[k], n + 1]);
+    }
+    for (const [o, [t, n]] of sum) ratio[o] = t / n;
   }
   const r = { epoch, ratio };
   ratioCache.set(key, r);
@@ -578,6 +613,34 @@ function useRoadJob() {
   if (roadJob.occ.period === 1) travel.carMidday = roadJob.result.skim; // for choosing where to go
   travel.ratio = roadJob.result.ratio;
   roadJob = null;
+}
+
+// A street of yours opened (or was renamed): the bus graph, the streets buses time their runs on, the signals and the
+// roads take it in; what the roads learned is carried over, and this period's car times are made again on them.
+// The lines of the streets past the city's own (yours, and the pieces of city streets yours join partway along),
+// for the traffic overlay.
+function playerGeom(g) {
+  const out = [];
+  for (let k = g.playerFrom ?? g.edges.a.length; k < g.edges.a.length; k++) out.push(edgeCoords(g, k));
+  return out;
+}
+
+function rebuildStreets() {
+  const full = withPlayerStreets(withOutside(streetsData, outsideData), playerStreets);
+  busGraph = buildBusGraph(full, city.kx, city.ky);
+  net.streets = { len: full.edges.len, kmh: full.edges.kmh };
+  net.signals = signalPlan(full, signalsData, city.kx, city.ky);
+  const old = roads;
+  roads = buildRoads(playerStreets.length ? full : streetsData, city, gatewaysData);
+  applyWorks(roads, works, city.kx, city.ky);
+  for (const [key, t] of [...learned]) setLearned(key, remapTimes(old, t, roads));
+  ratioCache.clear();
+  roadJob = null;
+  startRoadJob(occurrence);
+  finishRoadJob(true);
+  useRoadJob();
+  postMessage({ type: 'trafficEdges', edges: roads.simEdges, playerFrom: full.playerFrom ?? full.edges.a.length, playerGeom: playerGeom(full) });
+  postTraffic();
 }
 
 function postTraffic() {
@@ -1530,6 +1593,12 @@ function presence() {
 onmessage = (e) => {
   const m = e.data;
   if (m.type === 'clock') clockSet(m.minute);
+  if (m.type === 'streets') {
+    const changed = JSON.stringify(m.list) !== JSON.stringify(playerStreets);
+    playerStreets = m.list;
+    streetsSet();
+    if (booted && changed) rebuildStreets();
+  }
   if (m.type === 'files') postMessage({ type: 'files', urls: [self.location.href, ...performance.getEntriesByType('resource').map((e) => e.name)] });
   if (m.type === 'restoreDay') { if (money) restoreDay(m.day); else pendingRestore = m.day; }
   if (m.type === 'restoreHours') { if (money) restoreHours(m.hours); else pendingHours = m.hours; }

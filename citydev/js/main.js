@@ -11,7 +11,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
@@ -37,6 +37,9 @@ import { addContractLayers, showContractAreas } from './map/contractmap.js';
 import { addPlanLayers, PLAN_LAYER, PLAN_STATIONS, setPlans } from './map/railplans.js';
 import { evaluatePlan, GRADE_LABEL, GRADES, lineEnds, planContext, planEnds, planName, RailPlans, reversePlan } from './game/railplan.js';
 import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.js';
+import { showStreet, StreetEditor, streetChip, streetName } from './ui/streettool.js';
+import { baseReady, evaluateStreet, linkReached, loadBaseStreets, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
+import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
@@ -196,6 +199,7 @@ async function boot() {
   addRail(map, rail);
   addBusLayers(map, LINE_LAYERS[0]);
   addPlanLayers(map, 'station-connectors-outline');
+  addStreetLayers(map, 'bus-routes-casing');
   addContractLayers(map);
   const network = new Network(); // the player's bus routes, autosaved
   const finance = new Finance(rail, (id) => network.get(id)); // cash and the bus fleet, autosaved
@@ -450,7 +454,7 @@ async function boot() {
     return { id, name: (r.s ?? r.add).name, lon: at.lon, lat: at.lat, lines: [line], p: r.p };
   };
   // The stations a plan adds (built or not).
-  const stationIdsOf = (p) => (p.kind === 'change' ? (partOf(p, 'stations')?.add ?? []).map((_, i) => `${p.id}s${i}`)
+  const stationIdsOf = (p) => (p.kind === 'street' ? [] : p.kind === 'change' ? (partOf(p, 'stations')?.add ?? []).map((_, i) => `${p.id}s${i}`)
     : evalOf(p).stations.map((s, k) => (s.terminal ? null : `${p.id}:${k}`)).filter(Boolean));
   const age = (id) => (stationsById[id] ? -1 : stationInfo(id)?.p?.project?.order ?? Infinity);
   // Other lines' stations within JOIN_M of a station you built, not in its interchange already.
@@ -1109,11 +1113,36 @@ async function boot() {
   const planEvals = new Map(); // plan id → evaluation, redone when the plan is saved
   const evalOf = (p) => {
     if (p.frozen) return p.frozen.ev; // a finished change, as it was when it took effect
-    if (!planEvals.has(p.id)) planEvals.set(p.id, p.kind === 'change' ? evaluateChange(p, lineFor(p.line), stretchesFor(p.line), planCtx) : evaluatePlan(p, planCtx));
+    if (!planEvals.has(p.id)) {
+      // (a street before the city's streets have loaded can't join anything yet: worked out again, not kept)
+      if (p.kind === 'street' && !baseReady()) return streetEval(p);
+      planEvals.set(p.id, p.kind === 'change' ? evaluateChange(p, lineFor(p.line), stretchesFor(p.line), planCtx)
+        : p.kind === 'street' ? streetEval(p) : evaluatePlan(p, planCtx));
+    }
     return planEvals.get(p.id);
   };
-  const railPlans = () => plans.plans.filter((p) => p.kind !== 'change');
-  const drawPlans = (opts = {}) => setPlans(map, railPlans().map((plan) => ({ plan, ev: evalOf(plan) })), opts);
+  const railPlans = () => plans.plans.filter((p) => p.kind !== 'change' && p.kind !== 'street');
+  // ---------------- streets you build (SPEC §6.7, M7 stage 1): plans of kind 'street', built as projects
+  const streetPlans = () => plans.plans.filter((p) => p.kind === 'street');
+  const openStreets = () => streetPlans().filter((p) => p.opened);
+  // An open street keeps the joins it opened with; a plan joins the streets open now.
+  const streetEval = (p) => {
+    const ev = evaluateStreet(p, openStreets().filter((q) => !p.opened || q.opened.seq < p.opened.seq));
+    return p.opened ? { ...ev, joins: p.opened.joins, problems: [] } : ev;
+  };
+  // (editing: the plan being edited, drawn by the editor instead)
+  const drawStreets = (selectedId = null, editing = null) => setStreets(map, streetPlans().filter((p) => p.id !== editing && !(p.project && !p.project.built)).map((p) => ({
+    id: p.id, type: p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId })));
+  // The worker's street graph, the lots' streets, and the traffic overlay's geometry follow your open streets.
+  const sendStreets = () => {
+    const open = openStreets();
+    sim?.postMessage({ type: 'streets', list: streetsForSim(open) });
+    setPlayerStreets(streetSegments(open));
+  };
+  const drawPlans = (opts = {}) => {
+    setPlans(map, railPlans().map((plan) => ({ plan, ev: evalOf(plan) })), opts);
+    drawStreets(opts.selected ?? null);
+  };
   const placeReplies = new Map();
   let placeReq = 0;
   // A cost in the rail tools, as the in-house team would build it.
@@ -1143,7 +1172,31 @@ async function boot() {
     },
     onClose: () => clear(),
   });
-  const building = () => editor.active || railEditor.active || changeEditor.active;
+  const streetEditor = new StreetEditor(map, document.getElementById('palette'), {
+    opened: () => openStreets(),
+    team: (cost, days) => teamText(cost, days, 0),
+    onSave: (plan) => {
+      plans.upsert(plan);
+      planEvals.delete(plan.id);
+      listPlans();
+      selectPlan(plan.id);
+    },
+    onDelete: (id) => {
+      plans.remove(id);
+      planEvals.delete(id);
+      listPlans();
+      clear();
+    },
+    onClose: () => clear(),
+  });
+  window.citydev.streetEditor = streetEditor;
+  const newStreet = () => {
+    if (building()) return;
+    clear();
+    const id = plans.nextId('S');
+    loadBaseStreets().then(() => streetEditor.open({ id, kind: 'street', ref: id.slice(1), name: '', type: 'local', points: [] }, true));
+  };
+  const building = () => editor.active || railEditor.active || changeEditor.active || streetEditor.active;
   const selectPlan = (id) => {
     const p = plans.get(id);
     if (building() || !p) return;
@@ -1156,6 +1209,11 @@ async function boot() {
       // A plan shows what it would change; a project's sites show on their own (hatched).
       if (!p.project) setChangeView(map, { stretches: stretchesFor(p.line), colour: line.colour, sel: ev.sel, closed: ev.closed, stations: [] });
     } else drawPlans({ selected: id });
+    if (p.kind === 'street') {
+      const bb = new maplibregl.LngLatBounds();
+      evalOf(p).ll.forEach((c) => bb.extend(c));
+      if (!bb.isEmpty()) map.fitBounds(bb, { padding: { top: 90, bottom: 200, left: fitLeft(), right: 80 }, maxZoom: 16, duration: 500 });
+    }
     renderPlanPanel(p);
   };
   // A plan's panel: what it is, and its construction (phases and start, or the project's progress).
@@ -1163,6 +1221,9 @@ async function boot() {
     const ev = evalOf(p);
     if (p.kind === 'change') {
       showChange(panel, p, lineFor(p.line), ev, changeName(p), { onEdit: () => editPlan(p.id), onClose: clear, busInfo });
+    } else if (p.kind === 'street') {
+      showStreet(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear,
+        onRename: (name) => { p.name = name; planEvals.delete(p.id); afterProjects(); if (p.opened) sendStreets(); } });
     } else {
       const redraw = () => renderPlanPanel(p);
       showPlan(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear,
@@ -1186,7 +1247,7 @@ async function boot() {
         } });
     }
     const phases = phasesOf(p);
-    const cuttable = p.kind === 'change' || p.project ? [] : ev.stations.filter((s) => !s.terminal).slice(0, -1)
+    const cuttable = p.kind === 'change' || p.kind === 'street' || p.project ? [] : ev.stations.filter((s) => !s.terminal).slice(0, -1)
       .filter((s) => s.m > 1).map((s) => ({ m: Math.round(s.m), name: s.name }));
     constructionSection(panel, p, {
       phases, schedule: p.project ? schedule(p.project, phases, today, cutsOf) : phases.map(() => ({ done: false })), cutsOf,
@@ -1221,6 +1282,7 @@ async function boot() {
     if (p.project) return;
     clear();
     if (p.kind === 'change') return changeEditor.open(p, false, lineFor(p.line), stretchesFor(p.line));
+    if (p.kind === 'street') { drawPlans(); drawStreets(null, p.id); return streetEditor.open(p, false); }
     drawPlans({ editing: id });
     railEditor.open(p, false);
   };
@@ -1458,10 +1520,14 @@ async function boot() {
     planList.innerHTML = (started.length ? `<div class="section">Projects</div>
       <div class="lt-mode proj-sub">${[['building', 'Building'], ['finished', 'Finished']].map(([k, label]) =>
         `<button data-proj="${k}" aria-pressed="${k === projSub}">${label} · ${by[k].length}</button>`).join('')}</div>
-      ${shown.length ? shown.map((p) => projectItem(p, p.kind === 'change' ? chip(lineFor(p.line)) : planChip(p), titleOf(p), phasesOf(p))).join('')
+      ${shown.length ? shown.map((p) => projectItem(p, p.kind === 'change' ? chip(lineFor(p.line)) : p.kind === 'street' ? streetChip() : planChip(p), titleOf(p), phasesOf(p))).join('')
         : `<div class="pane-note">${projSub === 'building' ? 'Nothing being built.' : 'Nothing finished yet.'}</div>`}` : '')
       + (waiting.length ? `<div class="section">Plans</div>${waiting.map((p) => {
       const ev = evalOf(p);
+      if (p.kind === 'street') {
+        return `<button class="plan-item" data-plan="${p.id}">${streetChip()} <b>${streetName(p)}</b>
+          <span class="meta">${ev.lengthKm.toFixed(2)} km · ${money(ev.cost)}${ev.problems.length ? ' · <em>needs fixing</em>' : ''}</span></button>`;
+      }
       if (p.kind === 'change') {
         return `<button class="plan-item" data-plan="${p.id}">${chip(lineFor(p.line))} <b>${changeTitle(p, stretchesFor(p.line), stationName)}</b>
           <span class="meta">${money(ev.cost)} · ${ev.closedRuns?.length ? `closes ${ev.closedRuns.length > 1 ? `${ev.closedRuns.length} stretches` : ev.closedRuns[0].text}${p.replacement ? ', bus replaces' : ''}` : 'no closures'}${ev.problems.length ? ' · <em>needs fixing</em>' : ''}</span></button>`;
@@ -1480,16 +1546,17 @@ async function boot() {
   document.getElementById('tool-subway').onclick = () => newPlan('subway');
   document.getElementById('tool-lrt').onclick = () => newPlan('lrt');
   document.getElementById('tool-housing').onclick = () => startHousing();
+  document.getElementById('tool-street').onclick = () => newStreet();
   window.citydev.plans = plans;
   window.citydev.railEditor = railEditor;
 
   // ---------------- construction (SPEC §12.3 stage 2): a plan started as a project, built phase by phase
   let today = 0; // the game day now (from the frames)
-  const titleOf = (p) => (p.kind === 'change' ? `${lineFor(p.line).own ? lineFor(p.line).name : lineFor(p.line).name.replace(/^(Line \d+).*/, '$1')} ${changeName(p)}` : planName(p));
-  const phasesOf = (p) => (p.kind === 'change' ? changePhases(evalOf(p), changeName(p), tunnels(p) ? 1 : 0)
+  const titleOf = (p) => (p.kind === 'street' ? streetName(p) : p.kind === 'change' ? `${lineFor(p.line).own ? lineFor(p.line).name : lineFor(p.line).name.replace(/^(Line \d+).*/, '$1')} ${changeName(p)}` : planName(p));
+  const phasesOf = (p) => (p.kind === 'street' ? streetPhases(p, evalOf(p)) : p.kind === 'change' ? changePhases(evalOf(p), changeName(p), tunnels(p) ? 1 : 0)
     : linePhases(p, evalOf(p), p.project?.cuts ?? p.cuts ?? []));
   const building_ = (p) => p.project && !p.project.built;
-  const sitesOf = (p) => (!building_(p) ? null : p.kind === 'change' ? changeSites(evalOf(p), stretchesFor(p.line))
+  const sitesOf = (p) => (!building_(p) ? null : p.kind === 'street' ? streetSites(evalOf(p)) : p.kind === 'change' ? changeSites(evalOf(p), stretchesFor(p.line))
     : lineSites(evalOf(p), phasesOf(p)[p.project.phase]));
   // City lines closed for works: the stretches each project closes, and the pieces left running.
   const closures = () => {
@@ -1505,7 +1572,7 @@ async function boot() {
   // ---------------- running the rail lines (SPEC §12.3 stage 3)
   // How far a line plan has opened: the end of its last finished phase (metres along it), or 0.
   const openedTo = (p) => {
-    if (!p.project || p.kind === 'change') return 0;
+    if (!p.project || p.kind === 'change' || p.kind === 'street') return 0;
     const phases = phasesOf(p);
     const n = p.project.built ? phases.length : p.project.phase;
     return n ? phases[n - 1].b : 0;
@@ -1750,7 +1817,7 @@ async function boot() {
   };
   // Lines being built, so their trains can be on order before they open: a new line not yet open (what the whole
   // line needs on its first timetable), and an LRT line being converted (the subway trains it will need).
-  const buildingRows = () => plans.plans.filter((p) => building_(p)).flatMap((p) => {
+  const buildingRows = () => plans.plans.filter((p) => building_(p) && p.kind !== 'street').flatMap((p) => {
     if (p.kind === 'change') {
       if (!partOf(p, 'convert') || !track.lines[p.line]) return [];
       const line = linesById[p.line];
@@ -1786,8 +1853,8 @@ async function boot() {
     const items = [];
     for (const p of plans.plans) {
       if (!p.project) continue;
-      const colour = p.kind === 'change' ? lineFor(p.line).colour : p.colour;
-      if (p.kind !== 'change') { // built phases drawn solid
+      const colour = p.kind === 'change' ? lineFor(p.line).colour : p.kind === 'street' ? '#8a7a62' : p.colour;
+      if (p.kind !== 'change' && p.kind !== 'street') { // built phases drawn solid
         const ev = evalOf(p);
         const phases = phasesOf(p);
         const upTo = p.project.built ? phases.length : p.project.phase;
@@ -1960,6 +2027,21 @@ async function boot() {
           stretchCache.delete(p.line);
           for (const q of plans.plans) if (q.line === p.line && q.id !== p.id) planEvals.delete(q.id);
           contracts.note(`${titleOf(p)} is finished and in service${ev.closedRuns?.length ? ': the line runs through again' : ''}.`);
+        } else if (p.kind === 'street') {
+          // The street joins the graph with the joins it has today (worked out afresh, with the city's streets
+          // loaded), after every street opened before it.
+          const open = () => {
+            planEvals.delete(p.id);
+            const ev = evalOf(p);
+            p.opened = { seq: Math.max(0, ...openStreets().map((q) => q.opened.seq)) + 1, joins: ev.joins };
+            plans.save();
+            for (const q of streetPlans()) planEvals.delete(q.id);
+            sendStreets();
+            drawPlans();
+            contracts.note(`${titleOf(p)} is open: buses can run on it (draw a route along it in Build → Bus route).`, null, 0, { tone: 'good' });
+            contracts.onChange?.();
+          };
+          if (baseReady()) open(); else loadBaseStreets().then(open);
         } else contracts.note(`${titleOf(p)} is open. Riders can use it from today.${trainsNote(p)}`);
       },
     });
@@ -1999,6 +2081,8 @@ async function boot() {
   listPlans();
   drawChangeList();
   syncWorks();
+  // Street plans drawn before the city's streets loaded, drawn again with their junctions.
+  loadBaseStreets().then(() => { drawPlans(); listPlans(); syncWorks(); });
   // ---------------- dock (SPEC §9.1): a tab opens its page beside the tabs; the open tab closes it (L, O, F).
   // Details of something selected (#info) take the dock's place over the tab's page, with Back to the tab (or
   // Close when no tab is open); they show whenever the details panel isn't hidden.
@@ -2323,6 +2407,7 @@ async function boot() {
     loadJSON('data/toronto/destinations.json'), loadArcs(loadJSON), loadTemplates(loadJSON), loadJSON('data/toronto/outside.json')]);
   const hubs = outside.hubs; // bus hubs past the boundary (the worker routes buses to them on outside.json's roads)
   contracts = new Contracts({ zones, rail, network, finance, landValue, developments, gateways: gatewaysJson.gateways, destinations, onChange: () => { drawContracts(); showMoney(); } });
+  contracts.streetLink = (c) => linkReached(c.places, openStreets()); // street-link contracts (M7)
   parkingReady.then((pk) => { contracts.parking = pk; }); // developers build on big parking lots
   contracts.nearRail = railNear; // …never beside rail track
   // Arcs (stage 7): neighbourhood stories, moved on at each weekly check.
@@ -2682,7 +2767,12 @@ async function boot() {
     if (!fly) return;
     const nb = contracts.nb;
     const b = new maplibregl.LngLatBounds();
-    if (c.family === 'relief') {
+    if (c.family === 'link') { // its places: the zones they are in, and the map fitted to them
+      const areas = [[[...new Set(c.places.map((p) => developments.zoneOf(p.lon, p.lat)).filter((z) => z >= 0))], 'area']];
+      showContractAreas(map, areas, null, []);
+      pinned = { areas, link: null, hubs: [] };
+      for (const p of c.places) b.extend([p.lon, p.lat]);
+    } else if (c.family === 'relief') {
       if (linesById[c.line]) { highlightLine(map, c.line); linesById[c.line].paths.forEach((p) => p.forEach((x) => b.extend(x))); }
       else if (network.get(c.line)) { setBusRoutes(map, network.routes, { selected: c.line }); network.get(c.line).dirs.forEach((d) => d.path.forEach((x) => b.extend(x))); }
     } else {
@@ -2698,9 +2788,9 @@ async function boot() {
     }
     if (!b.isEmpty()) map.fitBounds(b, { padding: { top: 110, bottom: 80, left: fitLeft(), right: 80 }, maxZoom: 14, duration: 900 });
   }
-  // Standing badges in the top bar (SPEC §7.2): the four issuers; a click opens Contracts → Standing.
+  // Standing badges in the top bar (SPEC §7.2): every issuer; a click opens Contracts → Standing.
   const standingEl = document.getElementById('standing');
-  const SHORT = { city: 'City', metrolinx: 'Metrolinx', employers: 'Employers', community: 'Community', developers: 'Developers' };
+  const SHORT = Object.fromEntries(Object.entries(ISSUERS).map(([k, I]) => [k, I.short]));
   function drawStanding() {
     const html = Object.keys(SHORT).map((k) => {
       const v = Math.round(contracts.standing[k]);
@@ -2793,6 +2883,8 @@ async function boot() {
     if (stop.length) return { busStop: stop[0].properties.id };
     const plan = map.queryRenderedFeatures(box, { layers: [PLAN_STATIONS, PLAN_LAYER] });
     if (plan.length) return { plan: plan[0].properties.plan };
+    const street = map.queryRenderedFeatures(box, { layers: [STREET_LAYER, 'player-streets-plans'] });
+    if (street.length) return { plan: street[0].properties.id };
     const bus = map.queryRenderedFeatures(box, { layers: BUS_LAYERS });
     if (bus.length) return { bus: bus[0].properties.line };
     if (!density && map.getZoom() >= 14) {
@@ -2806,6 +2898,7 @@ async function boot() {
     if (editor.active) return editor.click(e);
     if (railEditor.active) return railEditor.click(e);
     if (changeEditor.active) return changeEditor.click(e);
+    if (streetEditor.active) return streetEditor.click(e);
     const h = hit(e.point);
     if (!h) {
       const zone = density ? zoneAt(map, e.point) : null;
@@ -2831,12 +2924,13 @@ async function boot() {
     if (editor.active) return editor.hover(e);
     if (railEditor.active) return railEditor.hover(e);
     if (changeEditor.active) return changeEditor.hover(e);
+    if (streetEditor.active) return streetEditor.hover(e);
     map.getCanvas().style.cursor = hit(e.point) || (density && zoneAt(map, e.point) !== null) ? 'pointer' : '';
   });
   document.addEventListener('keydown', (e) => {
     if (e.target.closest?.('input, select, textarea')) return;
     if (building()) {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : changeEditor).undo(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : streetEditor.active ? streetEditor : changeEditor).undo(); }
       return;
     }
     if (e.key === 'Escape' && ba.on) { endBeforeAfter(); return; }
@@ -2896,6 +2990,7 @@ async function boot() {
   let clockMinute = null;
   const savedMinute = Number(localStorage.getItem(CLOCK_KEY)) || null;
   sim.postMessage({ type: 'clock', minute: savedMinute });
+  sendStreets(); // (the worker waits for your streets before it builds the street graph)
   // Opened partway through a day, its trips count only from now: contracts don't judge it.
   if (savedMinute && savedMinute % DAY_MIN > START_MINUTE) contracts.cutShort = Math.floor(savedMinute / DAY_MIN);
   const saveClock = () => { if (clockMinute !== null) localStorage.setItem(CLOCK_KEY, String(Math.floor(clockMinute))); };
@@ -2977,7 +3072,7 @@ async function boot() {
       movers = new Movers(map, m, 'station-connectors-outline');
       setUpLegend(document.getElementById('map-legend'), m.k);
       window.citydev.movers = movers;
-      traffic = new Traffic(map, m.trafficEdges, 'bus-routes-casing');
+      traffic = new Traffic(map, m.trafficEdges, 'bus-routes-casing', m.playerFrom, m.playerGeom);
       window.citydev.traffic = traffic;
       setSpeed();
       applyNetwork(); // the saved routes start running, lines closed for works run in pieces
@@ -3084,6 +3179,8 @@ async function boot() {
       faresPanel.draw();
     } else if (m.type === 'network') {
       movers?.setNetwork(m);
+    } else if (m.type === 'trafficEdges') {
+      traffic?.reset(m.edges, m.playerFrom, m.playerGeom);
     } else if (m.type === 'traffic') {
       traffic?.update(m.ratios);
       const kind = { weekday: 'weekday', saturday: 'Saturday', sunday: 'Sunday' }[m.kind] ?? m.kind;

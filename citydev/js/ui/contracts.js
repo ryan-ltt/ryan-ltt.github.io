@@ -160,7 +160,7 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
   const rival = c.status === 'offered' && C.board.find((o) => o.id === c.conflictWith);
   const left = NEGOTIATE.counters - (c.counters ?? 0);
   const said = { accept: 'Agreed', half: 'Met you halfway', decline: 'Declined' };
-  const negotiable = c.status === 'offered' && !c.mandate && !c.guided;
+  const negotiable = c.status === 'offered' && !c.mandate && !c.guided && c.family !== 'link';
   panel.innerHTML = `
     <button class="close back">Back</button>
     <div class="ct-top"><span>${ISSUERS[c.issuer].label} · ${familyLabel(c)}</span>${dots(c.difficulty)}</div>
@@ -201,19 +201,19 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
     </dl>` : `<dl>
       <dt>Reach the target within</dt><dd>${weeksYears(c.deadline)}</dd>
       <dt>Hold it for</dt><dd>${onMedian(c) ? `${Math.ceil(holdOf(c) / 2)} of any ${holdOf(c)} weekdays in a row`
-        : `${holdOf(c)} ${c.family === 'weekend' ? 'weekend days' : 'weekdays'} in a row`}</dd>
+        : holdOf(c) === 1 ? 'a weekday (open by then)' : `${holdOf(c)} ${c.family === 'weekend' ? 'weekend days' : 'weekdays'} in a row`}</dd>
       <dt>Advance, on taking</dt><dd>${money(p.advance)}</dd>
-      <dt>On holding the target</dt><dd>${money(p.total - p.advance)}<small> + up to ${money(Math.round(p.total * TUNING.split.sustain * 0.5))} for beating it</small></dd>
+      <dt>On holding the target</dt><dd>${money(p.total - p.advance)}${c.family === 'link' ? '' : `<small> + up to ${money(Math.round(p.total * TUNING.split.sustain * 0.5))} for beating it</small>`}</dd>
       <dt class="total">In all</dt><dd class="total">${money(p.total)}</dd>
       <dt>If it fails</dt><dd class="neg">${c.rail ? `missing the deadline keeps the money; failing later${c.order ? '' : ' or abandoning'} gives
         back ${Math.round(TUNING.clawback * 100)}% of these payments (never the grant)` : `${Math.round(TUNING.clawback * 100)}% of what was paid back`}</dd>
       ${c.paid ? `<dt>Paid so far</dt><dd>${money(c.paid)}</dd>` : ''}
       ${c.clawback ? `<dt>Clawed back</dt><dd class="neg">${money(-c.clawback)}</dd>` : ''}
     </dl>
-    <p class="note" title="Pay = gap × unit value × issuer weight (SPEC §7.10)">Pay: ${Math.round(c.gap).toLocaleString('en-CA')}
+    ${c.family === 'link' ? `<p class="note">Pay: what such a street typically costs (${money(c.gap)}: a collector past the places, with corners) × ${(c.issuerWeight ?? ISSUERS[c.issuer].weight).toFixed(2)} (${ISSUERS[c.issuer].label}, with your standing). Build it for less and keep the difference.</p>` : `<p class="note" title="Pay = gap × unit value × issuer weight (SPEC §7.10)">Pay: ${Math.round(c.gap).toLocaleString('en-CA')}
       ${c.family === 'coverage' ? (c.sites ? 'people' : 'residents') : c.family === 'share' || c.family === 'weekend' ? 'trips a day' : c.family === 'gateway' ? 'people a day fewer driving in' : c.family === 'jobs' ? 'residents brought within reach' : c.family === 'partner' ? 'homes' : c.family === 'connect' ? 'people riding at the target' : c.family === 'civic' ? 'pupils\' seats' : 'people'} to gain ×
       ${money(c.unit ?? FAMILIES[c.family].unit)} × ${(c.issuerWeight ?? ISSUERS[c.issuer].weight).toFixed(2)} (${ISSUERS[c.issuer].label},
-      with your standing)${c.order ? ` × ${RAIL.order.payShare}` : c.mandate ? ` × ${MOTION.payShare}` : ''}.</p>`}
+      with your standing)${c.order ? ` × ${RAIL.order.payShare}` : c.mandate ? ` × ${MOTION.payShare}` : ''}.</p>`}`}
     ${c.grant ? grantSection(c, rail) : ''}
     ${negotiable ? `<div class="section">Negotiate <small>${left} of ${NEGOTIATE.counters} counters left · standing ${Math.round(C.standing[c.issuer])}</small></div>
       ${c.answer ? `<p class="note ct-answer ${c.answer.answer}">${ISSUERS[c.issuer].label}: ${said[c.answer.answer]} on

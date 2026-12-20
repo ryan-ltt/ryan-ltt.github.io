@@ -539,6 +539,9 @@ kbd {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); cursor: grab;
 }
 .waypoint.end { width: 16px; height: 16px; }
+/* streets you build (M7): a point is drawn by the map (filled where it joins a junction), the marker only drags */
+.waypoint.street-point { width: 14px; height: 14px; background: transparent; border-color: transparent; box-shadow: none; }
+.chip.street-chip { min-width: 28px; background: repeating-linear-gradient(90deg, #8a7a62 0 6px, #fbf6ec 6px 9px); border: 1px solid #8a7a62; }
 
 /* ---------- narrow screens (last, so it wins over the rules above) ---------- */
 @media (max-width: 720px) {
@@ -752,7 +755,7 @@ button.toast { cursor: pointer; }
 .arc-face { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-style: normal;
   font-size: 10.5px; font-weight: 800; color: #fff; background: #8a7a66; }
 .arc-face.city { background: #6b3fa0; } .arc-face.metrolinx { background: #2c5f86; } .arc-face.employers { background: #0c8599; }
-.arc-face.community { background: #2f8a4a; } .arc-face.developers { background: #b06a12; }
+.arc-face.community { background: #2f8a4a; } .arc-face.developers { background: #b06a12; } .arc-face.drivers { background: #5c5f66; }
 .arc-inbox { list-style: none; margin: 0; padding: 0; }
 .arc-inbox li { display: flex; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12.5px; }
 .arc-inbox li.unread { background: var(--unread); }

@@ -20,7 +20,15 @@
         { "family": "connect", "area": "site", "role": "jobs", "use": "offices", "jobs": 8000,
           "name": "Downsview Works", "firm": "Northfield Aerospace", "issuer": "employers", "site": { "lon": -79.469, "lat": 43.745 } }
       ],
-      "next": { "housing": "newtown", "jobs": "hub", "mixed": "both", "poor": "go" }
+      "next": { "housing": "streets", "jobs": "streets", "mixed": "streets", "poor": "go" }
+    },
+    "streets": {
+      "title": "Streets for the airfield",
+      "contracts": [
+        { "family": "link", "issuer": "developers", "title": "Streets for the airfield",
+          "ends": [ { "name": "Dehavilland Drive", "lon": -79.47602, "lat": 43.74691 }, { "name": "Allen Road", "lon": -79.46198, "lat": 43.74747 } ] }
+      ],
+      "next": { "housing": "newtown", "jobs": "hub", "mixed": "both", "strong": "go", "met": "go", "poor": "go" }
     },
     "newtown": {
       "title": "A new town",
@@ -73,6 +81,10 @@
     "choose.jobs": { "who": "executive", "text": "We're bringing eight thousand jobs back to Downsview. They'll be coming in from everywhere." },
     "choose.mixed": { "who": "councillor", "text": "Homes and jobs on the same site. People might even walk to work. Imagine." },
     "choose.poor": { "who": "councillor", "text": "Both offers fell through. The airfield will wait a little longer." },
+    "streets.start": { "who": "developer", "text": "There is no road onto the old runway. Give us a street from Dehavilland Drive to Allen Road, past the site, and the buses can follow." },
+    "streets.strong": { "who": "developer", "text": "A street across the airfield, and trucks can finally get to the site." },
+    "streets.met": { "who": "developer", "text": "The street is in. Now people need a way to get here." },
+    "streets.poor": { "who": "developer", "text": "Still no street onto the site. We will make do with the service road." },
     "newtown.start": { "who": "chair", "text": "We moved in. Now we'd like a bus, and a way downtown that isn't the 401." },
     "hub.start": { "who": "executive", "text": "Our staff live all over the city. Get them here." },
     "both.start": { "who": "councillor", "text": "Homes need buses, offices need workers. Downsview needs both." },

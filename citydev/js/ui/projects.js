@@ -72,7 +72,7 @@ export function constructionSection(panel, plan, info, on) {
         <tbody>${phaseRows}</tbody></table>
       <div class="note">Spent ${money(pr.spent)}${pr.built ? '' : `; about ${money(team.slice(pr.phase).reduce((t, x, i) => t + x.cost * (i ? 1 : 1 - pr.worked), 0))}
         to go at ${money(team[pr.phase].cost / team[pr.phase].days)} a day while working`}.${pr.saved >= 1e6 ? ` Your team has saved ${money(pr.saved)} on it.` : ''}
-        ${pr.built ? (plan.kind === 'change' ? 'The change is in service.' : plan.extend ? `Riders use it; it runs on ${esc(plan.name.replace(/ extension$/, ''))}’s timetable.` : 'Riders use it; its timetable is below.')
+        ${pr.built ? (plan.kind === 'change' ? 'The change is in service.' : plan.kind === 'street' ? 'Buses can run on it.' : plan.extend ? `Riders use it; it runs on ${esc(plan.name.replace(/ extension$/, ''))}’s timetable.` : 'Riders use it; its timetable is below.')
           : `Dates assume the money keeps coming.${plan.kind !== 'change' ? ' Each phase opens when it is built.' : ''}`}${info.closes && !pr.built ? ` Closed meanwhile: ${esc(info.closes)}${info.bus ? `, with a replacement bus (${esc(info.bus)})` : ', with no replacement bus'}.` : ''}</div>
       ${pr.built ? '' : `<div class="actions"><button data-act="cancel" class="danger">Cancel project</button>
         <button data-act="pause">${pr.paused ? 'Resume' : 'Pause'}</button></div>`}`;

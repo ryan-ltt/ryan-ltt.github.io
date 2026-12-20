@@ -14,7 +14,8 @@
 
 import { dateOf } from '../sim/calendar.js';
 import { speaker } from './characters.js';
-import { ARCS, DEVS, FAMILIES, holdOf, RAIL, TUNING } from './contractdata.js';
+import { ARCS, DEVS, FAMILIES, holdOf, LINK, RAIL, TUNING } from './contractdata.js';
+import { STREET_KINDS } from '../sim/playerstreets.js';
 import { RAIL_MODES } from './railplan.js';
 
 const KEY = 'citydev.arcs.v1';
@@ -574,6 +575,27 @@ export class Arcs {
       const homes = t.homes ?? c.homes;
       return { c: { ...c, homes }, start: 0, target: c.target, vars: { homes }, gapOf: () => homes, deadline: c.deadline, difficulty: c.difficulty };
     }
+    if (t.family === 'link') { // a street through the arc's site: its ends, then its own developments to pass
+      const ids = new Set(this.state[id].history.flatMap((h) => h.contracts.map((x) => x.id)));
+      const devs = C.developments.list.filter((x) => ids.has(x.contract)).map((x) => ({ name: x.name, lon: x.lon, lat: x.lat, r: LINK.placeM }));
+      const ends = (t.ends ?? []).map((e) => ({ ...e, r: e.r ?? LINK.endM, join: true }));
+      const places = [...ends, ...devs, ...(t.via ?? []).map((v) => ({ ...v, r: v.r ?? LINK.placeM }))];
+      if (places.length < 2) return null;
+      // Its typical length: from the first end, the nearest place each time, then the last end; corners on top.
+      const m = (a, b) => Math.hypot((a.lon - b.lon) * C.kx, (a.lat - b.lat) * C.ky);
+      let at = ends[0] ?? places[0];
+      const left = places.filter((p) => p !== at && p !== ends[1]);
+      let len = 0;
+      while (left.length) {
+        const k = left.reduce((bi, p, i) => (m(at, p) < m(at, left[bi]) ? i : bi), 0);
+        len += m(at, left[k]);
+        at = left.splice(k, 1)[0];
+      }
+      if (ends[1]) len += m(at, ends[1]);
+      const cost = (len / 1000) * LINK.detour * STREET_KINDS.collector.perKm * LINK.margin;
+      return { c: { family: 'link', issuer: t.issuer ?? 'drivers', places, title: t.title ?? `Streets for ${C.nb[A[t.area ?? Object.keys(A)[0]][0]].name}` },
+        start: 0, target: 1, gapOf: () => cost, vars: {}, difficulty: t.difficulty ?? 2 };
+    }
     if (t.family === 'coverage' && t.sites) { // the arc's own developments (homes and jobs) near frequent service
       const ids = new Set(this.state[id].history.flatMap((h) => h.contracts.map((x) => x.id)));
       const sites = C.developments.list.filter((x) => ids.has(x.contract)).map((x) => ({ name: x.name, lon: x.lon, lat: x.lat,
@@ -655,7 +677,7 @@ export class Arcs {
     if (branch) { h.branch = branch; if (branch !== 'poor') s.branch = branch; }
     this.say(id, branch ? `${s.step}.${branch}` : `${s.step}.${g}`);
     const nexts = this.defs.get(id).steps[s.step].next ?? {};
-    const next = (branch && branch in nexts ? nexts[branch] : nexts[g]) ?? null;
+    const next = (branch && branch in nexts ? nexts[branch] : g !== 'poor' && s.branch && s.branch in nexts ? nexts[s.branch] : nexts[g]) ?? null;
     if (next === null) this.finale(id);
     else {
       s.step = next;
