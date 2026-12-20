@@ -40,6 +40,7 @@ export const DEVS = {
     afterOpen: 4, // weekly checks after opening to reach the target
     perHome: 2.2,
     lotM: 400, lotM2: 2000, // the site: the biggest surface parking lot this big this near the zone's centre, if any
+    railM: 60, // and never this near surface or elevated rail track (2026-12-19)
   },
   // The community's park and school on a developer's lot (a conflicting pair, SPEC §7.12).
   civic: {
@@ -195,6 +196,7 @@ export const INFILL = {
   quietDays: 28, // never in a zone with a development begun, or open less than this
   spreadM: 180, // a spot this far from the zone's centre at most
   highwayM: 80, // and at least this far from a motorway, facing a street of its own (feedback after M6)
+  railM: 60, // and from surface or elevated rail track (2026-12-19)
   spacingM: 80, // and this far from any other development
   jobsShare: 0.3, // a zone with jobs above this share of its residents gets main-street buildings
   apartment: { homes: [30, 90] },

@@ -50,7 +50,7 @@ const atM = (path, cum, m) => {
   const f = Math.max(0, Math.min(1, (m - cum[i]) / (cum[i + 1] - cum[i] || 1)));
   return [+(path[i][0] + (path[i + 1][0] - path[i][0]) * f).toFixed(6), +(path[i][1] + (path[i + 1][1] - path[i][1]) * f).toFixed(6)];
 };
-const sliceM = (path, cum, m0, m1) => {
+export const sliceM = (path, cum, m0, m1) => {
   const out = [atM(path, cum, m0)];
   for (let i = 0; i < path.length; i++) if (cum[i] > m0 + 1 && cum[i] < m1 - 1) out.push(path[i]);
   out.push(atM(path, cum, m1));

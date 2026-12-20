@@ -25,7 +25,7 @@ export async function infillWeek(D, L, nameOf, rng = Math.random) {
     let w = rng() * cands.reduce((a, c) => a + c[1], 0);
     const k = Math.max(0, cands.findIndex((c) => (w -= c[1]) <= 0));
     const [i] = cands.splice(k, 1)[0];
-    // A spot in the zone clear of other developments, facing a street of its own and clear of motorways.
+    // A spot in the zone clear of other developments, facing a street of its own and clear of motorways and rail.
     let spot = null;
     for (let t = 0; t < 8 && !spot; t++) {
       const a = rng() * 2 * Math.PI;
@@ -34,7 +34,7 @@ export async function infillWeek(D, L, nameOf, rng = Math.random) {
       const lat = z.lat[i] + (r * Math.sin(a)) / ky;
       if (!D.list.every((d) => Math.hypot((d.lon - lon) * kx, (d.lat - lat) * ky) >= INFILL.spacingM)) continue;
       const f = await D.hooks.fit(lon, lat);
-      if (f.cls && f.highwayM >= INFILL.highwayM) spot = { lon, lat };
+      if (f.cls && f.highwayM >= INFILL.highwayM && f.railM >= INFILL.railM) spot = { lon, lat };
     }
     if (!spot) continue;
     const main = z.jobsTotal[i] > INFILL.jobsShare * z.residents[i];

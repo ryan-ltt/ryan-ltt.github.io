@@ -11,7 +11,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
@@ -45,7 +45,7 @@ import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, DISPLACE, RAIL } from './game/contractdata.js';
 import { infillWeek } from './game/infill.js';
 import { asBuiltTrack, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
-  SURFACE_LIMIT, trainScale, trainsNeeded, KINDS } from './game/railservice.js';
+  SURFACE_LIMIT, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
 import { Team } from './game/team.js';
@@ -131,6 +131,23 @@ async function boot() {
     track.lines[l.id] = sts.slice(1).map(([to, m1], k) => [sts[k][0], sts[k][1], to, m1])
       .filter(([from, , to]) => cityStation.has(from) && cityStation.has(to))
       .map(([from, m0, to, m1]) => ({ from, to, m0, m1, grades: [[m0, m1, 'surface']], tracks: 2 }));
+  }
+  // Rail track development lots keep off (player's report 2026-12-19): GO and UP Express, and the subway and LRT
+  // wherever not in a tunnel; an LRT at the surface runs on the street (a lot faces it), so only its elevated track.
+  // Your own opened lines are added with the network (closedLines: ownRail).
+  const cityRail = [];
+  {
+    const polys = cityRail;
+    for (const l of rail.lines) {
+      if (l.mode === 'regional') { polys.push(...l.paths); continue; }
+      if (l.mode !== 'subway' && l.mode !== 'lrt') continue;
+      const path = l.services[0].path;
+      const cum = cumOf(path);
+      for (const s of track.lines[l.id] ?? []) {
+        for (const [m0, m1, g] of s.grades) if (g === 'elevated' || (g === 'surface' && l.mode === 'subway')) polys.push(sliceM(path, cum, m0, m1));
+      }
+    }
+    setRailTrack(polys);
   }
   // Where a line can be extended from: its end station, or a streetcar line's end stop.
   const endStations = [...rail.stations, ...rail.stops];
@@ -1492,6 +1509,22 @@ async function boot() {
     const n = p.project.built ? phases.length : p.project.phase;
     return n ? phases[n - 1].b : 0;
   };
+  // Your subway and LRT lines and extensions as far as they are open, out of their tunnels: [[lon, lat]] runs, for
+  // development lots to keep off (player's ask 2026-12-19). A line you drew is wherever you drew it, so its surface
+  // track counts too, an LRT's as well.
+  const ownRail = () => railPlans().flatMap((p) => {
+    const to = p.mode === 'streetcar' ? 0 : openedTo(p);
+    if (!to) return [];
+    const ev = evalOf(p);
+    const runs = [];
+    let cur = null;
+    for (let i = 0; i < ev.ll.length; i++) {
+      if (ev.m[i] <= to + 0.5 && ev.grade[i] !== 'tunnel') (cur ??= []).push(ev.ll[i]);
+      else if (cur) { runs.push(cur); cur = null; }
+    }
+    if (cur) runs.push(cur);
+    return runs.filter((r) => r.length > 1);
+  });
   // An opened extension, for railservice.cityLine.
   // A line's opened extensions for withExts: each once the end it leaves from is open (ends: the line's own ends
   // that are; null, both), and one leaving another extension's last station once that one is built, after it, at
@@ -1682,6 +1715,7 @@ async function boot() {
     finance.newStationsYear = upkeep;
     builtStations = extra.map((d) => [d.lon, d.lat]);
     builtRapid = extra.filter((d) => d.mode === 'subway' || d.mode === 'lrt'); // (public housing can go by them)
+    setRailTrack([...cityRail, ...ownRail()]); // development lots keep off your opened track too
     planCtx.stations = [...ctxStations, ...[...extra, ...stops].filter((d) => !ctxStations.some((c) => c.id === d.id))];
     // Stations you built and opened, not joined to another: a bus route drawn past one stops there (worker railStops).
     const stations = extra.filter((d) => canonOf(d.id) === d.id).map(({ id, name, lon, lat }) => ({ id, name, lon, lat }));
@@ -2289,6 +2323,7 @@ async function boot() {
   const hubs = outside.hubs; // bus hubs past the boundary (the worker routes buses to them on outside.json's roads)
   contracts = new Contracts({ zones, rail, network, finance, landValue, developments, gateways: gatewaysJson.gateways, destinations, onChange: () => { drawContracts(); showMoney(); } });
   parkingReady.then((pk) => { contracts.parking = pk; }); // developers build on big parking lots
+  contracts.nearRail = railNear; // …never beside rail track
   // Arcs (stage 7): neighbourhood stories, moved on at each weekly check.
   contracts.arcs = new Arcs(contracts, arcDefs, arcTemplates);
   window.citydev.arcs = contracts.arcs;

@@ -1366,15 +1366,20 @@ export class Contracts {
       const firm = DEVS.firms[i % DEVS.firms.length];
       const name = `${this.nb[nb].name} ${use === 'offices' ? 'Office Centre' : use === 'mixed' ? 'Square' : 'Residences'}`;
       const build = this.buildDaysOf(use, i, { homes, jobs });
-      // Developers build on surface parking where there is a big lot near (data/toronto/parking.json).
-      const lot = this.parking?.near(z.lon[i], z.lat[i], T.lotM, T.lotM2);
+      // Developers build on surface parking where there is a big lot near (data/toronto/parking.json); never beside
+      // surface or elevated rail track (nearRail: map/developments.js railNear), the zone's centre in place of a lot
+      // there, and no offer if that is beside it too.
+      const clear = (ll) => !(this.nearRail?.(ll[0], ll[1]) < T.railM);
+      let lot = this.parking?.near(z.lon[i], z.lat[i], T.lotM, T.lotM2);
+      if (lot && !clear(lot.centre)) lot = null;
       const [lon, lat] = lot ? lot.centre : [z.lon[i], z.lat[i]];
+      if (!clear([lon, lat])) return null;
       return { key: `connect:${i}`, family: 'connect', issuer: 'developers', title: `${firm}: ${name}`, area: nb,
         site: { lon, lat, zone: i, use, homes, jobs, name, firm, cost: build.cost, ...(lot ? { lot: { id: lot.id, spaces: lot.spaces } } : {}) },
         start, now: null, target, gap: target * people, people, weight: s * (1 + 10 * rise),
         deadline: Math.ceil((7 + build.days) / 7) + T.afterOpen,
         difficulty: clamp(1 + Math.round((target - start) * 10 + (1 - s) * 4), 1, 5) };
-    });
+    }).filter(Boolean);
   }
 
   // Build on the line: near a few stations of a subway or LRT line, you pick the site and design.

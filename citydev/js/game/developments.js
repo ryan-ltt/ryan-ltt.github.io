@@ -115,8 +115,8 @@ export class Developments {
   }
 
   // A site's setting, and so the forms that suit it (designs.js): station, arterial or local.
-  async site(lon, lat) {
-    const frame = await this.hooks.fit(lon, lat);
+  async site(lon, lat, need) {
+    const frame = await this.hooks.fit(lon, lat, need);
     const zone = this.zoneOf(lon, lat);
     const setting = this.hooks.rapidM(zone) <= DEV.stationM ? 'station' : ARTERIAL.has(frame.cls) ? 'arterial' : 'local';
     return { frame, zone, setting };
@@ -137,16 +137,25 @@ export class Developments {
   async plan({ lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, seed, custom }) {
     const u = USES[use];
     if (!u) throw new Error(`Unknown use ${use}: ${Object.keys(USES).join(', ')}`);
-    const { frame, zone, setting } = await this.site(lon, lat);
+    let { frame, zone, setting } = await this.site(lon, lat);
     if (custom) {
       const brief = { form: 'custom', custom, setting };
       return { frame, zone, setting, brief, massing: design({ use, ...brief, seed }) };
     }
     // The block's room and the setting shape the design (designs.js), so they are kept with it.
-    const room = frame.room;
+    let room = frame.room;
     form ??= pickForm(use, setting, { budget, homes, jobs, towers, room });
-    const brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats, room, setting };
-    const massing = design({ use, ...brief, seed });
+    let brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats, room, setting };
+    let massing = design({ use, ...brief, seed });
+    // A design bigger than its room (a form has a smallest lot) near rail track: the site fitted again for that lot,
+    // so it never spills onto the track (player's report 2026-12-19).
+    const L = massing.lot;
+    if (room && frame.railM < 100 && (L.y1 > room.back + 0.5 || L.x1 > room.right + 0.5 || L.x0 < -room.left - 0.5)) {
+      ({ frame, zone, setting } = await this.site(lon, lat, { w: L.x1 - L.x0 + 6, d: L.y1 + 3 }));
+      room = frame.room;
+      brief = { ...brief, room, setting };
+      massing = design({ use, ...brief, seed });
+    }
     if (massing.towers) brief.towers = massing.towers; // kept, so the design never changes after a reload
     return { frame, zone, setting, brief, massing };
   }
