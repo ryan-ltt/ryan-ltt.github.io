@@ -328,8 +328,10 @@ function applyDevs() {
   if (!pendingDevs.size) return;
   const A = city.agents;
   const zones = new Map();
+  const cleared = [];
   for (const d of pendingDevs.values()) {
     const r = develop(growth, city, d);
+    if (r.cleared) cleared.push([d.id, r.cleared.res, r.cleared.jobs, r.cleared.buildings]);
     for (const [z, [res, jobs]] of r.zones) {
       const v = zones.get(z) ?? [0, 0];
       v[0] += res;
@@ -346,7 +348,7 @@ function applyDevs() {
     if (s.use === 'school') visitOf.set(doorKey(city.blon[s.b], city.blat[s.b]), id);
     else devOfB.set(s.b, id);
   }
-  if (zones.size) postMessage({ type: 'developed', zones: [...zones].map(([z, [r, j]]) => [z, r, j]), agents: A.n });
+  if (zones.size || cleared.length) postMessage({ type: 'developed', zones: [...zones].map(([z, [r, j]]) => [z, r, j]), agents: A.n, cleared });
 }
 
 function plan(day) {

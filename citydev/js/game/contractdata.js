@@ -63,6 +63,10 @@ export const DEVS = {
   public: { radiusM: 500, pay: 1.2, rentYield: 0.03, budget: 200e6 },
 };
 
+// A development's site cleared of homes (sim/growth.js): Community standing −1 per `perPoint` residents displaced (to
+// the half point), at most `max`, when it was your choice (a contract taken or your own). Player's ask 2026-12-19.
+export const DISPLACE = { perPoint: 100, max: 5 };
+
 // Rapid-transit contracts (SPEC §12.3 stage 5): rail-sized commute flows and line relief from Metrolinx, judged on
 // outcomes over years, with a capital grant paid as an attached project is built (by its share done: build it for
 // less and keep the difference). A missed deadline keeps the grant and what was paid, but costs standing.

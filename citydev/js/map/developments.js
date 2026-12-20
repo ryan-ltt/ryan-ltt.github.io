@@ -138,6 +138,11 @@ const boxOf = (poly) => ({ x0: Math.min(...poly.map((p) => p[0])), x1: Math.max(
   y0: Math.min(...poly.map((p) => p[1])), y1: Math.max(...poly.map((p) => p[1])) });
 // A frame centred on its site has its lot centred too.
 export const frameOf = (d) => (d.frame.centre ? { ...d.frame, lon: d.frame.lon, lat: d.frame.lat - (d.massing.lot.y1 / 2) / M_LAT } : d.frame);
+// A development's lot on the map: a closed ring of [lon, lat] (what it clears).
+export function lotRing(d) {
+  const L = d.massing.lot;
+  return ring(frameOf(d), L.x0, L.y0 ?? 0, L.x1, L.y1)[0];
+}
 
 // Construction you can see (development look stage 4): hoarding round the lot once work starts, a pit while the
 // foundations are dug, then the structure rising as bare slabs and columns with the cladding CLAD_LAG floors

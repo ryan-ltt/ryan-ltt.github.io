@@ -11,7 +11,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
 import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
@@ -40,7 +40,7 @@ import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
 import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStanding, workDay, WORKS } from './game/projects.js';
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
-import { ARCS, DEVS, RAIL } from './game/contractdata.js';
+import { ARCS, DEVS, DISPLACE, RAIL } from './game/contractdata.js';
 import { infillWeek } from './game/infill.js';
 import { asBuiltTrack, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS } from './game/railservice.js';
@@ -188,6 +188,7 @@ async function boot() {
   // citydev.developments.add({name, lon, lat, use, homes, jobs, buildDays}) places one for testing.
   const developments = new Developments(zones, {
     fit: fitStreet,
+    ring: lotRing,
     rapidM: (z) => landValue.access?.rapidM[z] ?? Infinity,
     today: () => today,
   });
@@ -1860,7 +1861,7 @@ async function boot() {
     for (const d of dv.full) if (!d.infill) contracts.note(`${d.name} is full.`, null, 0, { dev: d.id });
     drawDevelopments(map, developments.list);
     if (selected && developments.get(selected)) selectDev(selected);
-    if (dv.changed.length) sim.postMessage({ type: 'develop', devs: dv.changed.map((d) => developments.target(d)) });
+    if (dv.changed.length || dv.started.length) sim.postMessage({ type: 'develop', devs: [...dv.started, ...dv.changed].map((d) => developments.target(d)) });
     if (dv.opened.length) { landValue.refreshWorth(); refreshZones(map, zones); }
     landValue.day();
     finance.capture(landValue.capture(builtStations).yearly / 28);
@@ -2765,7 +2766,9 @@ async function boot() {
     setInterval(() => sim.postMessage({ type: 'daySnapshot' }), 5000);
   });
   // People already in developments move back in before the first day is planned.
-  sim.postMessage({ type: 'develop', devs: developments.list.filter((d) => d.state === 'open').map((d) => developments.target(d)) });
+  // (and those being built have their sites cleared again: their old residents and jobs moved out)
+  sim.postMessage({ type: 'develop', devs: developments.list.filter((d) => d.state === 'open' || d.state === 'building').map((d) => developments.target(d)) });
+  developments.onStarted = (ds) => sim.postMessage({ type: 'develop', devs: ds.map((d) => developments.target(d)) });
   // The fare policy from the start. A change left waiting for midnight is in effect at once after a reload (the
   // worker takes one policy before it starts).
   if (finance.pendingFares) {
@@ -2873,6 +2876,20 @@ async function boot() {
     } else if (m.type === 'project') {
       if (m.req === projectReq && editor.active) { contracts.applyProjection(m.out, m.theta); drawContracts(); }
     } else if (m.type === 'developed') {
+      // Sites cleared: the people who lost homes and jobs, kept on the development (the first time only: a reload
+      // clears them again). Your choices (a contract or your own) cost Community standing for the homes.
+      for (const [id, res, jobs, buildings] of m.cleared ?? []) {
+        const d = developments.get(id);
+        if (!d || d.displaced) continue;
+        d.displaced = { res, jobs, buildings };
+        developments.save();
+        // (one already well under way or open when this came in, 2026-12-19: recorded, not charged or announced)
+        if ((!res && !jobs) || d.state !== 'building' || d.built > 2) continue;
+        const what = [res && `${res.toLocaleString()} residents`, jobs && `${jobs.toLocaleString()} jobs`].filter(Boolean).join(' and ');
+        const cost = d.contract || d.partner ? Math.min(DISPLACE.max, Math.round((res / DISPLACE.perPoint) * 2) / 2) : 0;
+        if (cost) contracts.adjust('community', -cost, `${d.name} displaced ${what}; they moved nearby.`, { dev: d.id });
+        else if (!d.infill) contracts.note(`Clearing the site of ${d.name} moved ${what} nearby.`, null, 0, { dev: d.id });
+      }
       // People moved into developments: zones' residents and jobs (real people) changed.
       for (const [z, r, j] of m.zones) {
         zones.residents[z] += r;

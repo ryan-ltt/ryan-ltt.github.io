@@ -174,6 +174,7 @@ export class Developments {
     this.list.push(d);
     this.save();
     this.onChange?.();
+    if (d.state === 'building') this.onStarted?.([d]); // (no announcement: work starts today)
     return d;
   }
 
@@ -196,9 +197,11 @@ export class Developments {
   }
 
   // The totals the worker should bring development d up to (sim/growth.js).
+  // Once work has started, its lot's ring (hooks.ring): the city's buildings under it empty (sim/growth.js).
   target(d) {
     return {
       id: d.id, lon: d.lon, lat: d.lat, zone: d.zone, use: d.use, carP: d.carP, bikeF: d.bikeF ?? 1, kids: d.kids ?? 0,
+      ...(d.state !== 'announced' && this.hooks.ring ? { clear: this.hooks.ring(d) } : {}),
       res: Math.floor((d.occupancy * d.homes * d.perHome) / K),
       jobs: Math.floor((d.occupancy * d.jobs) / K),
       pupils: Math.floor((d.occupancy * (d.seats ?? 0)) / K),

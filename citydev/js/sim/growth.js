@@ -12,6 +12,10 @@
 // A slot's draws come from its own seed (development id and slot), so replaying the developments after a reload
 // rebuilds an equivalent city: the same people in each development, though who moved or where a new resident works
 // can differ (jobs added in between change the odds). New shops also draw shopping and leisure trips.
+// - The site (player's ask 2026-12-19): when work starts (d.clear: the lot's ring), the city's buildings under the lot
+//   empty. Their residents move to homes nearby (an existing resident's building, MOVE_KM), their jobs and school
+//   places to buildings of the same kind nearby, and the buildings stop drawing trips. Displaced residents have first
+//   claim on the development's homes: its first homes go to them, in the order they left.
 // - A park and school (use 'school', M6 stage 6): its pupils are school pupils from nearby zones who switch to it
 //   (no new children); its staff fill its jobs as above; its park draws leisure trips (PARK_PULL), some of which
 //   end at its door.
@@ -22,6 +26,7 @@ import { DECAY_KM, drawResident, K, pickWork, zoneTraits } from './population.js
 const MOVER_SLOTS = new Set([2, 5, 8]); // of every 10: 30% movers or job switchers
 const SHOP_PULL = { shopping: 1.5, leisure: 0.5 }; // trips drawn per retail job, in the zones' attraction weights
 const CAT = { homes: -1, offices: 3, shops: 1, campus: 4, mixed: 1, school: 4 };
+const MOVE_KM = 0.5; // displaced homes and jobs: how fast the pull of a place fades with distance (most stay within 1–2 km)
 const PARK_PULL = 100; // leisure weight of a park and school's park (zone attraction weights: median 38, top tenth 240)
 
 const hash = (s) => {
@@ -116,6 +121,83 @@ function agentNear(G, city, x, y, ok, rng, decayKm = DECAY_KM.work) {
   return -1;
 }
 
+function inRing(lon, lat, ring) {
+  let c = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+
+// Take building b out of its zone's workplaces (no jobs, visits or school places at its door).
+function dropWork(city, b) {
+  const e = city.work[city.bzone[b]];
+  const k = e.all.indexOf(b);
+  if (k < 0) return;
+  e.all.splice(k, 1);
+  e.allJobs.splice(k, 1);
+  e.allCum = cumulative(e.allJobs);
+  for (const c of Object.values(e.byCat)) {
+    const j = c.idx.indexOf(b);
+    if (j >= 0) { c.idx.splice(j, 1); c.jobs.splice(j, 1); c.cum = cumulative(c.jobs); }
+  }
+}
+
+// Empty the city's buildings under development d's lot (d.clear) into others nearby. s.back: the residents who left,
+// first in line for its homes; s.cleared: how many people (real) lost their homes and jobs.
+function clearSite(G, city, d, s, out, bump) {
+  const A = city.agents;
+  const ring = d.clear;
+  const lons = ring.map((p) => p[0]);
+  const lats = ring.map((p) => p[1]);
+  const [x0, x1, y0, y1] = [Math.min(...lons), Math.max(...lons), Math.min(...lats), Math.max(...lats)];
+  s.cleared = { res: 0, jobs: 0, buildings: 0 };
+  s.back = [];
+  const gone = new Set();
+  for (let b = 0; b < G.nb0; b++) {
+    const lon = city.blon[b];
+    const lat = city.blat[b];
+    if (lon >= x0 && lon <= x1 && lat >= y0 && lat <= y1 && inRing(lon, lat, ring)) gone.add(b);
+  }
+  if (!gone.size) return;
+  s.cleared.buildings = gone.size;
+  G.gone ??= new Set();
+  for (const b of gone) { G.gone.add(b); dropWork(city, b); }
+  const rng = mulberry32((hash(d.id) ^ 0x5eed) >>> 0);
+  const x = city.zx[d.zone];
+  const y = city.zy[d.zone];
+  for (let i = 0; i < A.n; i++) {
+    if (A.home[i] >= 0 && gone.has(A.home[i])) {
+      const h = agentNear(G, city, x, y, (q) => !G.gone.has(A.home[q]), rng, MOVE_KM);
+      if (h >= 0) {
+        bump(A.zone[i], -K, 0);
+        A.home[i] = A.home[h];
+        A.zone[i] = A.zone[h];
+        bump(A.zone[i], K, 0);
+        out.moved.push(i);
+        s.back.push(i);
+        s.cleared.res += K;
+      }
+    }
+    if (A.anchor[i] >= 0 && gone.has(A.anchor[i])) {
+      const worker = A.role[i] === 1 || A.role[i] === 5;
+      const cats = A.role[i] === 2 || A.role[i] === 3 ? [4] : [city.bcat[A.anchor[i]]];
+      const weight = cats[0] === 4 && !worker ? (q) => city.zones.attract[A.role[i] === 2 ? 'school' : 'campus'][q] : (q) => city.zones.jobsTotal[q];
+      const z = zoneNear(city, x, y, MOVE_KM, weight, rng);
+      let nb = z >= 0 ? pickWork(rng, city.work[z], cats) : -1;
+      if (nb < 0 || G.gone.has(nb)) nb = z >= 0 ? pickWork(rng, city.work[z], null) : -1;
+      if (nb >= 0 && !G.gone.has(nb)) {
+        if (worker) { bump(A.anchorZone[i], 0, -K); bump(z, 0, K); s.cleared.jobs += K; }
+        A.anchor[i] = nb;
+        A.anchorZone[i] = z;
+      }
+    }
+  }
+  city.destCum = null;
+}
+
 // A design of your own (development look stage 2b) changes who lives there: bikeF scales the bike odds by its bike
 // parking, kids the share of children (under 5, school age, teens) by its family-sized homes. (Its car parking is
 // in carP already.)
@@ -126,10 +208,10 @@ function livedIn(t, d) {
   return { ...t, ageCum: cumulative(shares), bikeP: Math.min(0.9, t.bikeP * (d.bikeF ?? 1)) };
 }
 
-// Bring development d ({id, lon, lat, zone, use, res, jobs: agents it should hold, carP, bikeF?, kids?}) up to its
-// totals.
+// Bring development d ({id, lon, lat, zone, use, res, jobs: agents it should hold, carP, bikeF?, kids?, clear?: its lot's
+// ring once work has started}) up to its totals.
 // Returns what changed: {zones: Map(zone → [residents, jobs] in real people), moved: [agents who moved home],
-// added: [new agents]}.
+// added: [new agents], cleared?: {res, jobs, buildings} (real people) when its site was cleared just now}.
 export function develop(G, city, d) {
   const A = city.agents;
   const out = { zones: new Map(), moved: [], added: [] };
@@ -152,10 +234,15 @@ export function develop(G, city, d) {
   const seed = hash(d.id);
   const slotRng = (kind, k) => mulberry32((seed + Math.imul(k + 1, 2654435761) + kind * 97) >>> 0);
   const room = () => A.n < A.home.length;
+  if (d.clear && !s.cleared) {
+    clearSite(G, city, d, s, out, bump);
+    out.cleared = s.cleared;
+  }
 
   for (; s.res < d.res && room(); s.res++) {
     const rng = slotRng(1, s.res);
-    let i = MOVER_SLOTS.has(s.res % 10) ? agentNear(G, city, x, y, (q) => A.role[q] !== 5, rng) : -1;
+    let i = s.back?.length ? s.back.shift() // a displaced resident coming back
+      : MOVER_SLOTS.has(s.res % 10) ? agentNear(G, city, x, y, (q) => A.role[q] !== 5 && !G.gone?.has(A.home[q]), rng) : -1;
     const isNew = i < 0;
     if (!isNew) {
       bump(A.zone[i], -K, 0);

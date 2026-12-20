@@ -142,6 +142,8 @@ const residentsText = (d) => {
 
 // A development (M6 stage 3): what it is, where it is in its construction, and what it holds.
 export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract, money, partner, onContract }, onGo, onClose) {
+  const moved = d.displaced && (d.displaced.res || d.displaced.jobs)
+    ? `<dt>Displaced</dt><dd>${[d.displaced.res && `${fmt(d.displaced.res)} residents`, d.displaced.jobs && `${fmt(d.displaced.jobs)} jobs`].filter(Boolean).join(', ')}<small>moved nearby; residents first in line for its homes</small></dd>` : '';
   const fmtLot = d.lot ? `<dt>Built on</dt><dd>a parking lot<small>${fmt(d.lot.spaces)} parking spaces gone</small></dd>` : '';
   const storeys = Math.round(d.massing.height / 3.3);
   panel.innerHTML = `
@@ -157,6 +159,7 @@ export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract
       <dt>Floor area</dt><dd>${fmt(Math.round(d.massing.floorM2 / 100) * 100)} m²</dd>
       <dt>Cost</dt><dd>${money(d.cost)}</dd>
       ${fmtLot}
+      ${moved}
       <dt>Contract</dt><dd>${onContract ? `<a href="#" data-act="contract">${esc(contract)}</a>` : esc(contract)}</dd>
       ${partner ? `<dt>${d.partner.public ? 'Yours' : 'Your share'}</dt><dd>${esc(partner)}</dd>` : ''}
     </dl>
