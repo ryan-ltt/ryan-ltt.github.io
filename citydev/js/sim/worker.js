@@ -1446,7 +1446,7 @@ onmessage = (e) => {
   if (m.type === 'events') { events = m.events; if (city) city.events = events; }
   if (m.type === 'develop') for (const d of m.devs) pendingDevs.set(d.id, d);
   // A site being planned: who its lot would displace (main.js design panel).
-  if (m.type === 'underLot' && city) postMessage({ type: 'underLot', req: m.req, ...underLot(growth, city, m.ring) });
+  if (m.type === 'underLot') postMessage({ type: 'underLot', req: m.req, ...(city ? underLot(growth, city, m.ring) : { pending: true }) });
   if (m.type === 'lines' && city) { railStops = [...cityRailStops, ...(m.stations ?? [])]; setLines(m.lines, m.suspend ?? []); }
   // The city's streetcar lines on the player's timetable (feedback after M6): {lineId: {weekday: [24], …}}; a line
   // left out goes back to its own service. Dispatch reads trips an hour as it goes, so it takes effect at once.

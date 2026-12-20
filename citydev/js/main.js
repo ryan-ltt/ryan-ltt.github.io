@@ -694,7 +694,7 @@ async function boot() {
         approvalDays: m.approvalDays, standing: m.standing,
         buildDays: Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(m.height / 5)),
         rentYear: own ? m.cost * DEVS.public.rentYield : share * DEVS.partner.rentYield },
-      under: p.under && { res: p.under.res, jobs: p.under.jobs, standing: Math.min(DISPLACE.max, Math.round((p.under.res / DISPLACE.perPoint) * 2) / 2) },
+      under: p.under && { lost: p.under.lost, res: p.under.res, jobs: p.under.jobs, standing: Math.min(DISPLACE.max, Math.round((p.under.res / DISPLACE.perPoint) * 2) / 2) },
       own, payPct: Math.round(DEVS.public.pay * 100), lot: p.lot && { spaces: spacesLost(p.lot.spaces, c.lot) }, money, canAfford: share <= finance.available, m };
   };
   const preview = (m) => {
@@ -719,6 +719,9 @@ async function boot() {
       p.underKey = key;
       p.underReq = ++underReq;
       sim.postMessage({ type: 'underLot', req: underReq, ring });
+      // No answer (a simulation older than this page, cached by the browser): said, rather than counting for ever.
+      const req = underReq;
+      setTimeout(() => { if (devPick === p && p.underReq === req && !p.under) { p.under = { lost: true }; p.update?.(designView()); } }, 5000);
     }, 150);
   };
   const quick = () => { const w = designView(); preview(w.m); devPick.update(w); askUnder(); }; // the map and numbers only
@@ -2936,7 +2939,10 @@ async function boot() {
     } else if (m.type === 'project') {
       if (m.req === projectReq && editor.active) { contracts.applyProjection(m.out, m.theta); drawContracts(); }
     } else if (m.type === 'underLot') {
-      if (devPick?.custom && m.req === devPick.underReq) { devPick.under = m; devPick.update?.(designView()); }
+      if (devPick?.custom && m.req === devPick.underReq) {
+        if (m.pending) { devPick.underKey = null; setTimeout(askUnder, 1000); } // (the city not loaded yet: ask again)
+        else { devPick.under = m; devPick.update?.(designView()); }
+      }
     } else if (m.type === 'developed') {
       // Sites cleared: the people who lost homes and jobs, kept on the development (the first time only: a reload
       // clears them again). Your choices (a contract or your own) cost Community standing for the homes.
