@@ -13,6 +13,8 @@ import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineL
   updateStopLive, esc, showBuilding, showDesign, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
 import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
+import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
+import { renderStats, wireCharts } from './ui/stats.js';
 import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
@@ -269,6 +271,7 @@ async function boot() {
     const list = document.createElement('div');
     list.dataset.subpane = 'stations';
     list.innerHTML = '<div class="note">Counting…</div>';
+    lineStopRows = null; // (another line's, until this one's come)
     const tabs = document.createElement('div');
     tabs.className = 'subtabs';
     tabs.innerHTML = '<button data-sub="overview">Overview</button><button data-sub="stations">Stations</button>';
@@ -283,14 +286,23 @@ async function boot() {
     tabs.onclick = (e) => { const b = e.target.closest('[data-sub]'); if (b) set(b.dataset.sub); };
     set(lineSub);
   };
-  const drawLineStops = (rows) => {
+  // Its order (player's ask 2026-12-19): along the line, or by who boarded today, most or least first. Kept across
+  // lines and the redraw each second.
+  let lineStopSort = 'line';
+  let lineStopRows = null;
+  const drawLineStops = (rows = lineStopRows) => {
     const el = panel.querySelector('[data-subpane="stations"]');
-    if (!el) return;
+    if (!el || !rows) return;
+    lineStopRows = rows;
     const n = (x) => Math.round(x).toLocaleString('en-CA');
-    el.innerHTML = `<div class="ls-row ls-head"><span>${rows.length} stops</span><span>Waiting now</span><span>Boarded today</span></div>
-      <ol class="ls-list">${rows.map(([sid, name, lon, lat, w, b]) => `<li class="ls-row"><a href="#" data-st="${esc(sid)}" data-at="${lon},${lat}">${esc(name)}</a>
-        <span>${n(w)}</span><span>${n(b)}</span></li>`).join('')}</ol>
-      <div class="note">Waiting: for this line. Boarded: on every line at the stop.</div>`;
+    const order = lineStopSort === 'line' ? rows : [...rows].sort((a, b) => (lineStopSort === 'most' ? b[5] - a[5] : a[5] - b[5]));
+    const sorts = [['line', 'Along the line'], ['most', 'Most boarded'], ['least', 'Least boarded']];
+    el.innerHTML = `<div class="lt-mode ls-sort">${sorts.map(([k, label]) => `<button data-ls-sort="${k}" aria-pressed="${k === lineStopSort}">${label}</button>`).join('')}</div>
+      <div class="ls-row ls-head"><span>${rows.length} stops</span><span>Waiting now</span><span>Boarded today</span><span>Boarded from new developments</span></div>
+      <ol class="ls-list">${order.map(([sid, name, lon, lat, w, b, dev]) => `<li class="ls-row"><a href="#" data-st="${esc(sid)}" data-at="${lon},${lat}">${esc(name)}</a>
+        <span>${n(w)}</span><span>${n(b)}</span><span>${n(dev ?? 0)}</span></li>`).join('')}</ol>
+      <div class="note">Waiting: for this line. Boarded: on every line at the stop. From new developments: their residents, and their workers on the way to work.</div>`;
+    el.querySelectorAll('[data-ls-sort]').forEach((b) => { b.onclick = () => { lineStopSort = b.dataset.lsSort; drawLineStops(); }; });
     el.querySelectorAll('[data-st]').forEach((a) => { a.onclick = (e) => {
       e.preventDefault();
       map.flyTo({ center: a.dataset.at.split(',').map(Number), zoom: Math.max(map.getZoom(), 15), duration: 800 });
@@ -1416,12 +1428,19 @@ async function boot() {
   };
   buildTabs.onclick = (e) => { const b = e.target.closest('[data-sub]'); if (b) setBuildSub(b.dataset.sub); };
   const planList = document.getElementById('plan-list');
+  // Projects: those being built, or the finished ones (player's ask 2026-12-19), one list at a time.
+  let projSub = 'building';
   const listPlans = () => {
     if (buildSub === 'extend') drawExtendList();
     const started = plans.plans.filter((p) => p.project).sort((a, b) => a.project.order - b.project.order);
     const waiting = plans.plans.filter((p) => !p.project);
-    planList.innerHTML = (started.length ? `<div class="section">Projects</div>${started.map((p) =>
-      projectItem(p, p.kind === 'change' ? chip(lineFor(p.line)) : planChip(p), titleOf(p), phasesOf(p))).join('')}` : '')
+    const by = { building: started.filter((p) => !p.project.built), finished: started.filter((p) => p.project.built) };
+    const shown = by[projSub];
+    planList.innerHTML = (started.length ? `<div class="section">Projects</div>
+      <div class="lt-mode proj-sub">${[['building', 'Building'], ['finished', 'Finished']].map(([k, label]) =>
+        `<button data-proj="${k}" aria-pressed="${k === projSub}">${label} · ${by[k].length}</button>`).join('')}</div>
+      ${shown.length ? shown.map((p) => projectItem(p, p.kind === 'change' ? chip(lineFor(p.line)) : planChip(p), titleOf(p), phasesOf(p))).join('')
+        : `<div class="pane-note">${projSub === 'building' ? 'Nothing being built.' : 'Nothing finished yet.'}</div>`}` : '')
       + (waiting.length ? `<div class="section">Plans</div>${waiting.map((p) => {
       const ev = evalOf(p);
       if (p.kind === 'change') {
@@ -1433,7 +1452,12 @@ async function boot() {
     }).join('')}` : '');
     drawPlans();
   };
-  planList.onclick = (ev) => { const b = ev.target.closest('[data-plan]'); if (b) selectPlan(b.dataset.plan); };
+  planList.onclick = (ev) => {
+    const t = ev.target.closest('[data-proj]');
+    if (t) { projSub = t.dataset.proj; listPlans(); return; }
+    const b = ev.target.closest('[data-plan]');
+    if (b) selectPlan(b.dataset.plan);
+  };
   document.getElementById('tool-subway').onclick = () => newPlan('subway');
   document.getElementById('tool-lrt').onclick = () => newPlan('lrt');
   document.getElementById('tool-housing').onclick = () => startHousing();
@@ -1944,7 +1968,7 @@ async function boot() {
   // Close when no tab is open); they show whenever the details panel isn't hidden.
   const dock = document.getElementById('dock');
   const tabs = [...document.querySelectorAll('#dock-tabs [data-tab]')];
-  const TAB_LABEL = { contracts: 'Contracts', arcs: 'Arcs', lines: 'Lines', build: 'Build', overlays: 'Overlays', finance: 'Finance', settings: 'Settings' };
+  const TAB_LABEL = { stats: 'Statistics', contracts: 'Contracts', arcs: 'Arcs', lines: 'Lines', build: 'Build', overlays: 'Overlays', finance: 'Finance', settings: 'Settings' };
   let tab = null;
   const syncDock = () => {
     const detail = !panel.hidden;
@@ -1956,8 +1980,43 @@ async function boot() {
     if (back) back.textContent = tab ? TAB_LABEL[tab] : 'Close';
   };
   new MutationObserver(syncDock).observe(panel, { attributes: true, attributeFilter: ['hidden'], childList: true });
+  // ---------------- the Statistics tab (player's ask 2026-12-19): a record a day (game/stats.js), against Day 1
+  const statsLog = new StatsLog();
+  let statsBase = null; // Day 1's record (monday.json)
+  let statsLedger = null; // the latest ledger's part of a day's record, waiting for that day's trips
+  let statsSub = 'ridership';
+  const statsBody = document.getElementById('stats-body');
+  const statsTabs = document.getElementById('stats-tabs');
+  wireCharts(statsBody);
+  // A line's mode for boardings (an LRT converted to subway counts as subway; bus routes are buses).
+  const statsModeOf = (id) => (id === 'UP' ? 'regional' : ['subway', 'lrt', 'streetcar', 'regional'].includes(finance.modeOf[id]) ? finance.modeOf[id] : 'bus');
+  const statsName = (id) => lineFor(id)?.name ?? (network.get(id) ? `${id} ${routeName(network.get(id))}` : `Route ${id}`);
+  const drawStats = () => { if (tab === 'stats') renderStats(statsBody, { log: statsLog, base: statsBase, sub: statsSub, name: statsName }); };
+  statsTabs.querySelectorAll('[data-sub]').forEach((b) => {
+    b.onclick = () => {
+      statsSub = b.dataset.sub;
+      statsTabs.querySelectorAll('[data-sub]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      drawStats();
+    };
+  });
+  // A day measured: its trips, its ledger's part and the developments as they stand. A day the game opened partway
+  // through is left out (its trips count only from then).
+  const recordStats = (m) => {
+    if (m.day === contracts.cutShort) return;
+    const open = developments.list.filter((d) => d.state === 'open');
+    const schools = new Set(developments.list.filter((d) => d.use === 'school').map((d) => d.id));
+    statsLog.add({ ...tripStats(m, schools), ...(statsLedger?.day === m.day ? statsLedger : {}), day: m.day, kind: m.kind,
+      residents: Math.round(zones.residents.reduce((a, b) => a + b, 0)),
+      devRes: Math.round(open.reduce((a, d) => a + d.occupancy * d.homes * d.perHome, 0)),
+      devJobs: Math.round(open.reduce((a, d) => a + d.occupancy * d.jobs, 0)),
+      homes: open.reduce((a, d) => a + d.homes, 0),
+      displaced: developments.list.reduce((a, d) => a + (d.displaced?.res ?? 0), 0),
+      displacedJobs: developments.list.reduce((a, d) => a + (d.displaced?.jobs ?? 0), 0) });
+    drawStats();
+  };
   const setTab = (name) => {
     tab = name;
+    if (name === 'stats') drawStats();
     if (name !== 'build' && extendKey) setExtendLine(null);
     if (name === 'finance') drawFinance();
     if (name === 'agency') drawAgency();
@@ -2319,6 +2378,7 @@ async function boot() {
   // The first Monday, measured in advance (pipeline/seed_monday.mjs): offers from the start.
   loadJSON('data/toronto/monday.json').then((j) => {
     contracts.setBaseline(j);
+    statsBase = j.stats ?? null; // Day 1 (the city as inherited), for the Statistics tab
     // A new game opens on the guide.
     if (contracts.tutorial.active && contracts.tutorial.step === 0 && !contracts.held.length && !tab) setTab('contracts');
   }).catch((err) => console.warn('No Monday baseline', err));
@@ -2753,6 +2813,7 @@ async function boot() {
     if (e.key === 'o' || e.key === 'O') toggleTab('overlays');
     if (e.key === 'f' || e.key === 'F') toggleTab('finance');
     if (e.key === 'a' || e.key === 'A') toggleTab('agency');
+    if (e.key === 'i' || e.key === 'I') toggleTab('stats');
     if (e.key === 'n' || e.key === 'N') toggleCalls();
     if (e.key === 'd' || e.key === 'D') cycleDensity();
     if (e.key === 't' || e.key === 'T') toggleTraffic();
@@ -2930,7 +2991,8 @@ async function boot() {
       editor.onRoute(m);
     } else if (m.type === 'ledger') {
       contracts.onLedger(m);
-      finance.book(m);
+      const booked = finance.book(m);
+      statsLedger = { day: m.day, ...ledgerStats(m, statsModeOf, (id) => !linesById[id] && !!ownLine(id)), ...dayMoney(booked) };
       today = m.day + 1;
       projectDay();
       landDay();
@@ -2972,6 +3034,7 @@ async function boot() {
     } else if (m.type === 'day') {
       saveDay?.({ ...m, whole: contracts.cutShort !== m.day });
     } else if (m.type === 'trips') {
+      recordStats(m); // (before onTrips, which may end a day cut short)
       contracts.onTrips(m);
       if (density === 'stranded') setStranded(map, contracts.stranded);
     } else if (m.type === 'fares') {

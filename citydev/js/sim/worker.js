@@ -285,6 +285,9 @@ async function boot() {
   trains = new Trains(net, K);
   rng = mulberry32(SEED * 9973);
   const A = city.agents;
+  // A development's person, as for its trips (finish): a resident, or a worker on the way to work.
+  trains.isDev = (r) => devOfB.size > 0 && r.agent !== undefined
+    && (devOfB.has(A.home[r.agent]) || (r.purpose === WORK_PURPOSE && devOfB.has(A.anchor[r.agent])));
   growth = makeGrowth(city);
   applyDevs(); // developments already under way (sent before the city was ready)
   where = new Int16Array(A.home.length).fill(-1); // agent arrays have room for people moving in later
@@ -1479,7 +1482,7 @@ onmessage = (e) => {
   }
   if (m.type === 'vehicle' && city) postMessage(vehicleInfo(m.id));
   // A line's stops in order (its services' way out, each stop once), with who is waiting for this line now and who
-  // has boarded there today on any line (people): the Stations subtab of a line's panel.
+  // has boarded there today on any line, and of them developments' people (people): the Stations subtab of a line's panel.
   if (m.type === 'lineStops' && city) {
     const lis = new Set(net.lines.flatMap((l, i) => (l.id === m.line && !l.retired ? [i] : [])));
     const at = new Map(); // stop → its place in the list
@@ -1493,7 +1496,7 @@ onmessage = (e) => {
     }
     const rows = [...at.keys()].sort((a, b) => at.get(a) - at.get(b)).map((st) => {
       const x = net.stops[st];
-      return [x.id, x.name, x.lon, x.lat, (waiting.get(st) ?? 0) * K, trains.stopBoardings[st]];
+      return [x.id, x.name, x.lon, x.lat, (waiting.get(st) ?? 0) * K, trains.stopBoardings[st], trains.devStopBoardings[st]];
     });
     postMessage({ type: 'lineStops', line: m.line, rows });
   }
