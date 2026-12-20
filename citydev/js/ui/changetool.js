@@ -1,13 +1,15 @@
 // The Change tool (SPEC §12.3 stage 1c): select stretches of a subway or LRT line and plan a change to them.
 // Its controls are in the tool palette along the bottom (SPEC §9.1).
 //
+// One plan can hold a part of each kind (re-grade, tracks, stations, convert), worked on together: the kind
+// buttons pick which part the clicks edit, each with its own selection; a dot marks the parts with work in them.
 // Click a stretch of the line (between two stations) to select it, again to drop it; shift-click selects every
 // stretch from the last one clicked. Stations: click the selected track to add a station there, a station to
 // close it (again to keep it). Convert works on the whole line. Nothing is built: the plan shows its cost, time
 // and the closures it would cause, and can carry a replacement bus route for them.
 
 import { CHANGE_STATIONS, CHANGE_TRACK, setChangeView } from '../map/railplans.js';
-import { CHANGE_LABEL, changeTitle, evaluateChange } from '../game/railchange.js';
+import { blankPart, CHANGE_LABEL, changeTitle, evaluateChange, tunnels } from '../game/railchange.js';
 import { GRADE_LABEL, GRADES } from '../game/railplan.js';
 import { chip } from './panels.js';
 import { money } from '../game/finance.js';
@@ -49,6 +51,7 @@ export class ChangeEditor {
     this.close();
     Object.assign(this, { isNew, line, stretches });
     this.draft = structuredClone(plan);
+    this.type = this.draft.parts[0].type; // the part the clicks edit
     this.lastK = null;
     this.history = [];
     this.map.getCanvas().style.cursor = 'pointer';
@@ -64,29 +67,38 @@ export class ChangeEditor {
     this.map.getCanvas().style.cursor = '';
   }
 
+  // The part being edited (made when its kind is first picked).
+  part() {
+    let p = this.draft.parts.find((x) => x.type === this.type);
+    if (!p) { p = blankPart(this.type, this.line); this.draft.parts.push(p); }
+    return p;
+  }
+
   snapshot() {
-    this.history.push(JSON.stringify([this.draft.sel, this.draft.change]));
+    this.history.push(JSON.stringify([this.draft.parts, this.type]));
     if (this.history.length > HISTORY) this.history.shift();
   }
 
   undo() {
     const last = this.history.pop();
     if (!last) return;
-    [this.draft.sel, this.draft.change] = JSON.parse(last);
+    [this.draft.parts, this.type] = JSON.parse(last);
     this.renderPanel();
     this.update();
   }
 
   update() {
     const d = this.draft;
+    const c = this.part();
     this.ev = evaluateChange(d, this.line, this.stretches, this.hooks.ctx);
-    const c = d.change;
+    const st = d.parts.find((x) => x.type === 'stations'); // (its closures and new stations show whichever part is edited)
     const byId = Object.fromEntries(this.hooks.ctx.stations.map((s) => [s.id, s]));
     const ids = [...new Set(this.stretches.flatMap((s) => [s.from, s.to]))];
     const stations = ids.filter((id) => byId[id] && !this.line.fixed?.includes(id)).map((id) => ({ id, name: byId[id].name, lon: byId[id].lon, lat: byId[id].lat,
-      state: c.type === 'stations' && c.close.includes(id) ? 'closed' : '' }));
-    if (c.type === 'stations') for (const s of c.add) stations.push({ id: `new:${s.m}`, name: s.name, lon: s.lon, lat: s.lat, state: 'new' });
-    setChangeView(this.map, { stretches: this.stretches, colour: this.line.colour, sel: this.ev.sel, closed: this.ev.closed, stations });
+      state: st?.close.includes(id) ? 'closed' : '' }));
+    for (const s of st?.add ?? []) stations.push({ id: `new:${s.m}`, name: s.name, lon: s.lon, lat: s.lat, state: 'new' });
+    const sel = c.type === 'convert' ? this.stretches.units.map((x) => x.u) : c.sel;
+    setChangeView(this.map, { stretches: this.stretches, colour: this.line.colour, sel, closed: this.ev.closed, stations });
     this.refresh();
   }
 
@@ -98,8 +110,8 @@ export class ChangeEditor {
   }
 
   click(e) {
-    const d = this.draft;
-    const c = d.change;
+    const c = this.part();
+    const d = c; // (the selection is the part's own)
     if (c.type === 'convert') return;
     const box = [[e.point.x - 7, e.point.y - 7], [e.point.x + 7, e.point.y + 7]];
     if (c.type === 'stations') {
@@ -136,7 +148,7 @@ export class ChangeEditor {
         const b = at(m + 30);
         this.hooks.name(lon, lat, Math.atan2((b[1] - a[1]) * 111132, (b[0] - a[0]) * 80480)).then((name) => {
           add.name = name || 'New station';
-          if (this.draft === d) this.update();
+          if (this.draft && this.part() === c) this.update();
         });
         return;
       }
@@ -156,14 +168,13 @@ export class ChangeEditor {
   hover(e) {
     const box = [[e.point.x - 7, e.point.y - 7], [e.point.x + 7, e.point.y + 7]];
     const on = this.map.queryRenderedFeatures(box, { layers: [...CHANGE_TRACK, CHANGE_STATIONS] }).length;
-    this.map.getCanvas().style.cursor = on && this.draft.change.type !== 'convert' ? 'pointer' : '';
+    this.map.getCanvas().style.cursor = on && this.type !== 'convert' ? 'pointer' : '';
   }
 
   // ---------------------------------------------------------------- the palette
 
   renderPanel() {
-    const d = this.draft;
-    const c = d.change;
+    const c = this.part();
     const lrt = this.line.mode === 'lrt';
     const go = this.line.mode === 'regional'; // a GO line or UP Express: infill stations only (feedback after M6)
     const own = !!this.line.own; // a new line of yours: stations only (player's ask, 2026-12-17)
@@ -203,11 +214,9 @@ export class ChangeEditor {
     const q = (sel) => pal.querySelector(sel);
     q('[data-types]').onclick = (e) => {
       const b = e.target.closest('[data-type]');
-      if (!b || b.dataset.type === c.type) return;
-      this.snapshot();
-      const t = b.dataset.type;
-      d.change = t === 'regrade' ? { type: t, grade: lrt ? 'elevated' : 'tunnel' } : t === 'tracks' ? { type: t }
-        : t === 'stations' ? { type: t, add: [], close: [], lengthen: false } : { type: t, grade: 'tunnel' };
+      if (!b || b.dataset.type === this.type) return;
+      this.type = b.dataset.type; // (the other parts keep their work)
+      this.lastK = null;
       this.renderPanel();
       this.update();
     };
@@ -236,16 +245,21 @@ export class ChangeEditor {
     const d = this.draft;
     if (!d) return;
     const ev = this.ev;
+    // The kinds with work in them, dotted.
+    this.palette.querySelectorAll('[data-type]').forEach((b) => {
+      const j = d.parts.findIndex((x) => x.type === b.dataset.type);
+      b.classList.toggle('has', j >= 0 && !ev.parts[j].nothing);
+    });
+    const pe = ev.parts[d.parts.indexOf(this.part())];
     const q = (sel) => this.palette.querySelector(sel);
     q('[data-hint]').textContent = this.line.mode === 'regional'
       ? 'Click a station to close it. To add one, select stretches between stations in the city, then click the selected track (1 km or more from the next).'
-      : this.line.own ? 'Click a station to close it. To add one, select stretches, then click the selected track.' : HINTS[d.change.type];
+      : this.line.own ? 'Click a station to close it. To add one, select stretches, then click the selected track.' : HINTS[this.type];
     const n = ev.stationsIn.length;
-    const closing = d.change.type === 'stations' && d.change.close.length > 0;
-    q('[data-stats]').innerHTML = ev.sel.length || closing
+    q('[data-stats]').innerHTML = !ev.nothing
       ? `${esc(changeTitle({ ...d, sel: ev.sel }, this.stretches, this.hooks.stationName))}${ev.sel.length ? ` · <b>${ev.km.toFixed(1)} km</b> · ${n} stations` : ''}${ev.nothing ? ''
         : ` · <b>${money(ev.cost)}</b> · about <b>${years(ev.days)}</b>${this.hooks.team?.(ev.cost, ev.days,
-          d.change.grade === 'tunnel' && (d.change.type === 'regrade' || d.change.type === 'convert') ? 1 : 0) ?? ''}`}`
+          tunnels(d) ? 1 : 0) ?? ''}`}`
       : 'Click the line to select stretches.';
     q('[data-rows]').innerHTML = changeRows(ev, this.line).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
     // Closures, and the replacement bus for them.
@@ -260,15 +274,18 @@ export class ChangeEditor {
     } else cl.innerHTML = ev.sel.length && !ev.problems.length ? 'No closures: the line keeps running.' : '';
     cl.hidden = !cl.innerHTML;
     const err = q('[data-error]');
-    err.hidden = !ev.problems.length;
-    err.textContent = ev.problems.join(' · ');
-    q('[data-act="save"]').disabled = (!ev.sel.length && !closing) || ev.nothing;
+    // The plan's problems, and the part being edited's own while it has nothing to do (an empty part is left out).
+    const problems = [...new Set([...(ev.nothing ? [] : ev.problems), ...(pe?.nothing && (pe.sel.length || ev.nothing) ? pe.problems : [])])];
+    err.hidden = !problems.length;
+    err.textContent = problems.join(' · ');
+    q('[data-act="save"]').disabled = ev.nothing;
     q('[data-act="undo"]').disabled = !this.history.length;
   }
 
   save() {
     const d = this.draft;
-    if (d.change.type === 'convert') d.sel = this.stretches.units.map((x) => x.u);
+    d.parts = d.parts.filter((_, j) => !this.ev.parts[j].nothing);
+    for (const p of d.parts) if (p.type === 'convert') p.sel = this.stretches.units.map((x) => x.u);
     if (!this.ev.closedRuns?.length) d.replacement = null;
     this.close();
     this.hooks.onSave(d);

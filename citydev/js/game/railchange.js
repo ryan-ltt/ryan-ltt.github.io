@@ -3,12 +3,15 @@
 // M6) takes only infill stations, between its stations in the city (main.js gives it surface stretches); Metrolinx
 // then stops every train there.
 //
-// A change plan: {id, kind: 'change', line, sel: [stretch indices], change, replacement}. `change` is one of
-//   {type: 'regrade', grade}                      bury, elevate or bring down the selected stretches
-//   {type: 'tracks'}                              double → four tracks (more trains an hour; express later)
-//   {type: 'stations', add: [{m, lon, lat, name}], close: [station id], lengthen}  infill, close, longer platforms
-//   {type: 'convert', grade}                      LRT → subway, the whole line; its street-running track goes to
+// A change plan: {id, kind: 'change', line, parts, replacement}. Its parts (player's ask, 2026-12-19: re-grade a
+// stretch and close stations in one project) are at most one of each kind, each with its own selection
+// (sel: part indices u):
+//   {type: 'regrade', sel, grade}                 bury, elevate or bring down the selected stretches
+//   {type: 'tracks', sel}                         double → four tracks (more trains an hour; express later)
+//   {type: 'stations', sel, add: [{m, lon, lat, name}], close: [station id], lengthen}  infill, close, longer platforms
+//   {type: 'convert', sel, grade}                 LRT → subway, the whole line; its street-running track goes to
 //                                                 `grade` (tunnel or elevated)
+// The parts are worked on together: the plan costs their sum and takes as long as the longest.
 // `replacement` is a bus route (as the route tool saves it, not in the network) to run while stretches are closed.
 //
 // Closures: re-grading and converting close the track while the work is done. Adding tracks beside a line,
@@ -75,17 +78,68 @@ export function runsOf(sel) {
 
 const uniq = (xs) => [...new Set(xs)];
 
-// Everything the tool shows about a change: what it costs, how long, what it closes and for how long.
-// plan.sel lists parts (u); res.closed lists stretches (k): trains can only turn back at stations, so a stretch
-// with any part being worked on is out of service.
+// A plan's part of a kind, or undefined.
+export const partOf = (plan, type) => plan.parts.find((x) => x.type === type);
+// A new, empty part.
+export function blankPart(type, line) {
+  if (type === 'regrade') return { type, sel: [], grade: line.mode === 'lrt' ? 'elevated' : 'tunnel' };
+  if (type === 'stations') return { type, sel: [], add: [], close: [], lengthen: false };
+  if (type === 'convert') return { type, sel: [], grade: 'tunnel' };
+  return { type, sel: [] };
+}
+// Whether the plan has tunnelling in it (the team's tunnel crews, team.js).
+export const tunnels = (plan) => plan.parts.some((x) => (x.type === 'regrade' || x.type === 'convert') && x.grade === 'tunnel');
+
+// Everything the tool shows about a change: what it costs, how long, what it closes and for how long; `parts`
+// has each part's own evaluation, in plan order. Parts with nothing to do are left out of the sums.
 export function evaluateChange(plan, line, stretches, ctx) {
-  const M = line.mode === 'regional' ? GO_CHANGE : RAIL_MODES[line.mode];
-  const S = RAIL_MODES.subway;
-  const c = plan.change;
+  const parts = plan.parts.map((p) => evaluatePart(p, line, stretches, ctx));
+  const live = parts.filter((r) => !r.nothing);
   const units = stretches.units;
   const byId = Object.fromEntries(ctx.stations.map((s) => [s.id, s]));
   const name = (id) => byId[id]?.name ?? id;
-  const sel = c.type === 'convert' ? units.map((x) => x.u) : plan.sel.filter((u) => units[u]);
+  const sel = uniq(live.flatMap((r) => r.sel)).sort((a, b) => a - b);
+  const res = { cost: 0, items: [], days: 0, closed: [], problems: [], km: 0, sel, runs: runsOf(sel), stationsIn: [], work: [], boxes: [], parts };
+  if (!live.length) {
+    res.nothing = true;
+    res.problems.push(parts.find((r) => r.problems.length)?.problems[0] ?? 'Click the line to select the stretches to change');
+    return res;
+  }
+  for (const r of live) {
+    res.cost += r.cost;
+    res.items.push(...r.items);
+    res.days = Math.max(res.days, r.days);
+    res.closed.push(...r.closed);
+    res.problems.push(...r.problems);
+    res.stationsIn.push(...r.stationsIn);
+    res.work.push(...r.work);
+    res.boxes.push(...r.boxes);
+  }
+  res.closed = uniq(res.closed).sort((a, b) => a - b);
+  res.stationsIn = uniq(res.stationsIn);
+  for (const u of sel) res.km += (units[u].m1 - units[u].m0) / 1000;
+  res.note = uniq(live.map((r) => r.note).filter(Boolean)).join(' ') || undefined;
+  // While closed: the pieces of the line still running, and a name for the closed part.
+  if (res.closed.length) {
+    const open = stretches.filter((s) => !res.closed.includes(s.k)).map((s) => s.k);
+    res.pieces = runsOf(open).map(([a, b]) => `${name(stretches[a].from)}–${name(stretches[b].to)}`);
+    res.closedRuns = runsOf(res.closed).map(([a, b]) => ({ from: stretches[a].from, to: stretches[b].to,
+      text: `${name(stretches[a].from)}–${name(stretches[b].to)}`,
+      km: stretches.slice(a, b + 1).reduce((t, s) => t + (s.m1 - s.m0) / 1000, 0),
+      stations: [stretches[a].from, ...stretches.slice(a, b + 1).map((s) => s.to)] }));
+  }
+  return res;
+}
+
+// One part's evaluation. sel lists parts (u); res.closed lists stretches (k): trains can only turn back at
+// stations, so a stretch with any part being worked on is out of service.
+function evaluatePart(c, line, stretches, ctx) {
+  const M = line.mode === 'regional' ? GO_CHANGE : RAIL_MODES[line.mode];
+  const S = RAIL_MODES.subway;
+  const units = stretches.units;
+  const byId = Object.fromEntries(ctx.stations.map((s) => [s.id, s]));
+  const name = (id) => byId[id]?.name ?? id;
+  const sel = c.type === 'convert' ? units.map((x) => x.u) : c.sel.filter((u) => units[u]);
   const runs = runsOf(sel);
   // work: the parts worked on ({u, open: in the open air rather than a tunnel}); boxes: [lon, lat] of stations
   // dug or rebuilt (construction sites, projects.js).
@@ -94,6 +148,7 @@ export function evaluateChange(plan, line, stretches, ctx) {
   const closing = c.type === 'stations' && c.close.length > 0;
   if (!sel.length && !closing) {
     res.problems.push('Click the line to select the stretches to change');
+    res.nothing = true;
     return res;
   }
   const dense = (lon, lat) => 1 + Math.min(1, Math.max(0, (ctx.density(lon, lat) - DENSE.from) / DENSE.span));
@@ -231,15 +286,6 @@ export function evaluateChange(plan, line, stretches, ctx) {
     res.note = 'The whole line closes while it is converted. Subway trains are ordered separately (stage 3).';
   }
   res.days = res.nothing ? 0 : days;
-  // While closed: the pieces of the line still running, and a name for the closed part.
-  if (res.closed.length) {
-    const open = stretches.filter((s) => !res.closed.includes(s.k)).map((s) => s.k);
-    res.pieces = runsOf(open).map(([a, b]) => `${name(stretches[a].from)}–${name(stretches[b].to)}`);
-    res.closedRuns = runsOf(res.closed).map(([a, b]) => ({ from: stretches[a].from, to: stretches[b].to,
-      text: `${name(stretches[a].from)}–${name(stretches[b].to)}`,
-      km: stretches.slice(a, b + 1).reduce((t, s) => t + (s.m1 - s.m0) / 1000, 0),
-      stations: [stretches[a].from, ...stretches.slice(a, b + 1).map((s) => s.to)] }));
-  }
   return res;
 }
 
@@ -255,24 +301,27 @@ function stationGrade(stretches, id) {
   return stretches.find((x) => x.to === id)?.grades.at(-1)?.[2] ?? 'surface';
 }
 
-// "Elevated: Laird–Kennedy" for the plan list and panel.
+// "Elevated: Laird–Kennedy · Close Dupont" for the plan list and panel: each part with something to do.
 export const changeTitle = (plan, stretches, stationName) => {
-  const c = plan.change;
   const units = stretches.units;
   // Station to station; "(part)" when a run starts or ends where the grade changes rather than at a station.
-  const where = uniq(runsOf(plan.sel.filter((u) => units[u])).map(([a, b]) => `${stationName(stretches[units[a].k].from)}–${
-    stationName(stretches[units[b].k].to)}${units[a].first && units[b].last ? '' : ' (part)'}`)).join(', ') || 'nothing selected';
-  return {
-    regrade: `${GRADE_LABEL[c.grade]}: ${where}`,
-    tracks: `Four tracks: ${where}`,
-    stations: !plan.sel.length && c.close?.length ? `Close ${c.close.map(stationName).join(', ')}` : `Stations: ${where}`,
-    convert: `Convert to subway`,
-  }[c.type] ?? '';
+  const whereOf = (sel) => uniq(runsOf(sel.filter((u) => units[u])).map(([a, b]) => `${stationName(stretches[units[a].k].from)}–${
+    stationName(stretches[units[b].k].to)}${units[a].first && units[b].last ? '' : ' (part)'}`)).join(', ');
+  const titles = plan.parts.map((c) => {
+    if (c.type === 'convert') return 'Convert to subway';
+    const where = whereOf(c.sel);
+    if (c.type === 'stations') {
+      if (!c.add.length && !c.lengthen) return c.close.length ? `Close ${c.close.map(stationName).join(', ')}` : '';
+      return where ? `Stations: ${where}` : '';
+    }
+    if (!where) return '';
+    return c.type === 'regrade' ? `${GRADE_LABEL[c.grade]}: ${where}` : `Four tracks: ${where}`;
+  }).filter(Boolean);
+  return titles.join(' · ') || 'nothing selected';
 };
 
-export const freshChange = (id, line) => ({ id, kind: 'change', line: line.id, sel: [],
-  change: line.mode === 'regional' || line.own ? { type: 'stations', add: [], close: [], lengthen: false }
-    : { type: 'regrade', grade: line.mode === 'subway' ? 'tunnel' : 'elevated' }, replacement: null });
+export const freshChange = (id, line) => ({ id, kind: 'change', line: line.id,
+  parts: [blankPart(line.mode === 'regional' || line.own ? 'stations' : 'regrade', line)], replacement: null });
 
 export { GRADES };
 

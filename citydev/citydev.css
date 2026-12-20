@@ -783,6 +783,8 @@ button.toast { cursor: pointer; }
 .lb-stops a:hover { text-decoration: underline; }
 .lb-stops i { display: block; height: 6px; border-radius: 3px; background: #da291c; min-width: 2px; }
 .lb-when { justify-content: flex-start; flex-wrap: wrap; margin: 2px 0 6px; }
+/* The Change tool: kinds with work in the plan (changetool.js) */
+[data-types] button.has::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-left: 5px; vertical-align: 1px; }
 /* A line's Stations subtab (main.js drawLineStops) */
 .ls-list { list-style: none; margin: 0 0 8px; padding: 0; }
 .ls-row { display: grid; grid-template-columns: 1fr 6em 6.5em; gap: 6px; font-size: 12px; padding: 2px 0; align-items: baseline; }

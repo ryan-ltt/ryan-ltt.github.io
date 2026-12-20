@@ -384,19 +384,22 @@ export class RailService {
   apply(plan, ev, stretches, st = null) {
     const keep = !st;
     st ??= this.st(plan.line);
-    const c = plan.change;
     const units = stretches.units;
-    if (c.type === 'regrade') for (const w of ev.work) st.regrades.push([units[w.u].m0, units[w.u].m1, c.grade]);
-    if (c.type === 'tracks') for (const w of ev.work) st.quad.push([units[w.u].m0, units[w.u].m1]);
-    if (c.type === 'stations') {
-      c.add.forEach((s, i) => st.added.push({ id: `${plan.id}s${i}`, name: s.name, lon: s.lon, lat: s.lat, m: s.m }));
-      st.closed.push(...c.close);
-      if (c.lengthen) st.platforms.push(...ev.stationsIn);
-    }
-    if (c.type === 'convert') {
-      st.mode = 'subway';
-      for (const x of units) if (x.grade === 'surface') st.regrades.push([x.m0, x.m1, c.grade]);
-    }
+    plan.parts.forEach((c, j) => {
+      const pe = ev.parts[j]; // (each part's own evaluation)
+      if (!pe || pe.nothing) return;
+      if (c.type === 'regrade') for (const w of pe.work) st.regrades.push([units[w.u].m0, units[w.u].m1, c.grade]);
+      if (c.type === 'tracks') for (const w of pe.work) st.quad.push([units[w.u].m0, units[w.u].m1]);
+      if (c.type === 'stations') {
+        c.add.forEach((s, i) => st.added.push({ id: `${plan.id}s${i}`, name: s.name, lon: s.lon, lat: s.lat, m: s.m }));
+        st.closed.push(...c.close);
+        if (c.lengthen) st.platforms.push(...pe.stationsIn);
+      }
+      if (c.type === 'convert') {
+        st.mode = 'subway';
+        for (const x of units) if (x.grade === 'surface') st.regrades.push([x.m0, x.m1, c.grade]);
+      }
+    });
     if (keep) this.save();
   }
 

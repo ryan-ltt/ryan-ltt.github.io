@@ -34,7 +34,7 @@ import { addContractLayers, showContractAreas } from './map/contractmap.js';
 import { addPlanLayers, PLAN_LAYER, PLAN_STATIONS, setPlans } from './map/railplans.js';
 import { evaluatePlan, GRADE_LABEL, GRADES, lineEnds, planContext, planEnds, planName, RailPlans, reversePlan } from './game/railplan.js';
 import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.js';
-import { changeTitle, evaluateChange, freshChange, stretchesOf } from './game/railchange.js';
+import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
 import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStanding, workDay, WORKS } from './game/projects.js';
@@ -368,7 +368,8 @@ async function boot() {
     const p = m && plans.get(m[1]);
     if (!p) return null;
     const k = Number(m[3]);
-    if (m[2] === 's') return p.kind === 'change' && p.change?.add?.[k] ? { p, add: p.change.add[k] } : null;
+    const adds = p.kind === 'change' ? partOf(p, 'stations')?.add : null;
+    if (m[2] === 's') return adds?.[k] ? { p, add: adds[k] } : null;
     const s = p.kind === 'change' ? null : evalOf(p).stations[k];
     return s && !s.terminal ? { p, s: p.stations[s.j] } : null;
   };
@@ -401,7 +402,7 @@ async function boot() {
     return { id, name: (r.s ?? r.add).name, lon: at.lon, lat: at.lat, lines: [line], p: r.p };
   };
   // The stations a plan adds (built or not).
-  const stationIdsOf = (p) => (p.kind === 'change' ? (p.change.add ?? []).map((_, i) => `${p.id}s${i}`)
+  const stationIdsOf = (p) => (p.kind === 'change' ? (partOf(p, 'stations')?.add ?? []).map((_, i) => `${p.id}s${i}`)
     : evalOf(p).stations.map((s, k) => (s.terminal ? null : `${p.id}:${k}`)).filter(Boolean));
   const age = (id) => (stationsById[id] ? -1 : stationInfo(id)?.p?.project?.order ?? Infinity);
   // Other lines' stations within JOIN_M of a station you built, not in its interchange already.
@@ -1322,7 +1323,7 @@ async function boot() {
   // ---------------- construction (SPEC §12.3 stage 2): a plan started as a project, built phase by phase
   let today = 0; // the game day now (from the frames)
   const titleOf = (p) => (p.kind === 'change' ? `${lineFor(p.line).own ? lineFor(p.line).name : lineFor(p.line).name.replace(/^(Line \d+).*/, '$1')} ${changeName(p)}` : planName(p));
-  const phasesOf = (p) => (p.kind === 'change' ? changePhases(evalOf(p), changeName(p), p.change.grade === 'tunnel' && p.change.type !== 'stations' && p.change.type !== 'tracks' ? 1 : 0)
+  const phasesOf = (p) => (p.kind === 'change' ? changePhases(evalOf(p), changeName(p), tunnels(p) ? 1 : 0)
     : linePhases(p, evalOf(p), p.project?.cuts ?? p.cuts ?? []));
   const building_ = (p) => p.project && !p.project.built;
   const sitesOf = (p) => (!building_(p) ? null : p.kind === 'change' ? changeSites(evalOf(p), stretchesFor(p.line))
@@ -1570,7 +1571,7 @@ async function boot() {
   // line needs on its first timetable), and an LRT line being converted (the subway trains it will need).
   const buildingRows = () => plans.plans.filter((p) => building_(p)).flatMap((p) => {
     if (p.kind === 'change') {
-      if (p.change.type !== 'convert' || !track.lines[p.line]) return [];
+      if (!partOf(p, 'convert') || !track.lines[p.line]) return [];
       const line = linesById[p.line];
       const st = structuredClone(railService.lines[p.line] ?? { regrades: [], quad: [], added: [], closed: [], mode: null, platforms: [] });
       railService.apply(p, evalOf(p), stretchesFor(p.line), st);
