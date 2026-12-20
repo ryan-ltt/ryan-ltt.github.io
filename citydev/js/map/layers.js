@@ -125,6 +125,25 @@ export function railGeoJSON(rail) {
   return { lines, labels, markers, connectors };
 }
 
+// A closed station's mark: a dark X with a light edge, drawn over its faded marker.
+function closedImage() {
+  const ratio = 2;
+  const n = 14;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = n * ratio;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(ratio, ratio);
+  ctx.lineCap = 'round';
+  const cross = (w, colour) => {
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = w;
+    ctx.beginPath(); ctx.moveTo(3, 3); ctx.lineTo(n - 3, n - 3); ctx.moveTo(n - 3, 3); ctx.lineTo(3, n - 3); ctx.stroke();
+  };
+  cross(4.5, '#fbf7f0');
+  cross(2, '#2f2a24');
+  return { image: ctx.getImageData(0, 0, canvas.width, canvas.height), ratio };
+}
+
 /** Draws a white pill with a dark outline spanning slots `from`..`to`, centred on the track. */
 function pillImage(from, to) {
   const ratio = 2;
@@ -225,7 +244,23 @@ export function addRail(map, rail) {
           'streetcar', sizeByMode(WIDTH_STOPS.streetcar[i][1]),
           sizeByMode(WIDTH_STOPS.subway[i][1])]]).flat()],
     },
-    paint: { 'icon-opacity': ['case', ['get', 'outside'], 0.65, 1] },
+    paint: { 'icon-opacity': ['case', ['==', ['get', 'closed'], true], 0.35, ['get', 'outside'], 0.65, 1] },
+  });
+  // Closed stations (closed on every line they serve; main.js syncWorks): an X over the faded marker.
+  const x = closedImage();
+  map.addImage('station-closed', x.image, { pixelRatio: x.ratio });
+  map.addLayer({
+    id: 'station-closed',
+    type: 'symbol',
+    source: 'station-markers',
+    minzoom: 9.5,
+    filter: ['==', ['get', 'closed'], true],
+    layout: {
+      'icon-image': 'station-closed',
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 9.5, 0.55, 13, 0.9, 16, 1.2],
+    },
   });
 
   map.addLayer({
@@ -247,6 +282,7 @@ export function addRail(map, rail) {
       'text-color': '#3c352d',
       'text-halo-color': '#fbf7f0',
       'text-halo-width': 1.6,
+      'text-opacity': ['case', ['==', ['get', 'closed'], true], 0.45, 1],
     },
   });
 }

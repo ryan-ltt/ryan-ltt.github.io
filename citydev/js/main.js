@@ -329,6 +329,13 @@ async function boot() {
     highlightLine(map, st.lines.length === 1 ? st.lines[0] : null);
     lineTable.select(null);
     showStation(panel, st, linesById, (lineId) => selectLine(lineId, true), clear);
+    // Closed by a change (on some or all of its lines): said, with how to reopen it.
+    const shutOn = st.lines.filter((l) => railService.lines[l]?.closed.includes(id));
+    if (shutOn.length) {
+      const all = shutOn.length === st.lines.length;
+      panel.querySelector('.kind').insertAdjacentText('beforeend', all ? ' · closed' : ` · closed on ${shutOn.map((l) => linesById[l].name.replace(/^(Line \d+).*/, '$1')).join(', ')}`);
+      panel.querySelector('.lines').insertAdjacentHTML('afterend', '<div class="note">Closed by a change. Trains pass through without stopping; a Stations change (Build → Change) can reopen it.</div>');
+    }
     openStop = id;
   };
 
@@ -1130,6 +1137,7 @@ async function boot() {
   };
   const changeEditor = new ChangeEditor(map, document.getElementById('palette'), {
     ctx: planCtx,
+    closed: (id) => railService.lines[id]?.closed ?? [],
     team: teamText,
     stationName,
     busInfo,
@@ -1597,7 +1605,8 @@ async function boot() {
     drawFinance();
   };
   let worksKey = '';
-  let cityLabels = null, cityLabelKey = ''; // the city's station labels, and which ones your joins made interchanges
+  // The city's station labels and markers, and which ones your joins made interchanges or your changes closed.
+  let cityGeo = null, cityLabelKey = '';
   // The sites on the map (hatched), the roads they narrow (worker), the closed stretches.
   const syncWorks = () => {
     const sites = [];
@@ -1638,13 +1647,19 @@ async function boot() {
     setWorks(map, items);
     // A city station one of yours joined is an interchange: labelled from as far out as the city's own.
     const joinedCity = [...new Set(Object.keys(railService.joined).map(canonOf))].filter((c) => stationsById[c]).sort();
-    const labelKey = joinedCity.join();
+    // A city station closed on every line it serves (Change → Stations, player's ask 2026-12-19): an X over its faded
+    // marker and a faded name, until a change reopens it.
+    const closedCity = rail.stations.filter((s) => s.lines.every((l) => railService.lines[l]?.closed.includes(s.id))).map((s) => s.id).sort();
+    const labelKey = `${joinedCity.join()}|${closedCity.join()}`;
     if (labelKey !== cityLabelKey) {
       cityLabelKey = labelKey;
-      cityLabels ??= railGeoJSON(rail).labels;
+      cityGeo ??= railGeoJSON(rail);
       const set = new Set(joinedCity);
-      map.getSource('station-labels')?.setData({ ...cityLabels, features: cityLabels.features.map((f) => (set.has(f.properties.id)
-        ? { ...f, properties: { ...f.properties, interchange: true } } : f)) });
+      const shut = new Set(closedCity);
+      const mark = (f, extra) => ({ ...f, properties: { ...f.properties, ...extra, closed: shut.has(f.properties.id) } });
+      map.getSource('station-labels')?.setData({ ...cityGeo.labels, features: cityGeo.labels.features.map((f) =>
+        mark(f, set.has(f.properties.id) ? { interchange: true } : {})) });
+      map.getSource('station-markers')?.setData({ ...cityGeo.markers, features: cityGeo.markers.features.map((f) => mark(f, {})) });
     }
     const key = JSON.stringify(sites);
     if (key !== worksKey && sim) { worksKey = key; sim.postMessage({ type: 'works', sites }); }

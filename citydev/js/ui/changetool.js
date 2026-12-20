@@ -20,7 +20,7 @@ const HISTORY = 50;
 const HINTS = {
   regrade: 'Click the line to select it in pieces, station to station or where its grade changes (shift-click for every piece from the last). Re-grading closes the stretches being worked on.',
   tracks: 'Click stretches to select them. Two more tracks are built beside the line while it keeps running.',
-  stations: 'Click a station to close it (no selection needed). To add one, select stretches, then click the selected track. Longer platforms apply to the selected stations.',
+  stations: 'Click a station to close it, or a closed one (✕) to reopen it: no selection needed. To add one, select stretches, then click the selected track. Longer platforms apply to the selected stations.',
   convert: 'Converting rebuilds the whole line for subway trains; it closes while that is done.',
 };
 
@@ -36,6 +36,7 @@ export function changeRows(ev, line) {
 
 export class ChangeEditor {
   // hooks: {onSave(plan), onDelete(id), onClose(), name(lon, lat, bearing) → Promise<string>, ctx, stationName(id),
+  // closed(line id) → station ids changes already closed on it,
   // replacement(plan) (leave to draw a replacement bus route; the editor reopens after), busInfo(route) → text}
   constructor(map, palette, hooks) {
     Object.assign(this, { map, palette, hooks });
@@ -92,10 +93,11 @@ export class ChangeEditor {
     const c = this.part();
     this.ev = evaluateChange(d, this.line, this.stretches, this.hooks.ctx);
     const st = d.parts.find((x) => x.type === 'stations'); // (its closures and new stations show whichever part is edited)
+    const shut = this.hooks.closed(this.line.id); // closed by changes already built
     const byId = Object.fromEntries(this.hooks.ctx.stations.map((s) => [s.id, s]));
-    const ids = [...new Set(this.stretches.flatMap((s) => [s.from, s.to]))];
+    const ids = [...new Set([...this.stretches.flatMap((s) => [s.from, s.to]), ...shut])]; // (a closed station ends no stretch)
     const stations = ids.filter((id) => byId[id] && !this.line.fixed?.includes(id)).map((id) => ({ id, name: byId[id].name, lon: byId[id].lon, lat: byId[id].lat,
-      state: st?.close.includes(id) ? 'closed' : '' }));
+      state: shut.includes(id) ? (st?.open?.includes(id) ? 'reopen' : 'shut') : st?.close.includes(id) ? 'closed' : '' }));
     for (const s of st?.add ?? []) stations.push({ id: `new:${s.m}`, name: s.name, lon: s.lon, lat: s.lat, state: 'new' });
     const sel = c.type === 'convert' ? this.stretches.units.map((x) => x.u) : c.sel;
     setChangeView(this.map, { stretches: this.stretches, colour: this.line.colour, sel, closed: this.ev.closed, stations });
@@ -119,8 +121,10 @@ export class ChangeEditor {
       if (st) {
         this.snapshot();
         const id = st.properties.id;
+        const toggle = (xs) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]);
         if (id.startsWith('new:')) c.add = c.add.filter((x) => `new:${x.m}` !== id);
-        else c.close = c.close.includes(id) ? c.close.filter((x) => x !== id) : [...c.close, id];
+        else if (this.hooks.closed(this.line.id).includes(id)) c.open = toggle(c.open ?? []); // closed already: reopen
+        else c.close = toggle(c.close);
         this.update();
         return;
       }

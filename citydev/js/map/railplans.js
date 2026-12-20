@@ -160,8 +160,8 @@ export function addPlanLayers(map, before) {
   map.addLayer({
     id: CHANGE_STATIONS, type: 'circle', source: 'change-stations',
     paint: { 'circle-radius': STATION_R,
-      'circle-color': ['match', ['get', 'state'], 'closed', '#e6ded2', 'new', ['get', 'colour'], '#fffaf2'],
-      'circle-stroke-color': ['match', ['get', 'state'], 'closed', '#d63a2f', '#2f2a24'],
+      'circle-color': ['match', ['get', 'state'], 'closed', '#e6ded2', 'shut', '#d8d0c4', 'new', ['get', 'colour'], '#fffaf2'],
+      'circle-stroke-color': ['match', ['get', 'state'], 'closed', '#d63a2f', 'shut', '#9a8f80', 'reopen', '#2f6b3a', '#2f2a24'],
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 15, 2.5] },
   });
   map.addLayer({
@@ -169,7 +169,8 @@ export function addPlanLayers(map, before) {
     layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'],
       'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11, 15, 13.5],
       'text-variable-anchor': ['left', 'right', 'top', 'bottom'], 'text-radial-offset': 1.1, 'text-optional': true },
-    paint: { 'text-color': ['match', ['get', 'state'], 'closed', '#b5302a', '#3c352d'], 'text-halo-color': '#fbf7f0', 'text-halo-width': 1.6 },
+    paint: { 'text-color': ['match', ['get', 'state'], 'closed', '#b5302a', 'shut', '#9a8f80', 'reopen', '#2f6b3a', '#3c352d'],
+      'text-halo-color': '#fbf7f0', 'text-halo-width': 1.6 },
   });
   map.addLayer({
     id: 'plan-draft-names', type: 'symbol', source: 'plan-draft-stations', minzoom: 11,
@@ -233,7 +234,8 @@ export function setChangeView(map, view) {
   t.setData({ type: 'FeatureCollection', features: stretches.units.map((p) =>
     line(p.coords, { u: p.u, k: p.k, grade: p.grade, colour, sel: sel.includes(p.u), closed: closed.includes(p.k) })) });
   st.setData({ type: 'FeatureCollection', features: stations.map((x) =>
-    point([x.lon, x.lat], { id: x.id, label: x.state === 'closed' ? `${x.name} (closing)` : x.name, state: x.state, colour })) });
+    point([x.lon, x.lat], { id: x.id, state: x.state, colour,
+      label: `${x.name}${{ closed: ' (closing)', shut: ' (closed)', reopen: ' (reopening)' }[x.state] ?? ''}` })) });
 }
 
 // Work in progress: amber and dark diagonal stripes, like site hoarding.

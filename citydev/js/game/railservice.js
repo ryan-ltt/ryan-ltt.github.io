@@ -393,6 +393,7 @@ export class RailService {
       if (c.type === 'stations') {
         c.add.forEach((s, i) => st.added.push({ id: `${plan.id}s${i}`, name: s.name, lon: s.lon, lat: s.lat, m: s.m }));
         st.closed.push(...c.close);
+        if (c.open?.length) st.closed = st.closed.filter((id) => !c.open.includes(id));
         if (c.lengthen) st.platforms.push(...pe.stationsIn);
       }
       if (c.type === 'convert') {

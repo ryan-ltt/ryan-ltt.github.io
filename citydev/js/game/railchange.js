@@ -8,7 +8,8 @@
 // (sel: part indices u):
 //   {type: 'regrade', sel, grade}                 bury, elevate or bring down the selected stretches
 //   {type: 'tracks', sel}                         double → four tracks (more trains an hour; express later)
-//   {type: 'stations', sel, add: [{m, lon, lat, name}], close: [station id], lengthen}  infill, close, longer platforms
+//   {type: 'stations', sel, add: [{m, lon, lat, name}], close: [station id], open: [station id], lengthen}
+//                                                 infill, close, reopen (stations a change closed), longer platforms
 //   {type: 'convert', sel, grade}                 LRT → subway, the whole line; its street-running track goes to
 //                                                 `grade` (tunnel or elevated)
 // The parts are worked on together: the plan costs their sum and takes as long as the longest.
@@ -24,7 +25,7 @@ const SETUP_DAYS = 8;
 const QUAD = { track: 0.7, station: 0.5, days: 0.8 }; // two more tracks beside the line: a share of new track
 const FIT_OUT = { track: 0.3, station: 0.4 }; // LRT tunnel or viaduct made fit for subway trains
 const LENGTHEN = 0.3; // longer platforms: a share of a new station
-const CLOSE_DAYS = 3; // closing stations and nothing else: notice to riders, then the doors shut
+const CLOSE_DAYS = 3; // closing or reopening stations and nothing else: notice to riders, then the doors shut (or open)
 const DENSE = { from: 1000, span: 2500 };
 export const CHANGE_LABEL = { regrade: 'Re-grade', tracks: 'Add tracks', stations: 'Stations', convert: 'Convert' };
 // A GO or UP Express infill station: about $100M with the density factor (×1–2), open in 14 days, 1 km from the next station.
@@ -83,7 +84,7 @@ export const partOf = (plan, type) => plan.parts.find((x) => x.type === type);
 // A new, empty part.
 export function blankPart(type, line) {
   if (type === 'regrade') return { type, sel: [], grade: line.mode === 'lrt' ? 'elevated' : 'tunnel' };
-  if (type === 'stations') return { type, sel: [], add: [], close: [], lengthen: false };
+  if (type === 'stations') return { type, sel: [], add: [], close: [], open: [], lengthen: false };
   if (type === 'convert') return { type, sel: [], grade: 'tunnel' };
   return { type, sel: [] };
 }
@@ -145,7 +146,8 @@ function evaluatePart(c, line, stretches, ctx) {
   // dug or rebuilt (construction sites, projects.js).
   const res = { cost: 0, items: [], days: 0, closed: [], problems: [], km: 0, sel, runs, stationsIn: [], work: [], boxes: [] };
   // (closing stations needs no selection: click the stations themselves)
-  const closing = c.type === 'stations' && c.close.length > 0;
+  const open = c.type === 'stations' ? c.open ?? [] : [];
+  const closing = c.type === 'stations' && (c.close.length > 0 || open.length > 0);
   if (!sel.length && !closing) {
     res.problems.push('Click the line to select the stretches to change');
     res.nothing = true;
@@ -246,9 +248,10 @@ function evaluatePart(c, line, stretches, ctx) {
       days = Math.max(days, SETUP_DAYS + st.length * 1.5);
     }
     if (c.close.length) res.items.push([`Close ${c.close.map(name).join(', ')}`, 0]);
-    if (c.close.length && !c.add.length && !c.lengthen) days = CLOSE_DAYS; // nothing to build: notice to riders
-    if (!c.add.length && !c.close.length && !c.lengthen) res.nothing = true;
-    if (res.nothing) res.problems.push('Click the selected track to add a station, a station to close it, or choose longer platforms');
+    if (open.length) res.items.push([`Reopen ${open.map(name).join(', ')}`, 0]);
+    if ((c.close.length || open.length) && !c.add.length && !c.lengthen) days = CLOSE_DAYS; // nothing to build: notice to riders
+    if (!c.add.length && !c.close.length && !open.length && !c.lengthen) res.nothing = true;
+    if (res.nothing) res.problems.push('Click the selected track to add a station, a station to close or reopen it, or choose longer platforms');
     if (c.close.length) res.note = 'A closed station’s riders walk to the next one or find another way.';
   } else if (c.type === 'convert') {
     if (line.mode !== 'lrt') {
@@ -311,7 +314,10 @@ export const changeTitle = (plan, stretches, stationName) => {
     if (c.type === 'convert') return 'Convert to subway';
     const where = whereOf(c.sel);
     if (c.type === 'stations') {
-      if (!c.add.length && !c.lengthen) return c.close.length ? `Close ${c.close.map(stationName).join(', ')}` : '';
+      if (!c.add.length && !c.lengthen) {
+        return [c.close.length ? `Close ${c.close.map(stationName).join(', ')}` : '',
+          c.open?.length ? `Reopen ${c.open.map(stationName).join(', ')}` : ''].filter(Boolean).join(' · ');
+      }
       return where ? `Stations: ${where}` : '';
     }
     if (!where) return '';
