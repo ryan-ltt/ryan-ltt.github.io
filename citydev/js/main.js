@@ -11,7 +11,8 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, showBuilding, showDesign, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking } from './map/developments.js';
+import { Parking, spacesLost } from './game/parking.js';
 import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
@@ -182,6 +183,7 @@ async function boot() {
   const landValue = new LandValue(zones);
   window.citydev.landValue = landValue;
   let builtStations = []; // [lon, lat] of stations you built (new lines, extensions, infill), for value capture
+  let builtRapid = []; // the subway and LRT ones: {name, lon, lat}
   // Developments (M6 stage 2): new homes and workplaces filling with people; until contracts make them (stage 4),
   // citydev.developments.add({name, lon, lat, use, homes, jobs, buildDays}) places one for testing.
   const developments = new Developments(zones, {
@@ -192,6 +194,13 @@ async function boot() {
   developments.onChange = () => drawDevelopments(map, developments.list);
   developments.onChange();
   window.citydev.developments = developments;
+  // Surface parking lots (sites for developments; drivers lose them in M7), loaded in the background.
+  let parking = null;
+  const parkingReady = loadJSON('data/toronto/parking.json').then((j) => {
+    parking = new Parking(j);
+    window.citydev.parking = parking;
+    return parking;
+  });
 
   const linesById = Object.fromEntries(rail.lines.map((l) => [l.id, l]));
   const stationsById = Object.fromEntries(rail.stations.map((s) => [s.id, s]));
@@ -532,8 +541,8 @@ async function boot() {
     pickDev(map, id);
     showDevelopment(panel, d, {
       useLabel: USES[d.use].label, formLabel: FORMS[d.brief.form]?.label ?? 'Your own design', stage: stageText(d),
-      contract: d.infill ? 'Infill: no contract' : d.source ?? 'None (placed for testing)', money,
-      partner: d.partner ? `${Math.round(d.partner.share * 100)}% · ${money(d.partner.rent)} rent so far` : null,
+      contract: d.infill ? 'Infill: no contract' : d.partner?.public ? 'None: your own' : d.source ?? 'None (placed for testing)', money,
+      partner: d.partner ? `${d.partner.public ? 'Public housing' : `${Math.round(d.partner.share * 100)}%`} · ${money(d.partner.rent)} rent so far` : null,
       onContract: d.contract && findContract(d.contract) ? () => { setTab('contracts'); openContractDetail(d.contract); } : null,
     }, () => goToDev(d), clear);
   };
@@ -582,6 +591,7 @@ async function boot() {
   const ADDS = [['block', 'Block'], ['wing', 'Wing'], ['tower', 'Tower'], ['row', 'Townhouse row']];
   const endDevPick = () => {
     devPick = null;
+    showParking(map, null);
     endDrag();
     map.getCanvas().style.cursor = '';
     drawDevelopments(map, developments.list);
@@ -589,7 +599,7 @@ async function boot() {
     showContractAreas(map);
   };
   const cancelDevPick = () => {
-    const id = devPick?.c.id;
+    const id = devPick?.c.own ? null : devPick?.c.id; // (public housing has no contract to go back to)
     endDevPick();
     if (id) openContractDetail(id, false);
   };
@@ -600,8 +610,9 @@ async function boot() {
     drawDevelopments(map, developments.list);
     setDesignHandles(map, null);
     panel.innerHTML = `<button class="close back">Back</button><h2>${esc(c.title)}</h2><div class="kind">Pick the site</div>
-      <p class="note">Click inside the purple area, within ${DEVS.partner.radiusM} m of ${esc(c.stations.join(', '))}. The lot
-      faces the nearest street. Towers suit a station best; the better the transit, the faster it fills.</p>`;
+      <p class="note">Click inside the purple area, within ${c.own ? `${DEVS.public.radiusM} m of a subway or LRT station`
+        : `${DEVS.partner.radiusM} m of ${esc(c.stations.join(', '))}`}. The lot faces the nearest street; a click on a parking lot
+      (grey, P) builds on it. Towers suit a station best; the better the transit, the faster it fills.</p>`;
     panel.hidden = false;
     panel.querySelector('.close').onclick = cancelDevPick;
   };
@@ -609,11 +620,26 @@ async function boot() {
     clear();
     devPick = { c, seed: `${c.key}:${c.id}`, custom: null, sel: null };
     showContractAreas(map, [[c.zones, 'area']]);
+    parkingReady.then((pk) => { if (devPick?.c === c) showParking(map, pk.geojson()); });
     map.getCanvas().style.cursor = 'crosshair';
-    const b = new maplibregl.LngLatBounds();
-    for (const z of c.zones) b.extend([zones.lon[z], zones.lat[z]]);
-    map.fitBounds(b, { padding: { top: 110, bottom: 80, left: fitLeft(), right: 80 }, maxZoom: 15.5, duration: 900 });
+    if (!c.own) { // (public housing: anywhere near rapid transit, so the view stays)
+      const b = new maplibregl.LngLatBounds();
+      for (const z of c.zones) b.extend([zones.lon[z], zones.lat[z]]);
+      map.fitBounds(b, { padding: { top: 110, bottom: 80, left: fitLeft(), right: 80 }, maxZoom: 15.5, duration: 900 });
+    }
     pickHint();
+  };
+  // Public housing (DEVS.public): a site pick with no contract, within radiusM of a subway or LRT station (the city's,
+  // or one on a line you built). The purple area is the zones round them; the distance is what counts.
+  const startHousing = () => {
+    const rapid = new Set(rail.lines.filter((l) => l.mode === 'subway' || l.mode === 'lrt').map((l) => l.id));
+    const sts = rail.stations.filter((s) => s.inCity && s.lines.some((id) => rapid.has(id))).map((s) => [s.name, s.lon, s.lat]);
+    for (const d of builtRapid) sts.push([d.name, d.lon, d.lat]);
+    const R = DEVS.public.radiusM;
+    const mOf = (lon, lat) => Math.min(...sts.map(([, x, y]) => Math.hypot((x - lon) * zones.hex.kx, (y - lat) * zones.hex.ky)));
+    const near = zones.lon.map((_, z) => z).filter((z) => mOf(zones.lon[z], zones.lat[z]) <= R + 150);
+    startDevPick({ own: true, id: developments.next, key: 'public', title: 'Public housing', zones: near, budget: DEVS.public.budget,
+      stations: sts.map((s) => s[0]), points: sts.map((s) => [s[1], s[2]]), within: (lon, lat) => mOf(lon, lat) <= R });
   };
   // The design to start from: a form for homes suiting the site, sized to the contract's budget.
   const startFrom = (form) => {
@@ -644,7 +670,8 @@ async function boot() {
     const p = devPick;
     const c = p.custom;
     const m = design({ custom: c, setting: p.site.setting, seed: p.seed });
-    const share = m.cost * DEVS.partner.share;
+    const own = !!p.c.own;
+    const share = m.cost * (own ? DEVS.public.pay : DEVS.partner.share);
     const total = Object.values(c.mix).reduce((a, b) => a + b, 0) || 1;
     const part = p.sel != null ? c.parts[p.sel] : null;
     const counts = {};
@@ -664,8 +691,9 @@ async function boot() {
         fsi: m.fsi, limitFsi: m.limit.fsi, homes: m.homes, byType: m.byType, units: m.units, people: m.people, jobs: m.jobs,
         cars: m.cars, bikes: m.bikes, levels: m.levels, cost: m.cost, share, budget: p.c.budget,
         approvalDays: m.approvalDays, standing: m.standing,
-        buildDays: Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(m.height / 5)), rentYear: share * DEVS.partner.rentYield },
-      money, canAfford: share <= finance.available, m };
+        buildDays: Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(m.height / 5)),
+        rentYear: own ? m.cost * DEVS.public.rentYield : share * DEVS.partner.rentYield },
+      own, payPct: Math.round(DEVS.public.pay * 100), lot: p.lot && { spaces: spacesLost(p.lot.spaces, c.lot) }, money, canAfford: share <= finance.available, m };
   };
   const preview = (m) => {
     // (open for days: drawn in its materials, not the gold of a building just finished)
@@ -764,29 +792,48 @@ async function boot() {
     const p = devPick;
     if (p.custom) return designClick(e);
     const { lng, lat } = e.lngLat;
-    if (!p.c.zones.includes(developments.zoneOf(lng, lat))) {
-      toasts.show({ text: 'Pick a spot inside the purple area, near the stations.', tone: 'warn' });
+    const ok = (x, y) => (p.c.within ? p.c.within(x, y) : p.c.zones.includes(developments.zoneOf(x, y)));
+    if (!ok(lng, lat)) {
+      toasts.show({ text: p.c.own ? `Pick a spot within ${DEVS.public.radiusM} m of a subway or LRT station.` : 'Pick a spot inside the purple area, near the stations.', tone: 'warn' });
       return;
     }
-    const site = await developments.site(lng, lat);
+    // On a parking lot: the site is the lot's middle (if that is still in the area), and the lot is recorded.
+    const lot = parking?.at(lng, lat) ?? null;
+    const [lon, la] = lot && ok(...lot.centre) ? lot.centre : [lng, lat];
+    const site = await developments.site(lon, la);
     if (devPick !== p) return;
-    Object.assign(p, { lon: lng, lat, site });
+    Object.assign(p, { lon, lat: la, site, lot });
     startFrom(formsFor('homes', site.setting)[0]);
     renderDesign();
   };
   const placeDev = async () => {
     const p = devPick;
     const v = designView();
-    if (!finance.invest(v.stats.share)) { toasts.show({ text: 'Not enough money for your share.', tone: 'warn' }); return; }
+    if (!finance.invest(v.stats.share)) { toasts.show({ text: `Not enough money for ${v.own ? 'it' : 'your share'}.`, tone: 'warn' }); return; }
     const c = p.c;
+    const lot = p.lot && { id: p.lot.id, spaces: p.lot.spaces };
     const near = c.stations[c.points.reduce((best, [x, y], i) => {
       const dd = Math.hypot((x - p.lon) * zones.hex.kx, (y - p.lat) * zones.hex.ky);
       return dd < best[1] ? [i, dd] : best;
     }, [0, Infinity])[0]]; // named for the station nearest it
     const m = v.m;
+    if (c.own) {
+      const d = await developments.add({ name: `${near} Commons`, lon: p.lon, lat: p.lat, use: m.use, custom: structuredClone(p.custom),
+        seed: p.seed, announceDays: m.approvalDays, approval: m.approvalDays > 0, source: 'Public housing', lot,
+        partner: { share: 1, yield: DEVS.public.rentYield, public: true } });
+      const paid = `${money(v.stats.share)}, ${v.payPct}% of the cost`;
+      contracts.note(m.approvalDays ? `${d.name} (public housing) is in approval for ${m.approvalDays} days before work starts: ${paid}.`
+        : `Work started on ${d.name}, public housing: ${paid}.`, 'community', 0, { dev: d.id });
+      if (m.standing) contracts.adjust('community', -m.standing, `Neighbours object to ${d.name}, over what the site allows.`, { dev: d.id });
+      showMoney();
+      endDevPick();
+      selectDev(d.id);
+      goToDev(d);
+      return;
+    }
     const d = await developments.add({ name: `${near} ${m.use === 'mixed' ? 'Square' : 'Place'}`, lon: p.lon, lat: p.lat,
       use: m.use, custom: structuredClone(p.custom), seed: p.seed, announceDays: m.approvalDays, approval: m.approvalDays > 0,
-      source: c.title, contract: c.id, partner: { share: DEVS.partner.share } });
+      source: c.title, contract: c.id, partner: { share: DEVS.partner.share }, lot });
     contracts.devStarted(c, d);
     const paid = `your ${Math.round(DEVS.partner.share * 100)}% share, ${money(v.stats.share)}`;
     contracts.note(m.approvalDays ? `${d.name} is in approval for ${m.approvalDays} days before work starts: ${paid}.`
@@ -1325,6 +1372,7 @@ async function boot() {
   planList.onclick = (ev) => { const b = ev.target.closest('[data-plan]'); if (b) selectPlan(b.dataset.plan); };
   document.getElementById('tool-subway').onclick = () => newPlan('subway');
   document.getElementById('tool-lrt').onclick = () => newPlan('lrt');
+  document.getElementById('tool-housing').onclick = () => startHousing();
   window.citydev.plans = plans;
   window.citydev.railEditor = railEditor;
 
@@ -1523,7 +1571,7 @@ async function boot() {
       if (s.surface) { if (s.managed) tph[id] = tphOf(s.native, s.custom, s.cap, s.scale); continue; }
       finance.modeOf[id] = s.mode;
       const ks = shut.get(id) ?? [];
-      for (const d of s.run.stopDefs) { upkeep += ECONOMY.stationYear[s.mode]; extra.push({ ...d, lines: [id] }); }
+      for (const d of s.run.stopDefs) { upkeep += ECONOMY.stationYear[s.mode]; extra.push({ ...d, lines: [id], mode: s.mode }); }
       if (!s.managed && !ks.length) continue;
       if (linesById[id]) suspend.push(id);
       const st = linesById[id] && ks.length ? stretchesFor(id) : null;
@@ -1544,6 +1592,7 @@ async function boot() {
     }
     finance.newStationsYear = upkeep;
     builtStations = extra.map((d) => [d.lon, d.lat]);
+    builtRapid = extra.filter((d) => d.mode === 'subway' || d.mode === 'lrt'); // (public housing can go by them)
     planCtx.stations = [...ctxStations, ...[...extra, ...stops].filter((d) => !ctxStations.some((c) => c.id === d.id))];
     // Stations you built and opened, not joined to another: a bus route drawn past one stops there (worker railStops).
     const stations = extra.filter((d) => canonOf(d.id) === d.id).map(({ id, name, lon, lat }) => ({ id, name, lon, lat }));
@@ -2115,6 +2164,7 @@ async function boot() {
     loadJSON('data/toronto/destinations.json'), loadArcs(loadJSON), loadTemplates(loadJSON), loadJSON('data/toronto/outside.json')]);
   const hubs = outside.hubs; // bus hubs past the boundary (the worker routes buses to them on outside.json's roads)
   contracts = new Contracts({ zones, rail, network, finance, landValue, developments, gateways: gatewaysJson.gateways, destinations, onChange: () => { drawContracts(); showMoney(); } });
+  parkingReady.then((pk) => { contracts.parking = pk; }); // developers build on big parking lots
   // Arcs (stage 7): neighbourhood stories, moved on at each weekly check.
   contracts.arcs = new Arcs(contracts, arcDefs, arcTemplates);
   window.citydev.arcs = contracts.arcs;
@@ -2160,7 +2210,7 @@ async function boot() {
     if (c.family !== 'connect' && c.family !== 'civic') return;
     const s = c.site;
     developments.add({ name: s.name, lon: s.lon, lat: s.lat, use: s.use, homes: s.homes, jobs: s.jobs, seats: s.seats, source: c.title,
-      contract: c.id, seed: offerSeed(c) })
+      contract: c.id, seed: offerSeed(c), lot: s.lot })
       .then((d) => {
         contracts.devStarted(c, d);
         if (offerShown === c.id) hideOffer(); // the real one is on the map now

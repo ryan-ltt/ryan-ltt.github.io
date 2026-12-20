@@ -309,6 +309,23 @@ export function pickDev(map, id) {
   setDetailPicked(id, PICKED);
 }
 
+// Surface parking lots while you pick a site (game/parking.js geojson), or none.
+export function showParking(map, data) {
+  if (!map.getSource('parking-lots')) {
+    if (!data) return;
+    map.addSource('parking-lots', { type: 'geojson', data });
+    const before = map.getLayer('dev-ground') ? 'dev-ground' : undefined;
+    map.addLayer({ id: 'parking-fill', type: 'fill', source: 'parking-lots', minzoom: 12,
+      paint: { 'fill-color': '#8a8f99', 'fill-opacity': 0.35 } }, before);
+    map.addLayer({ id: 'parking-line', type: 'line', source: 'parking-lots', minzoom: 12,
+      paint: { 'line-color': '#5d636e', 'line-width': 1, 'line-dasharray': [2, 1.5] } }, before);
+    map.addLayer({ id: 'parking-label', type: 'symbol', source: 'parking-lots', minzoom: 14.5,
+      layout: { 'text-field': 'P', 'text-font': ['Noto Sans Regular'], 'text-size': 12 },
+      paint: { 'text-color': '#4b505a', 'text-halo-color': '#fbf7f0', 'text-halo-width': 1.2 } });
+  }
+  for (const id of ['parking-fill', 'parking-line', 'parking-label']) map.setLayoutProperty(id, 'visibility', data ? 'visible' : 'none');
+}
+
 export const DEV_LAYERS = ['dev-sign', 'dev-3d', 'dev-flat', 'dev-ground', 'dev-pit', 'dev-outline', 'dev-hoarding'];
 
 // The handles of your own design (development look stage 2b), dragged on the map: the lot's left, right and back

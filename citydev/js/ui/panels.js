@@ -142,6 +142,7 @@ const residentsText = (d) => {
 
 // A development (M6 stage 3): what it is, where it is in its construction, and what it holds.
 export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract, money, partner, onContract }, onGo, onClose) {
+  const fmtLot = d.lot ? `<dt>Built on</dt><dd>a parking lot<small>${fmt(d.lot.spaces)} parking spaces gone</small></dd>` : '';
   const storeys = Math.round(d.massing.height / 3.3);
   panel.innerHTML = `
     <button class="close back">Back</button>
@@ -155,8 +156,9 @@ export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract
       <dt>Height</dt><dd>${storeys} storey${storeys > 1 ? 's' : ''} (${Math.round(d.massing.height)} m)</dd>
       <dt>Floor area</dt><dd>${fmt(Math.round(d.massing.floorM2 / 100) * 100)} m²</dd>
       <dt>Cost</dt><dd>${money(d.cost)}</dd>
+      ${fmtLot}
       <dt>Contract</dt><dd>${onContract ? `<a href="#" data-act="contract">${esc(contract)}</a>` : esc(contract)}</dd>
-      ${partner ? `<dt>Your share</dt><dd>${esc(partner)}</dd>` : ''}
+      ${partner ? `<dt>${d.partner.public ? 'Yours' : 'Your share'}</dt><dd>${esc(partner)}</dd>` : ''}
     </dl>
     <div class="actions"><button data-act="go" class="primary">Go to the site</button></div>`;
   panel.hidden = false;
@@ -205,12 +207,13 @@ export function showDesign(panel, v, on) {
       <dt>Residents</dt><dd>about ${fmt(Math.round(t.people / 10) * 10)}</dd>
       ${t.jobs ? `<dt>Jobs</dt><dd>${fmt(t.jobs)} in shops</dd>` : ''}
       <dt>Parking</dt><dd>${fmt(t.cars)} car${t.cars === 1 ? '' : 's'}${t.levels ? ` (${t.levels} level${t.levels > 1 ? 's' : ''} underground)` : ''}, ${fmt(t.bikes)} bike${t.bikes === 1 ? '' : 's'}</dd>
-      <dt>Cost</dt><dd>${v.money(t.cost)}<small>suggested: ${v.money(t.budget)}</small></dd>
-      <dt>Your share</dt><dd><b>${v.money(t.share)}</b> as work starts</dd>
+      ${v.lot ? `<dt>Site</dt><dd>a parking lot<small>${fmt(v.lot.spaces)} parking spaces gone</small></dd>` : ''}
+      <dt>Cost</dt><dd>${v.money(t.cost)}${v.own ? '' : `<small>suggested: ${v.money(t.budget)}</small>`}</dd>
+      <dt>${v.own ? 'You pay' : 'Your share'}</dt><dd><b>${v.money(t.share)}</b> as work starts${v.own ? `<small>${v.payPct}% of the cost: no developer pays in</small>` : ''}</dd>
       <dt>Approval</dt><dd${t.approvalDays ? ' class="neg"' : ''}>${t.approvalDays ? `${t.approvalDays} days before work starts<small>Community standing −${t.standing}</small>` : 'None needed'}</dd>
       <dt>Build</dt><dd>${t.buildDays} days</dd>
-      <dt>Your rent when full</dt><dd>${v.money(t.rentYear)} a year</dd>
-    </dl>${v.canAfford ? '' : '<p class="note neg">Not enough money (with credit) for your share.</p>'}`;
+      <dt>Your rent when full</dt><dd>${v.money(t.rentYear)} a year${v.own ? '<small>public housing: lower rents, all yours</small>' : ''}</dd>
+    </dl>${v.canAfford ? '' : `<p class="note neg">Not enough money (with credit) for ${v.own ? 'it' : 'your share'}.</p>`}`;
   };
   const opt = (key, val, label, on2) => `<button data-${key}="${val}" aria-pressed="${on2}">${esc(label)}</button>`;
   const num = (key, label, val, min, max, unit = '') => `<label class="dz-num"><span>${label}${unit ? ` (${unit})` : ''}</span>

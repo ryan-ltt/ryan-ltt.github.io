@@ -27,6 +27,7 @@ from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
 from streets import QUERY as STREETS_QUERY, build_streets
 from outside import query as outside_query, build_outside
 from signals import QUERY as SIGNALS_QUERY, build_signals
+from parking import QUERY as PARKING_QUERY, build_parking
 from railtrack import build_track
 from buildings import Buildings
 from gateways import build_gateways
@@ -692,8 +693,8 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
-    ap.add_argument("--only", default="rail,track,streets,outside,signals,zones,gateways",
-                    help="comma-separated layers to rebuild: rail, track, streets, outside, signals, zones, gateways (default: "
+    ap.add_argument("--only", default="rail,track,streets,outside,signals,parking,zones,gateways",
+                    help="comma-separated layers to rebuild: rail, track, streets, outside, signals, parking, zones, gateways (default: "
                          "all; track reads rail.json; signals, zones and gateways read streets.json, gateways also "
                          "rail.json)")
     args = ap.parse_args()
@@ -727,6 +728,12 @@ def main():
         outside, summary = build_outside(raw, city_raw, to_xy, lambda lon, lat: any(point_in_ring(to_xy(lon, lat), r) for r in city),
                                          json.loads((OUT / "streets.json").read_text(encoding="utf-8")))
         write_json("outside.json", outside)
+        print(f"  {summary}")
+    if "parking" in only:
+        print("parking lots...")
+        raw = overpass(PARKING_QUERY.format(rel=TORONTO_RELATION), "parking.json", args.refresh)
+        lots, summary = build_parking(raw, to_xy, simplify)
+        write_json("parking.json", lots)
         print(f"  {summary}")
     if "signals" in only:
         print("traffic signals...")

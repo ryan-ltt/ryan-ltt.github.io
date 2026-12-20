@@ -1366,8 +1366,11 @@ export class Contracts {
       const firm = DEVS.firms[i % DEVS.firms.length];
       const name = `${this.nb[nb].name} ${use === 'offices' ? 'Office Centre' : use === 'mixed' ? 'Square' : 'Residences'}`;
       const build = this.buildDaysOf(use, i, { homes, jobs });
+      // Developers build on surface parking where there is a big lot near (data/toronto/parking.json).
+      const lot = this.parking?.near(z.lon[i], z.lat[i], T.lotM, T.lotM2);
+      const [lon, lat] = lot ? lot.centre : [z.lon[i], z.lat[i]];
       return { key: `connect:${i}`, family: 'connect', issuer: 'developers', title: `${firm}: ${name}`, area: nb,
-        site: { lon: z.lon[i], lat: z.lat[i], zone: i, use, homes, jobs, name, firm, cost: build.cost },
+        site: { lon, lat, zone: i, use, homes, jobs, name, firm, cost: build.cost, ...(lot ? { lot: { id: lot.id, spaces: lot.spaces } } : {}) },
         start, now: null, target, gap: target * people, people, weight: s * (1 + 10 * rise),
         deadline: Math.ceil((7 + build.days) / 7) + T.afterOpen,
         difficulty: clamp(1 + Math.round((target - start) * 10 + (1 - s) * 4), 1, 5) };

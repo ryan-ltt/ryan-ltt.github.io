@@ -10,6 +10,7 @@
 
 import { K } from '../sim/population.js';
 import { design, FORMS, formsFor, pickForm } from './designs.js';
+import { spacesLost } from './parking.js';
 
 const KEY = 'citydev.developments.v1';
 
@@ -150,8 +151,9 @@ export class Developments {
     return { frame, zone, setting, brief, massing };
   }
 
+  // lot: the surface parking lot it is built on ({id, spaces}: the spaces lost, for M7's drivers).
   async add({ name, lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, announceDays = DEV.announceDays,
-    buildDays, source = null, contract = null, partner = null, seed, infill = false, custom, approval = false }) {
+    buildDays, source = null, contract = null, partner = null, seed, infill = false, custom, approval = false, lot = null }) {
     const id = `D${this.next++}`;
     const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, seed: seed ?? id, custom });
     if (custom) use = massing.use; // homes, or homes over shops if any part has them
@@ -165,7 +167,8 @@ export class Developments {
       announceDays: Math.max(0, announceDays), announced: 0,
       buildDays: Math.max(2, buildDays ?? Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(massing.height / 5))),
       built: 0, state: announceDays > 0 ? 'announced' : 'building', occupancy: 0, openDays: 0, source, contract, carP: 0, massing,
-      partner: partner && { share: partner.share, rent: 0 }, ...(infill ? { infill: true } : {}), day: this.hooks.today?.() ?? 0,
+      partner: partner && { ...partner, rent: 0 }, ...(infill ? { infill: true } : {}), day: this.hooks.today?.() ?? 0,
+      ...(lot ? { lot: { id: lot.id, spaces: massing.lot ? spacesLost(lot.spaces, massing.lot) : lot.spaces } } : {}),
       ...(approval ? { approval: true } : {}), ...(custom ? livingOf(massing) : {}),
     };
     this.list.push(d);
@@ -174,12 +177,13 @@ export class Developments {
     return d;
   }
 
-  // A day's rent from your partnership shares (DEVS.partner): share × yield × cost × occupancy, a 28th of a year.
+  // A day's rent from your partnership shares (DEVS.partner) and public housing (DEVS.public, its own yield):
+  // share × yield × cost × occupancy, a 28th of a year.
   rentDay(yieldPerYear) {
     let total = 0;
     for (const d of this.list) {
       if (!d.partner || d.state !== 'open') continue;
-      const r = (d.partner.share * yieldPerYear * d.cost * d.occupancy) / 28;
+      const r = (d.partner.share * (d.partner.yield ?? yieldPerYear) * d.cost * d.occupancy) / 28;
       d.partner.rent += r;
       total += r;
     }

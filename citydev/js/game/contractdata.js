@@ -39,6 +39,7 @@ export const DEVS = {
     above: 0.1, // target: the neighbourhood's transit share + this, to the next 5%
     afterOpen: 4, // weekly checks after opening to reach the target
     perHome: 2.2,
+    lotM: 400, lotM2: 2000, // the site: the biggest surface parking lot this big this near the zone's centre, if any
   },
   // The community's park and school on a developer's lot (a conflicting pair, SPEC §7.12).
   civic: {
@@ -56,6 +57,10 @@ export const DEVS = {
     share: 0.3, rentYield: 0.05, fullBy: 0.8,
     fillChecks: 8, // weekly checks after the build to reach `fullBy`
   },
+  // Public housing (Build → Public housing, player's ask 2026-12-19): your own homes within `radiusM` of a subway
+  // or LRT station, no contract. No developer pays in: you pay `pay` × the cost (public builders pay more) and keep
+  // all the rent, at the lower `rentYield` of public housing.
+  public: { radiusM: 500, pay: 1.2, rentYield: 0.03, budget: 200e6 },
 };
 
 // Rapid-transit contracts (SPEC §12.3 stage 5): rail-sized commute flows and line relief from Metrolinx, judged on
