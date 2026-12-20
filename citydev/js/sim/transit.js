@@ -1549,6 +1549,7 @@ export class Trains {
     this.calls = null; // when an array: each stop call with people on or off, [service, direction, stop index, on,
     // off (agents), game minute], for drawing
     this.queues = new Map(); // route node -> riders waiting there for that service direction
+    // The day's counts (the books; the worker keeps the last 24 hours from them, by the hour).
     this.boardings = new Float64Array(net.lines.length); // people, today
     this.leftBehind = new Float64Array(net.lines.length); // people left on the platform at least once, today
     this.stopBoardings = new Float64Array(net.stops.length); // people, today

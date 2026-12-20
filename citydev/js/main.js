@@ -261,7 +261,8 @@ async function boot() {
     }; });
   };
   // A line's panel in two subtabs: Overview (all it had before) and Stations (player's ask, 2026-12-19): its
-  // stops in order, with who waits there for it now and who has boarded today (the worker's 'lineStops', each second).
+  // stops in order, with who waits there for it now and who has boarded in the last 24 hours (the worker's 'lineStops',
+  // each second).
   let lineSub = 'overview';
   const addLineTabs = (id) => {
     const kind = panel.querySelector('.kind');
@@ -286,7 +287,7 @@ async function boot() {
     tabs.onclick = (e) => { const b = e.target.closest('[data-sub]'); if (b) set(b.dataset.sub); };
     set(lineSub);
   };
-  // Its order (player's ask 2026-12-19): along the line, or by who boarded today, most or least first. Kept across
+  // Its order (player's ask 2026-12-19): along the line, or by who boarded in the last 24 hours, most or least first. Kept across
   // lines and the redraw each second.
   let lineStopSort = 'line';
   let lineStopRows = null;
@@ -298,10 +299,10 @@ async function boot() {
     const order = lineStopSort === 'line' ? rows : [...rows].sort((a, b) => (lineStopSort === 'most' ? b[5] - a[5] : a[5] - b[5]));
     const sorts = [['line', 'Along the line'], ['most', 'Most boarded'], ['least', 'Least boarded']];
     el.innerHTML = `<div class="lt-mode ls-sort">${sorts.map(([k, label]) => `<button data-ls-sort="${k}" aria-pressed="${k === lineStopSort}">${label}</button>`).join('')}</div>
-      <div class="ls-row ls-head"><span>${rows.length} stops</span><span>Waiting now</span><span>Boarded today</span><span>Boarded from new developments</span></div>
+      <div class="ls-row ls-head"><span>${rows.length} stops</span><span>Waiting now</span><span>Boarded, 24 h</span><span>Boarded from new developments, 24 h</span></div>
       <ol class="ls-list">${order.map(([sid, name, lon, lat, w, b, dev]) => `<li class="ls-row"><a href="#" data-st="${esc(sid)}" data-at="${lon},${lat}">${esc(name)}</a>
         <span>${n(w)}</span><span>${n(b)}</span><span>${n(dev ?? 0)}</span></li>`).join('')}</ol>
-      <div class="note">Waiting: for this line. Boarded: on every line at the stop. From new developments: their residents, and their workers on the way to work.</div>`;
+      <div class="note">Waiting: for this line, now. Boarded: on every line at the stop, in the last 24 hours. From new developments: their residents, and their workers on the way to work.</div>`;
     el.querySelectorAll('[data-ls-sort]').forEach((b) => { b.onclick = () => { lineStopSort = b.dataset.lsSort; drawLineStops(); }; });
     el.querySelectorAll('[data-st]').forEach((a) => { a.onclick = (e) => {
       e.preventDefault();
@@ -2244,7 +2245,7 @@ async function boot() {
     const b = e.target.closest('[data-train]');
     if (b) orderTrains(b.dataset.train, b.dataset.mode, +b.dataset.n);
   };
-  let liveMoney = null; // today so far, from the worker's stats
+  let liveMoney = null; // the last 24 hours, from the worker's stats
   let financeSub = 'overview'; // Overview, Fares or Fleet
   const drawFinance = () => {
     if (financeSub === 'overview') renderOverview(financeOverview, finance, liveMoney);
@@ -2883,6 +2884,7 @@ async function boot() {
     q.onsuccess = () => res(q.result ?? null);
     q.onerror = () => res(null);
   })).catch(() => null).then((day) => {
+    if (day?.hours) sim.postMessage({ type: 'restoreHours', hours: day.hours }); // (the last 24 hours, across midnight too)
     if (day && savedMinute && day.day === Math.floor(savedMinute / DAY_MIN)) {
       sim.postMessage({ type: 'restoreDay', day });
       if (day.whole) contracts.cutShort = null; // (a day itself opened partway through stays cut short)

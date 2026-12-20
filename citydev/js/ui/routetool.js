@@ -387,11 +387,11 @@ export function showBusRoute(panel, r, { onEdit, onClose, fleetNote = '' }) {
       <dt>Buses needed</dt><dd>${st.peak}</dd>
     </dl>
     ${fleetNote ? `<div class="note warn">${fleetNote}</div>` : ''}
-    <div class="section">Today</div>
+    <div class="section">Now and the last 24 hours</div>
     <dl class="line-live">
-      <dt>Riders so far</dt><dd data-live="boardings">…</dd>
+      <dt>Riders, last 24 hours</dt><dd data-live="day.riders">…</dd>
       <dt>On board now</dt><dd data-live="onBoard">…</dd>
-      <dt>Left at the stop</dt><dd data-live="leftBehind">…</dd>
+      <dt>Left at the stop, last 24 hours</dt><dd data-live="day.left">…</dd>
       <dt>Buses on the road</dt><dd data-live="vehicles">…</dd>
       ${RELIABILITY}
     </dl>

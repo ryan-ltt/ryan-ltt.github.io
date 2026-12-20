@@ -52,11 +52,11 @@ export function showLine(panel, line, stationCount, onClose) {
     </dl>
     <div class="chart-label">Weekday trips per hour, one direction</div>
     ${hourChart(trips, line.colour)}
-    <div class="section">Today</div>
+    <div class="section">Now and the last 24 hours</div>
     <dl class="line-live">
-      <dt>Riders so far</dt><dd data-live="boardings">…</dd>
+      <dt>Riders, last 24 hours</dt><dd data-live="day.riders">…</dd>
       <dt>On board now</dt><dd data-live="onBoard">…</dd>
-      <dt>Left on the platform</dt><dd data-live="leftBehind">…</dd>
+      <dt>Left on the platform, last 24 hours</dt><dd data-live="day.left">…</dd>
       <dt>${line.mode === 'streetcar' ? 'Streetcars' : 'Trains'} running now</dt><dd data-live="vehicles">…</dd>
       ${line.mode === 'streetcar' ? RELIABILITY : ''}
     </dl>
@@ -115,18 +115,18 @@ export function relShare(r, key) {
 // Live ridership for the open line panel (people, from the simulation).
 export function updateLineLive(panel, stats) {
   if (!stats) return;
-  for (const el of panel.querySelectorAll('[data-live]')) el.textContent = fmt(Math.round(stats[el.dataset.live]));
+  for (const el of panel.querySelectorAll('[data-live]')) el.textContent = fmt(Math.round(el.dataset.live.split('.').reduce((o, k) => o?.[k], stats) ?? 0));
   for (const el of panel.querySelectorAll('[data-rel]')) {
     const r = stats.reliability;
-    el.textContent = r ? `${relShare(r.today, el.dataset.rel)} today · ${relShare(r.week, el.dataset.rel)} this week` : '—';
+    el.textContent = r ? `${relShare(r.day, el.dataset.rel)} last 24 hours · ${relShare(r.week, el.dataset.rel)} last 7 days` : '—';
   }
 }
 
-// Live numbers for a stop or station (people): waiting now, boarded today.
-const STOP_LIVE = `<div class="section">Today</div>
+// Live numbers for a stop or station (people): waiting now, boarded in the last 24 hours.
+const STOP_LIVE = `<div class="section">Now and the last 24 hours</div>
     <dl>
       <dt>Waiting now</dt><dd data-stop="waiting">…</dd>
-      <dt>Boarded so far</dt><dd data-stop="boardings">…</dd>
+      <dt>Boarded, last 24 hours</dt><dd data-stop="boardings">…</dd>
     </dl>`;
 
 export function updateStopLive(panel, m) {

@@ -1,5 +1,5 @@
 // The Finance tab (SPEC §8, §9.1), drawn in sub-tabs: Overview (cash, credit and the books for yesterday, this
-// season and this year side by side, and today so far) and Fleet (buses owned and needed, with buttons to buy).
+// season and this year side by side, and the last 24 hours) and Fleet (buses owned and needed, with buttons to buy).
 // Fares are their own sub-tab (fares.js). Each redraws only when its HTML changes, so a click isn't lost.
 
 import { dayLabel, ECONOMY, GROUPS, money, recovery } from '../game/finance.js';
@@ -37,7 +37,7 @@ function booksTable(cols) {
     </tbody></table>`;
 }
 
-// fin: the Finance; live: today's figures so far (the worker's stats.money), or null.
+// fin: the Finance; live: the last 24 hours' figures (the worker's stats.money), or null.
 export function renderOverview(el, fin, live) {
   const last = fin.days.at(-1);
   const season = fin.totals('season');
@@ -52,12 +52,12 @@ export function renderOverview(el, fin, live) {
     <div class="fin-cards">
       <div><span>Cash</span><b class="${fin.cash < 0 ? 'neg' : ''}">${money(fin.cash)}</b></div>
       <div><span>Credit left</span><b>${money(creditLeft)}</b><small>of ${money(ECONOMY.credit)}</small></div>
-      ${today ? `<div><span>Today so far</span><b>${Math.round(today.trips).toLocaleString('en-CA')}</b><small>transit trips</small></div>` : ''}
+      ${today ? `<div><span>Last 24 hours</span><b>${Math.round(today.trips).toLocaleString('en-CA')}</b><small>transit trips</small></div>` : ''}
     </div>
     ${cols.length ? booksTable(cols) : '<p class="fin-note">The first day is booked at midnight.</p>'}
     ${today ? `<dl class="fin">
-        <dt>Today: fares and subsidy</dt><dd>${money(today.fares + today.subsidy)}</dd>
-        <dt>Today: vehicles running</dt><dd class="neg">${money(-(today.cost - today.costs.upkeep))}</dd>
+        <dt>Last 24 hours: fares and subsidy</dt><dd>${money(today.fares + today.subsidy)}</dd>
+        <dt>Last 24 hours: vehicles running</dt><dd class="neg">${money(-(today.cost - today.costs.upkeep))}</dd>
       </dl>` : ''}
     <p class="fin-note">Each day is booked × 365/28 at midnight, so a 28-day year adds up to a real year. Recovery is
       fares and subsidy over running costs: about 85% for the network you inherit, 120–125% for a skilled one.
