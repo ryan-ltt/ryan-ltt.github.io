@@ -1348,7 +1348,9 @@ function postLedger(day) {
     }
   }
   // Where along each line people were left behind (feedback after M6): by direction (named for its last stop),
-  // the stops in order with how many were first left there; a line's versions and branches merge by name.
+  // the stops in order with how many were first left there, all day and by service period (SERVICE_PERIODS order);
+  // a line's versions and branches merge by name.
+  const P = SERVICE_PERIODS.length;
   net.services.forEach((s, v) => {
     const o = lines[net.lines[s.line].id];
     if (!o?.leftBehind) return;
@@ -1358,12 +1360,12 @@ function postLedger(day) {
       let w = o.where.find((x) => x.to === to);
       if (!w) { w = { to, stops: [] }; o.where.push(w); }
       dir.stops.forEach((st, k) => {
-        const n = trains.leftAt[dir.node0 + k] ?? 0;
+        const by = Array.from({ length: P }, (_, p) => trains.leftAt[(dir.node0 + k) * P + p] ?? 0);
+        const n = by.reduce((a, b) => a + b, 0);
         if (n <= 0) return;
         const name = net.stops[st].name;
         const e = w.stops.find((x) => x[0] === name);
-        if (e) e[1] += n;
-        else w.stops.push([name, n, net.stops[st].lon, net.stops[st].lat]);
+        if (e) { e[1] += n; by.forEach((x, p) => { e[4][p] += x; }); } else w.stops.push([name, n, net.stops[st].lon, net.stops[st].lat, by]);
       });
     });
   });
@@ -1472,6 +1474,25 @@ onmessage = (e) => {
     }
   }
   if (m.type === 'vehicle' && city) postMessage(vehicleInfo(m.id));
+  // A line's stops in order (its services' way out, each stop once), with who is waiting for this line now and who
+  // has boarded there today on any line (people): the Stations subtab of a line's panel.
+  if (m.type === 'lineStops' && city) {
+    const lis = new Set(net.lines.flatMap((l, i) => (l.id === m.line && !l.retired ? [i] : [])));
+    const at = new Map(); // stop → its place in the list
+    const waiting = new Map();
+    for (const sv of net.services) {
+      if (!lis.has(sv.line)) continue;
+      sv.dirs.forEach((dir, d) => dir.stops.forEach((st, k) => {
+        if (!at.has(st)) at.set(st, d === 0 ? at.size : at.size + 1e6); // (stops only on the way back go last)
+        waiting.set(st, (waiting.get(st) ?? 0) + (trains.queues.get(dir.node0 + k)?.length ?? 0));
+      }));
+    }
+    const rows = [...at.keys()].sort((a, b) => at.get(a) - at.get(b)).map((st) => {
+      const x = net.stops[st];
+      return [x.id, x.name, x.lon, x.lat, (waiting.get(st) ?? 0) * K, trains.stopBoardings[st]];
+    });
+    postMessage({ type: 'lineStops', line: m.line, rows });
+  }
   if (m.type === 'project' && city) project(m);
   // Transit access by zone (land value): light (well under a second in all), so it runs at once in short slices
   // a tick, whatever the game speed.

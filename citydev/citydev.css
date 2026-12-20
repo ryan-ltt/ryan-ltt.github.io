@@ -782,4 +782,14 @@ button.toast { cursor: pointer; }
 .lb-stops a { color: var(--ink); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lb-stops a:hover { text-decoration: underline; }
 .lb-stops i { display: block; height: 6px; border-radius: 3px; background: #da291c; min-width: 2px; }
+.lb-when { justify-content: flex-start; flex-wrap: wrap; margin: 2px 0 6px; }
+/* A line's Stations subtab (main.js drawLineStops) */
+.ls-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.ls-row { display: grid; grid-template-columns: 1fr 6em 6.5em; gap: 6px; font-size: 12px; padding: 2px 0; align-items: baseline; }
+.ls-row span { text-align: right; font-variant-numeric: tabular-nums; }
+.ls-head { color: var(--ink-soft); font-size: 11px; border-bottom: 1px solid var(--border); margin-bottom: 2px; }
+.ls-head span:first-child { text-align: left; }
+.ls-list li + li { border-top: 1px solid var(--border); }
+.ls-list a { color: var(--ink); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ls-list a:hover { text-decoration: underline; }
 .lb-stops span { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-soft); }

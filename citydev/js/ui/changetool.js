@@ -18,7 +18,7 @@ const HISTORY = 50;
 const HINTS = {
   regrade: 'Click the line to select it in pieces, station to station or where its grade changes (shift-click for every piece from the last). Re-grading closes the stretches being worked on.',
   tracks: 'Click stretches to select them. Two more tracks are built beside the line while it keeps running.',
-  stations: 'Select stretches, then click the selected track to add a station, or a station to close it. Longer platforms apply to the selected stations.',
+  stations: 'Click a station to close it (no selection needed). To add one, select stretches, then click the selected track. Longer platforms apply to the selected stations.',
   convert: 'Converting rebuilds the whole line for subway trains; it closes while that is done.',
 };
 
@@ -238,11 +238,12 @@ export class ChangeEditor {
     const ev = this.ev;
     const q = (sel) => this.palette.querySelector(sel);
     q('[data-hint]').textContent = this.line.mode === 'regional'
-      ? 'Select stretches between stations in the city, then click the selected track to add a station (1 km or more from the next), or a station to close it.'
-      : this.line.own ? 'Select stretches, then click the selected track to add a station, or a station to close it.' : HINTS[d.change.type];
+      ? 'Click a station to close it. To add one, select stretches between stations in the city, then click the selected track (1 km or more from the next).'
+      : this.line.own ? 'Click a station to close it. To add one, select stretches, then click the selected track.' : HINTS[d.change.type];
     const n = ev.stationsIn.length;
-    q('[data-stats]').innerHTML = ev.sel.length
-      ? `${esc(changeTitle({ ...d, sel: ev.sel }, this.stretches, this.hooks.stationName))} · <b>${ev.km.toFixed(1)} km</b> · ${n} stations${ev.nothing ? ''
+    const closing = d.change.type === 'stations' && d.change.close.length > 0;
+    q('[data-stats]').innerHTML = ev.sel.length || closing
+      ? `${esc(changeTitle({ ...d, sel: ev.sel }, this.stretches, this.hooks.stationName))}${ev.sel.length ? ` · <b>${ev.km.toFixed(1)} km</b> · ${n} stations` : ''}${ev.nothing ? ''
         : ` · <b>${money(ev.cost)}</b> · about <b>${years(ev.days)}</b>${this.hooks.team?.(ev.cost, ev.days,
           d.change.grade === 'tunnel' && (d.change.type === 'regrade' || d.change.type === 'convert') ? 1 : 0) ?? ''}`}`
       : 'Click the line to select stretches.';
@@ -261,7 +262,7 @@ export class ChangeEditor {
     const err = q('[data-error]');
     err.hidden = !ev.problems.length;
     err.textContent = ev.problems.join(' · ');
-    q('[data-act="save"]').disabled = !ev.sel.length || ev.nothing;
+    q('[data-act="save"]').disabled = (!ev.sel.length && !closing) || ev.nothing;
     q('[data-act="undo"]').disabled = !this.history.length;
   }
 

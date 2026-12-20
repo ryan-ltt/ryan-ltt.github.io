@@ -67,17 +67,38 @@ export function showLine(panel, line, stationCount, onClose) {
 
 // Where along a line people were left behind on the last weekday measured (feedback after M6; the worker's ledger
 // `where`): the two busiest directions' stops in order, those with 2%+ of the line's named with a bar; a click
-// (data-place) flies the map there. In a line's or route's panel and a relief contract's.
+// (data-place) flies the map there. In a line's or route's panel and a relief contract's. A time of day can be picked
+// (player's ask, 2026-12-19): every period's list is drawn, and the choice shows one (kept for the next panel).
+const LEFT_WHEN = [['all', 'All day', ''], ['1', 'AM rush', '6–10'], ['2', 'Midday', '10–15'], ['3', 'PM rush', '15–19'],
+  ['4', 'Evening', '19–24'], ['0', 'Night', '0–6']]; // (SERVICE_PERIODS indices: a stop's x[4])
+let leftWhen = 'all';
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-lb-when]');
+  if (!b) return;
+  leftWhen = b.dataset.lbWhen;
+  const box = b.closest('[data-lb]');
+  box.querySelectorAll('[data-lb-when]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  box.querySelectorAll('[data-lb-list]').forEach((x) => { x.hidden = x.dataset.lbList !== leftWhen; });
+});
+
+function whereLeftList(where, when) {
+  const of = (x) => (when === 'all' ? x[1] : x[4]?.[when] ?? 0);
+  const sum = (w) => w.stops.reduce((s, x) => s + of(x), 0);
+  const total = where.reduce((a, w) => a + sum(w), 0);
+  if (!total) return '<div class="note">Nobody was left behind then.</div>';
+  const top = Math.max(...where.flatMap((w) => w.stops.map(of)));
+  const dirs = where.filter((w) => sum(w) > 0).sort((a, b) => sum(b) - sum(a)).slice(0, 2);
+  return dirs.map((w) => `<div class="lb-dir">Towards ${esc(w.to)} <span class="soft">· ${Math.round(sum(w)).toLocaleString('en-CA')}</span></div>
+    <ol class="lb-stops">${w.stops.filter((x) => of(x) > 0 && of(x) >= total * 0.02)
+    .map((x) => `<li><a href="#" data-place="${x[2]},${x[3]}">${esc(x[0])}</a><i style="width:${Math.round((of(x) / top) * 100)}%"></i>
+      <span>${Math.round(of(x)).toLocaleString('en-CA')}</span></li>`).join('')}</ol>`).join('');
+}
+
 export function whereLeftHtml(where) {
-  if (!where?.length) return '';
-  const total = where.reduce((a, w) => a + w.stops.reduce((s, x) => s + x[1], 0), 0);
-  const top = Math.max(...where.flatMap((w) => w.stops.map((x) => x[1])));
-  const dirs = where.filter((w) => w.stops.length).sort((a, b) => b.stops.reduce((s, x) => s + x[1], 0) - a.stops.reduce((s, x) => s + x[1], 0)).slice(0, 2);
-  if (!dirs.length) return '';
-  return `<div class="section">Where people are left behind <span class="soft">(last weekday)</span></div>
-    ${dirs.map((w) => `<div class="lb-dir">Towards ${esc(w.to)}</div><ol class="lb-stops">${w.stops.filter((x) => x[1] >= total * 0.02)
-    .map(([name, n, lon, lat]) => `<li><a href="#" data-place="${lon},${lat}">${esc(name)}</a><i style="width:${Math.round((n / top) * 100)}%"></i>
-      <span>${Math.round(n).toLocaleString('en-CA')}</span></li>`).join('')}</ol>`).join('')}`;
+  if (!where?.some((w) => w.stops.length)) return '';
+  return `<div data-lb><div class="section">Where people are left behind <span class="soft">(last weekday)</span></div>
+    <div class="lt-mode lb-when">${LEFT_WHEN.map(([k, label, hours]) => `<button data-lb-when="${k}" aria-pressed="${k === leftWhen}"${hours ? ` title="${hours}"` : ''}>${label}</button>`).join('')}</div>
+    ${LEFT_WHEN.map(([k]) => `<div data-lb-list="${k}"${k === leftWhen ? '' : ' hidden'}>${whereLeftList(where, k)}</div>`).join('')}</div>`;
 }
 
 // Street lines' reliability rows (filled by updateLineLive).

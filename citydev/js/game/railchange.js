@@ -21,6 +21,7 @@ const SETUP_DAYS = 8;
 const QUAD = { track: 0.7, station: 0.5, days: 0.8 }; // two more tracks beside the line: a share of new track
 const FIT_OUT = { track: 0.3, station: 0.4 }; // LRT tunnel or viaduct made fit for subway trains
 const LENGTHEN = 0.3; // longer platforms: a share of a new station
+const CLOSE_DAYS = 3; // closing stations and nothing else: notice to riders, then the doors shut
 const DENSE = { from: 1000, span: 2500 };
 export const CHANGE_LABEL = { regrade: 'Re-grade', tracks: 'Add tracks', stations: 'Stations', convert: 'Convert' };
 // A GO or UP Express infill station: about $100M with the density factor (×1–2), open in 14 days, 1 km from the next station.
@@ -89,7 +90,9 @@ export function evaluateChange(plan, line, stretches, ctx) {
   // work: the parts worked on ({u, open: in the open air rather than a tunnel}); boxes: [lon, lat] of stations
   // dug or rebuilt (construction sites, projects.js).
   const res = { cost: 0, items: [], days: 0, closed: [], problems: [], km: 0, sel, runs, stationsIn: [], work: [], boxes: [] };
-  if (!sel.length) {
+  // (closing stations needs no selection: click the stations themselves)
+  const closing = c.type === 'stations' && c.close.length > 0;
+  if (!sel.length && !closing) {
     res.problems.push('Click the line to select the stretches to change');
     return res;
   }
@@ -188,6 +191,7 @@ export function evaluateChange(plan, line, stretches, ctx) {
       days = Math.max(days, SETUP_DAYS + st.length * 1.5);
     }
     if (c.close.length) res.items.push([`Close ${c.close.map(name).join(', ')}`, 0]);
+    if (c.close.length && !c.add.length && !c.lengthen) days = CLOSE_DAYS; // nothing to build: notice to riders
     if (!c.add.length && !c.close.length && !c.lengthen) res.nothing = true;
     if (res.nothing) res.problems.push('Click the selected track to add a station, a station to close it, or choose longer platforms');
     if (c.close.length) res.note = 'A closed station’s riders walk to the next one or find another way.';
@@ -261,7 +265,7 @@ export const changeTitle = (plan, stretches, stationName) => {
   return {
     regrade: `${GRADE_LABEL[c.grade]}: ${where}`,
     tracks: `Four tracks: ${where}`,
-    stations: `Stations: ${where}`,
+    stations: !plan.sel.length && c.close?.length ? `Close ${c.close.map(stationName).join(', ')}` : `Stations: ${where}`,
     convert: `Convert to subway`,
   }[c.type] ?? '';
 };

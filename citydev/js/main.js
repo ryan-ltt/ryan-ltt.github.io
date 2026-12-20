@@ -248,6 +248,45 @@ async function boot() {
       map.flyTo({ center: a.dataset.place.split(',').map(Number), zoom: Math.max(map.getZoom(), 15), duration: 800 });
     }; });
   };
+  // A line's panel in two subtabs: Overview (all it had before) and Stations (player's ask, 2026-12-19): its
+  // stops in order, with who waits there for it now and who has boarded today (the worker's 'lineStops', each second).
+  let lineSub = 'overview';
+  const addLineTabs = (id) => {
+    const kind = panel.querySelector('.kind');
+    const over = document.createElement('div');
+    over.dataset.subpane = 'overview';
+    while (kind.nextSibling) over.append(kind.nextSibling);
+    const list = document.createElement('div');
+    list.dataset.subpane = 'stations';
+    list.innerHTML = '<div class="note">Counting…</div>';
+    const tabs = document.createElement('div');
+    tabs.className = 'subtabs';
+    tabs.innerHTML = '<button data-sub="overview">Overview</button><button data-sub="stations">Stations</button>';
+    kind.after(tabs, over, list);
+    const set = (sub) => {
+      lineSub = sub;
+      tabs.querySelectorAll('[data-sub]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sub === sub)));
+      over.hidden = sub !== 'overview';
+      list.hidden = sub !== 'stations';
+      if (sub === 'stations') sim?.postMessage({ type: 'lineStops', line: id });
+    };
+    tabs.onclick = (e) => { const b = e.target.closest('[data-sub]'); if (b) set(b.dataset.sub); };
+    set(lineSub);
+  };
+  const drawLineStops = (rows) => {
+    const el = panel.querySelector('[data-subpane="stations"]');
+    if (!el) return;
+    const n = (x) => Math.round(x).toLocaleString('en-CA');
+    el.innerHTML = `<div class="ls-row ls-head"><span>${rows.length} stops</span><span>Waiting now</span><span>Boarded today</span></div>
+      <ol class="ls-list">${rows.map(([sid, name, lon, lat, w, b]) => `<li class="ls-row"><a href="#" data-st="${esc(sid)}" data-at="${lon},${lat}">${esc(name)}</a>
+        <span>${n(w)}</span><span>${n(b)}</span></li>`).join('')}</ol>
+      <div class="note">Waiting: for this line. Boarded: on every line at the stop.</div>`;
+    el.querySelectorAll('[data-st]').forEach((a) => { a.onclick = (e) => {
+      e.preventDefault();
+      map.flyTo({ center: a.dataset.at.split(',').map(Number), zoom: Math.max(map.getZoom(), 15), duration: 800 });
+      if (stationsById[a.dataset.st]) selectStation(a.dataset.st);
+    }; });
+  };
   const selectLine = (id, fly = false) => {
     if (building()) return;
     selected = id;
@@ -275,6 +314,7 @@ async function boot() {
       showTimetable(id, () => selectLine(id));
     }
     if (line.mode === 'streetcar') showTimetable(id, () => selectLine(id)); // its own street, no track (feedback after M6)
+    addLineTabs(id);
     if (lastStats) updateLineLive(panel, lastStats.lines[id]);
     if (fly) {
       const b = new maplibregl.LngLatBounds();
@@ -2729,8 +2769,11 @@ async function boot() {
       if (tab === 'lines' && panel.hidden) lineTable.update(m.lines);
       if (tab === 'finance') drawFinance();
       if (selected && !building()) updateLineLive(panel, m.lines[selected]);
+      if (selected && !building() && lineSub === 'stations' && linesById[selected]) sim.postMessage({ type: 'lineStops', line: selected });
       if (openStop && !building()) sim.postMessage({ type: 'stop', id: openStop });
       if (openVehicle && !building()) sim.postMessage({ type: 'vehicle', id: openVehicle });
+    } else if (m.type === 'lineStops') {
+      if (m.line === selected && !building()) drawLineStops(m.rows);
     } else if (m.type === 'stop') {
       if (m.id === openStop && !building()) updateStopLive(panel, m);
     } else if (m.type === 'vehicle') {
