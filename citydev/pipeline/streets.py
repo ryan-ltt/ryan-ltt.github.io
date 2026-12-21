@@ -12,6 +12,13 @@ Output (`streets.json`), columnar to stay small:
   geom:   per edge, the interior points as deltas from the previous point in 1e-5 degrees (empty if straight)
 A two-way road is one edge with oneway 0; the sim makes both directions from it.
 
+The street as drawn lane by lane (SPEC §12.5 stage 2 groundwork, 2026-12-20), sides and directions along a->b:
+  lanesF, lanesB: traffic lanes each way (B 0 when one-way), bus lanes among them: busF, busB
+  centre: 1 with a centre (two-way turn) lane
+  walk: sidewalks, bits 1 right, 2 left (OSM, else by class)
+  park: street parking, bits 1 right, 2 left; 4 when OSM says (else unknown: the City's by-laws fill it later)
+  bikeSide: where a painted or protected bike lane runs, bits 1 right, 2 left
+
 Cycling (SPEC §5.3, §6.7): off-road trails (highway=cycleway, and paths and footways open to bikes) are edges of
 class "trail" that cars can't use. Every edge has a bike class (BIKE): the better of its OSM cycleway tags and
 the City of Toronto cycling network, matched onto the edges it runs along.
@@ -82,6 +89,70 @@ def osm_bike(tags):
     if vals & {"shared_lane", "share_busway", "opposite_share_busway"}:
         return 1
     return 0
+
+
+YES_WALK = {"yes", "both", "separate", "right", "left"}
+NO_WALK_CLASSES = {"motorway", "trunk", "trail"}
+
+
+def side_bits(tags, key, yes, both_vals=("both",)):
+    """Bits 1 right, 2 left, from key / key:both / key:left / key:right; None if untagged."""
+    v = tags.get(key)
+    out = None
+    if v is not None:
+        out = 3 if v in both_vals or (v in yes and v not in ("right", "left")) else 1 if v == "right" else 2 if v == "left" else 0
+    if tags.get(key + ":both") is not None:
+        out = 3 if tags[key + ":both"] in yes else 0
+    for k, bit in ((":right", 1), (":left", 2)):
+        if tags.get(key + k) is not None:
+            out = ((out or 0) & ~bit) | (bit if tags[key + k] in yes else 0)
+    return out
+
+
+def count_designated(v):
+    return sum(1 for x in str(v or "").split("|") if x.strip() == "designated")
+
+
+def lane_detail(tags, cls, oneway, link):
+    """(lanesF, lanesB, busF, busB, centre, walk, park, bikeSide) along the way as tagged (oneway=-1 already
+    reversed by the caller)."""
+    lanes_d = 1 if link else DEFAULTS[cls][0]
+    total = parse_lanes(tags.get("lanes"))
+    both = parse_lanes(tags.get("lanes:both_ways")) or 0
+    if oneway:
+        f, b = total or lanes_d, 0
+    else:
+        f, b = parse_lanes(tags.get("lanes:forward")), parse_lanes(tags.get("lanes:backward"))
+        if not (f and b):
+            if total:
+                rest = total - both
+                if not both and rest >= 3 and rest % 2:  # an odd count: lanes each way and a turn lane between
+                    both, rest = 1, rest - 1
+                half = max(1, rest // 2)
+                f, b = f or max(1, rest - (b or half)), b or max(1, rest - (f or half))
+            else:
+                f, b = f or lanes_d, b or lanes_d
+    bus_f = count_designated(tags.get("bus:lanes:forward")) or (count_designated(tags.get("bus:lanes")) if oneway else 0)
+    bus_b = count_designated(tags.get("bus:lanes:backward"))
+    if not (bus_f or bus_b) and tags.get("lanes:bus"):
+        n = parse_lanes(tags.get("lanes:bus")) or 0
+        bus_f, bus_b = (n, 0) if oneway else ((n + 1) // 2, n // 2)
+    walk = side_bits(tags, "sidewalk", YES_WALK)
+    if walk is None:
+        walk = 0 if cls in NO_WALK_CLASSES or link else 3
+    park = side_bits(tags, "parking", {"lane", "street_side", "yes", "on_kerb", "half_on_kerb", "both"})
+    park = 0 if park is None else park | 4
+    bike_vals = {"lane", "track", "buffered_lane", "opposite_lane", "opposite_track"}
+    bike = side_bits(tags, "cycleway", bike_vals, both_vals=()) or 0
+    sided = any(tags.get(f"cycleway:{x}") is not None for x in ("both", "left", "right"))
+    if tags.get("cycleway") in bike_vals and oneway and not sided:
+        bike = 1  # on a one-way street, a lane without a side is on the right
+    return min(f, 8), min(b, 8), min(bus_f, f), min(bus_b, b), 1 if both else 0, walk, park, bike
+
+
+def flip_sides(bits):
+    """Right and left swapped (a way drawn against its one-way direction)."""
+    return (bits & ~3) | ((bits & 1) << 1) | ((bits & 2) >> 1)
 
 
 def way_attrs(tags):
@@ -189,6 +260,15 @@ def build_streets(raw, to_xy, cycling=None):
         tags = w.get("tags", {})
         cls, oneway, lanes, kmh, cap = way_attrs(tags)
         bike = 4 if CLASSES[cls] == "trail" else osm_bike(tags)
+        hw = tags["highway"]
+        if CLASSES[cls] == "trail":
+            detail = (0, 0, 0, 0, 0, 0, 0, 0)
+        else:
+            lf, lb, bf, bb, centre, walk, park, bside = lane_detail(tags, CLASSES[cls], oneway, hw.endswith("_link"))
+            if oneway == -1:  # the edge runs against the way: its forward is the way's backward, its right the left
+                lf, lb, bf, bb = lb or lf, 0, bb or bf, 0
+                walk, park, bside = flip_sides(walk), flip_sides(park), flip_sides(bside)
+            detail = (lf, lb, bf, bb, centre, walk, park, bside)
         name = tags.get("name") or tags.get("ref") or ""
         if name not in name_idx:
             name_idx[name] = len(names)
@@ -207,7 +287,7 @@ def build_streets(raw, to_xy, cycling=None):
                     if city_grid and b < 3 and CLASSES[cls] not in ("motorway", "trail"):
                         b = max(b, match_city_bike([to_xy(*p) for p in pts], city_grid))
                     edges.append([node(seg[0]), node(seg[-1]), length, cls, lanes, kmh, cap, 1 if oneway else 0,
-                                  name_idx[name], pts[1:-1], b])
+                                  name_idx[name], pts[1:-1], b, detail])
                 start = i
 
     # Keep the largest connected piece (ignoring direction), so every edge is reachable.
@@ -259,6 +339,8 @@ def build_streets(raw, to_xy, cycling=None):
             "oneway": [e[7] for e in edges],
             "name": [e[8] for e in edges],
             "bike": [e[10] for e in edges],
+            **{k: [e[11][i] for e in edges] for i, k in enumerate(
+                ["lanesF", "lanesB", "busF", "busB", "centre", "walk", "park", "bikeSide"])},
         },
         "geom": geom,
     }

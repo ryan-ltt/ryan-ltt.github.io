@@ -12,6 +12,20 @@ const WIDTH_STOPS = {
   subway: [[8, 1.8], [11, 4], [14, 7.5], [17, 13]],
 };
 const zoomCurve = (stops, f) => ['interpolate', ['exponential', 1.4], ['zoom'], ...stops.flatMap(([z, w]) => [z, f(w)])];
+// Up close, a streetcar or LRT line whose track is drawn in the street (lanes.js, streettrack.json "covered") hands
+// over to it: the line's colour runs along its real tracks there instead.
+let trackLines = [];
+const lineOpacity = (layer) => {
+  const base = layer === 'rail-streetcar' ? 0.85 : 1;
+  if (!trackLines.length || (layer !== 'rail-streetcar' && layer !== 'rail-lrt')) return base;
+  return ['interpolate', ['linear'], ['zoom'], 16, base, 17, ['case', ['in', ['get', 'line'], ['literal', trackLines]], 0, base]];
+};
+
+/** The lines drawn along their tracks up close (lanes.js). */
+export function setTrackLines(map, ids) {
+  trackLines = ids;
+  for (const layer of LINE_LAYERS) if (map.getLayer(layer)) map.setPaintProperty(layer, 'line-opacity', lineOpacity(layer));
+}
 const LINE_WIDTH = Object.fromEntries(Object.entries(WIDTH_STOPS).map(([m, st]) => [m, zoomCurve(st, (w) => w)]));
 
 // Station pills are drawn for a reference line width and scaled to the real one.
@@ -196,7 +210,7 @@ export function addRail(map, rail) {
         'line-width': LINE_WIDTH[mode],
         // Lines sharing a corridor sit side by side, one line width apart.
         'line-offset': zoomCurve(WIDTH_STOPS[mode], (w) => ['*', ['get', 'slot'], w]),
-        'line-opacity': mode === 'streetcar' ? 0.85 : 1,
+        'line-opacity': lineOpacity(`rail-${mode}`),
       },
     });
   }
@@ -290,9 +304,8 @@ export function addRail(map, rail) {
 /** Dim every line except `lineId` (or restore all when null). */
 export function highlightLine(map, lineId) {
   for (const layer of LINE_LAYERS) {
-    const base = layer === 'rail-streetcar' ? 0.85 : 1;
     map.setPaintProperty(layer, 'line-opacity',
-      lineId ? ['case', ['==', ['get', 'line'], lineId], 1, 0.18] : base);
+      lineId ? ['case', ['==', ['get', 'line'], lineId], 1, 0.18] : lineOpacity(layer));
   }
 }
 

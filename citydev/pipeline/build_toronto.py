@@ -25,6 +25,8 @@ from pathlib import Path
 from corridors import build_corridors
 from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
 from streets import QUERY as STREETS_QUERY, build_streets
+import curbs
+from streettrack import build_street_track
 from outside import query as outside_query, build_outside
 from signals import QUERY as SIGNALS_QUERY, build_signals
 from parking import QUERY as PARKING_QUERY, build_parking
@@ -156,6 +158,10 @@ KY = 110540
 
 def to_xy(lon, lat):
     return (lon * KX, lat * KY)
+
+
+def from_xy(x, y):
+    return (x / KX, y / KY)
 
 
 def seg_dist(p, a, b):
@@ -694,9 +700,9 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
-    ap.add_argument("--only", default="rail,track,streets,outside,signals,parking,water,zones,gateways",
-                    help="comma-separated layers to rebuild: rail, track, streets, outside, signals, parking, water, zones, gateways (default: "
-                         "all; track reads rail.json; signals, zones and gateways read streets.json, gateways also "
+    ap.add_argument("--only", default="rail,track,streets,streettrack,outside,signals,parking,water,zones,gateways",
+                    help="comma-separated layers to rebuild: rail, track, streets, streettrack, outside, signals, parking, water, zones, gateways (default: "
+                         "all; track and streettrack read rail.json, streettrack also streets.json; signals, zones and gateways read streets.json, gateways also "
                          "rail.json)")
     args = ap.parse_args()
     only = set(args.only.split(","))
@@ -717,10 +723,19 @@ def main():
         raw = overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets-bike.json", args.refresh)
         cycling = json.loads(open_data("cycling-network.geojson", args.refresh).read_text(encoding="utf-8"))
         streets, summary = build_streets(raw, to_xy, cycling)
+        print(f"  {summary}")
+        print("street parking from the by-laws...")
+        streets["edges"]["curb"], summary = curbs.build_curbs(streets, load_curb_rules(args.refresh), to_xy)
         write_json("streets.json", streets)
         print(f"  {summary}")
         print("bike share...")
         write_json("bikeshare.json", build_bikeshare())
+    if "streettrack" in only:
+        print("streetcar and LRT track at street level...")
+        track, summary = build_street_track(load_track_raw(False), json.loads((OUT / "rail.json").read_text(encoding="utf-8")),
+                                            json.loads((OUT / "streets.json").read_text(encoding="utf-8")), to_xy, from_xy)
+        write_json("streettrack.json", track)
+        print(f"  {summary}")
     if "outside" in only:
         print("roads past the boundary to hubs...")
         city_raw = overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets-bike.json", False)
@@ -774,6 +789,20 @@ OPEN_DATA = {
 }
 CENSUS_ZIP = "2021_92-151_X.zip"
 DA_OUTLINES_ZIP = "lda_000b21a_e.zip"  # optional: without it, buildings go to the nearest DA point
+
+
+def load_curb_rules(refresh):
+    """The parking entries in force from the City's by-law schedules (curbs.py): the 1.1 GB file is fetched once
+    and boiled down to a small cache."""
+    rules, raw = CACHE / "bylaws" / "curb-rules.json", CACHE / "bylaws" / "schedules.json"
+    if rules.exists() and not refresh:
+        return json.loads(rules.read_text(encoding="utf-8"))
+    raw.parent.mkdir(exist_ok=True)
+    if refresh or not raw.exists():
+        curbs.download(raw, USER_AGENT)
+    out = curbs.extract(raw)
+    rules.write_text(json.dumps(out), encoding="utf-8")
+    return out
 
 
 def open_data(name, refresh):

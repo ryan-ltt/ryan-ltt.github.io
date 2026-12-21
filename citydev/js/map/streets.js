@@ -7,18 +7,19 @@ const W = { local: [12, 1, 14, 2.4, 16, 6, 19, 16], collector: [11, 1, 14, 3, 16
 const width = (extra = 0) => ['interpolate', ['exponential', 1.5], ['zoom'],
   ...W.local.map((v, i) => (i % 2 ? ['match', ['get', 'type'], 'collector', W.collector[i] + extra, 'arterial', W.arterial[i] + extra, v + extra] : v))];
 export const STREET_LAYER = 'player-streets';
+const LANES_FROM = 16; // closer in, open streets are drawn lane by lane (lanes.js)
 export const STREET_DRAFT_LINE = 'street-draft-line';
 
 export function addStreetLayers(map, before) {
   map.addSource('player-streets', { type: 'geojson', data: EMPTY });
   map.addSource('street-draft', { type: 'geojson', data: EMPTY });
   map.addLayer({
-    id: 'player-streets-casing', type: 'line', source: 'player-streets', filter: ['==', ['get', 'state'], 'open'],
+    id: 'player-streets-casing', type: 'line', source: 'player-streets', filter: ['==', ['get', 'state'], 'open'], maxzoom: LANES_FROM,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': '#d6cbb8', 'line-width': width(1.2) }, // (theme.js darkens these with the city's roads)
   }, before);
   map.addLayer({
-    id: STREET_LAYER, type: 'line', source: 'player-streets', filter: ['==', ['get', 'state'], 'open'],
+    id: STREET_LAYER, type: 'line', source: 'player-streets', filter: ['==', ['get', 'state'], 'open'], maxzoom: LANES_FROM,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': '#ebe2d4', 'line-width': width() },
   }, before);

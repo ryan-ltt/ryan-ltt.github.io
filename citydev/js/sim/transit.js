@@ -463,6 +463,41 @@ export function signalPlan(streets, sig, kx, ky) {
     if (ca !== undefined) cand[ca].push(k);
     if (cb !== undefined && cb !== ca) cand[cb].push(k);
   }
+  // A junction's signals are often mapped on each road into it (each its own cluster, within 35 m of it): they share
+  // one plan, the junction's, from all its roads (a divided road's two crossings are one junction), so its roads take
+  // turns. The first cluster of a junction works it out; the others take it (same).
+  const adj = new Map();
+  for (let k = 0; k < E.a.length; k++) {
+    if (E.cls[k] >= 8 || E.a[k] === E.b[k]) continue;
+    for (const v of [E.a[k], E.b[k]]) { if (!adj.has(v)) adj.set(v, []); adj.get(v).push(k); }
+  }
+  const deg = (v) => adj.get(v)?.length ?? 0;
+  const node = new Int32Array(n).fill(-1);
+  for (const [v, c] of P.nodeSig) if (node[c] < 0 && deg(v) > 2) node[c] = v;
+  for (const [k, list] of P.edgeSig) {
+    for (const [at, c] of list) {
+      if (node[c] >= 0) continue;
+      if (at < 35 && deg(E.a[k]) > 2) node[c] = E.a[k];
+      else if (E.len[k] - at < 35 && deg(E.b[k]) > 2) node[c] = E.b[k];
+    }
+  }
+  const same = new Int32Array(n).fill(-1);
+  const first = new Map();
+  for (let c = 0; c < n; c++) {
+    if (node[c] < 0) continue;
+    P.ped[c] = 0; // (signals.json calls a cluster with none on a junction node a crossing: these are the junction's)
+    const group = [node[c]];
+    for (let i = 0; i < group.length && group.length < 6; i++) {
+      for (const k of adj.get(group[i]) ?? []) {
+        const o = E.a[k] === group[i] ? E.b[k] : E.a[k];
+        if (E.len[k] < 30 && deg(o) > 2 && !group.includes(o)) group.push(o);
+      }
+    }
+    const key = Math.min(...group);
+    if (first.has(key)) { same[c] = first.get(key); continue; }
+    first.set(key, c);
+    for (const g of group) for (const k of adj.get(g)) if (!cand[c].includes(k)) cand[c].push(k);
+  }
   const rank = (k) => E.cls[k] * 10 - E.lanes[k];
   const [dx, dy] = [DOWNTOWN[0] * kx, DOWNTOWN[1] * ky];
   for (let c = 0; c < n; c++) {
@@ -498,6 +533,11 @@ export function signalPlan(streets, sig, kx, ky) {
     if ((dx - P.x[c]) * ux + (dy - P.y[c]) * uy < 0) { ux = -ux; uy = -uy; }
     const s = P.x[c] * ux + P.y[c] * uy;
     P.off[c] = (((s / WAVE_MS) % C) + C) % C;
+  }
+  for (let c = 0; c < n; c++) {
+    const o = same[c];
+    if (o < 0) continue;
+    for (const f of ['C', 'off', 'gMaj', 'gMin', 'ped', 'majName', 'majB', 'minB']) P[f][c] = P[f][o];
   }
   return P;
 }

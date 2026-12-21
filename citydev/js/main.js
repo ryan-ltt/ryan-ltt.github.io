@@ -1,6 +1,6 @@
 // CityDev: the Toronto map with the inherited rail network, the zones, and the people simulation (in a worker).
 
-import { loadBasemapStyle } from './map/basemap.js';
+import { loadBasemapStyle, firstSymbolLayer } from './map/basemap.js';
 import { setTheme, themeMap, themeStyle } from './map/theme.js';
 import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, railGeoJSON, STATION_LAYERS } from './map/layers.js';
 import { addZones, DENSITY_MODES, densityInfo, refreshZones, selectZone, setDensity, setLandValue, setPresence, setStranded, zoneAt } from './map/zones.js';
@@ -40,6 +40,7 @@ import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.
 import { showStreet, StreetEditor, streetChip, streetName } from './ui/streettool.js';
 import { baseReady, evaluateStreet, linkReached, loadBaseStreets, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
 import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
+import { addLaneLayers, drawLanes, setOwnLanes } from './map/lanes.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
@@ -190,6 +191,9 @@ async function boot() {
   window.citydev = { map, rail, zones }; // handy in the console
 
   await new Promise((resolve) => map.on('load', resolve));
+  addLaneLayers(map, firstSymbolLayer(map)); // (under everything of ours)
+  map.on('moveend', () => drawLanes(map));
+  drawLanes(map);
   addBoundary(map, boundary);
   addZones(map, zones);
   addBuildings3D(map);
@@ -1131,8 +1135,12 @@ async function boot() {
     return p.opened ? { ...ev, joins: p.opened.joins, problems: [] } : ev;
   };
   // (editing: the plan being edited, drawn by the editor instead)
-  const drawStreets = (selectedId = null, editing = null) => setStreets(map, streetPlans().filter((p) => p.id !== editing && !(p.project && !p.project.built)).map((p) => ({
-    id: p.id, type: p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId })));
+  const drawStreets = (selectedId = null, editing = null) => {
+    const list = streetPlans().filter((p) => p.id !== editing && !(p.project && !p.project.built)).map((p) => ({
+      id: p.id, type: p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId }));
+    setStreets(map, list);
+    setOwnLanes(map, list.filter((s) => s.state === 'open'));
+  };
   // The worker's street graph, the lots' streets, and the traffic overlay's geometry follow your open streets.
   const sendStreets = () => {
     const open = openStreets();

@@ -60,7 +60,7 @@ import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PER
 import { edgeCoords, withPlayerStreets } from './playerstreets.js';
 import { mulberry32 } from './rng.js';
 import { buildBusGraph, withOutside, placeName, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
-import { along, buildStreetPaths, streetPath as walkPath } from './streetpaths.js';
+import { along, buildStreetPaths, sideAlong, streetPath as walkPath } from './streetpaths.js';
 import { normalizeFares, TripCounts } from './fares.js';
 import { TripLog } from './triplog.js';
 import { dateOf, DAY_MIN, GAME_SECONDS_PER_SECOND, START_MINUTE } from './calendar.js';
@@ -314,9 +314,10 @@ function runJob(j, deadline, now = false) {
 }
 
 async function boot() {
-  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside, track] = await Promise.all(
+  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside, track, streetTrack] = await Promise.all(
     ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json', 'outside.json',
-      'track.json'].map(data));
+      'track.json', 'streettrack.json'].map(data));
+  sideTrack = streetTrack;
   markStreetLegs(rail, track);
   minute = (await clockKnown) ?? START_MINUTE;
   await streetsKnown;
@@ -735,7 +736,7 @@ function setLines(defs, suspend) {
   for (const r of trains.retire(retired)) reroute(r, minute);
   startTransitJob(transitOcc, true);
   const rows = servicePaths(added);
-  postMessage({ type: 'network', lines: lineInfo(), rows: added, ...rows }, [rows.paths.buffer]);
+  postMessage({ type: 'network', lines: lineInfo(), rows: added, ...rows }, [rows.paths.buffer, rows.sides.buffer]);
 }
 
 // ---------------- projections (SPEC §7.13, M4 stage 6): the ghost bar while a route is drawn
@@ -1014,21 +1015,84 @@ function finish(trip, time) {
 }
 
 // Services' paths resampled every PATH_STEP metres, one row each (row = service index), for the map's GPU to
-// look up. `rows`: the services to send, in order.
+// look up. `rows`: the services to send, in order. With each point, `sides`: where a vehicle going each way is
+// drawn up close, in metres to the right of the path (outbound, back): streetcars and LRT on the track on their right
+// (a route's path follows one of a double track; streettrack.json has both), buses on the right of the street.
 const PATH_STEP = 20;
 const PATH_WIDTH = 4096; // 82 km a row; the longest service is under 50 km
+const BUS_SIDE_M = 1.8;
+const TRACK_NEAR_M = 7; // a track this close beside the path, running along it, is one it could be on
+let sideTrack = null; // streettrack.json
+let trackGrid = null; // its pieces in metres, by 50 m cell
 function servicePaths(rows) {
   const data = new Float32Array(PATH_WIDTH * rows.length * 2);
+  const sides = new Float32Array(PATH_WIDTH * rows.length * 2);
   rows.forEach((vi, r) => {
     const v = net.services[vi];
     const length = v.cum[v.cum.length - 1];
+    const mode = net.lines[v.line].mode;
     for (let i = 0; i < PATH_WIDTH; i++) {
-      const [lon, lat] = pointAt(v, Math.min(length, i * PATH_STEP));
-      data[2 * (r * PATH_WIDTH + i)] = mercX(lon) - AX;
-      data[2 * (r * PATH_WIDTH + i) + 1] = mercY(lat) - AY;
+      const m = Math.min(length, i * PATH_STEP);
+      const [lon, lat] = pointAt(v, m);
+      const o = 2 * (r * PATH_WIDTH + i);
+      data[o] = mercX(lon) - AX;
+      data[o + 1] = mercY(lat) - AY;
+      if (mode === 'bus') { sides[o] = BUS_SIDE_M; sides[o + 1] = -BUS_SIDE_M; } else if ((mode === 'streetcar' || mode === 'lrt') && i * PATH_STEP <= length + PATH_STEP) {
+        const [l0, a0] = pointAt(v, Math.max(0, m - 5));
+        const [l1, a1] = pointAt(v, Math.min(length, m + 5));
+        const [s0, s1] = trackSides(lon * net.kx, lat * net.ky, (l1 - l0) * net.kx, (a1 - a0) * net.ky);
+        sides[o] = s0;
+        sides[o + 1] = s1;
+      } else if (i > 0) { sides[o] = sides[o - 2]; sides[o + 1] = sides[o - 1]; }
     }
   });
-  return { paths: data, pathWidth: PATH_WIDTH, pathRows: net.services.length, pathStep: PATH_STEP };
+  return { paths: data, sides, pathWidth: PATH_WIDTH, pathRows: net.services.length, pathStep: PATH_STEP };
+}
+
+// The tracks beside a path at (x, y) metres going (dx, dy): metres to the right of it of the rightmost track each way
+// would take (outbound: the most to the right; back: the most to the left), 0 where there is none.
+function trackSides(x, y, dx, dy) {
+  if (!trackGrid) {
+    trackGrid = new Map();
+    for (const t of sideTrack?.tracks ?? []) {
+      for (let i = 0; i + 3 < t.c.length; i += 2) {
+        const a = [(t.c[i] / 1e5) * net.kx, (t.c[i + 1] / 1e5) * net.ky];
+        const b = [(t.c[i + 2] / 1e5) * net.kx, (t.c[i + 3] / 1e5) * net.ky];
+        const seen = new Set();
+        for (const p of [a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]]) {
+          const key = `${Math.floor(p[0] / 50)},${Math.floor(p[1] / 50)}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (!trackGrid.has(key)) trackGrid.set(key, []);
+          trackGrid.get(key).push([a, b]);
+        }
+      }
+    }
+  }
+  const L = Math.hypot(dx, dy);
+  if (!L) return [0, 0];
+  const ux = dx / L;
+  const uy = dy / L;
+  let lo = Infinity;
+  let hi = -Infinity;
+  const cx = Math.floor(x / 50);
+  const cy = Math.floor(y / 50);
+  for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) {
+    for (const [a, b] of trackGrid.get(`${i},${j}`) ?? []) {
+      const vx = b[0] - a[0];
+      const vy = b[1] - a[1];
+      const vl = Math.hypot(vx, vy);
+      if (!vl || Math.abs((vx * ux + vy * uy) / vl) < 0.85) continue;
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / (vl * vl)));
+      const qx = a[0] + vx * t - x;
+      const qy = a[1] + vy * t - y;
+      if (Math.hypot(qx, qy) > TRACK_NEAR_M) continue;
+      const lat = qx * uy - qy * ux; // (to the right of the way it goes)
+      lo = Math.min(lo, lat);
+      hi = Math.max(hi, lat);
+    }
+  }
+  return hi === -Infinity ? [0, 0] : [hi, lo];
 }
 
 // Web Mercator (0..1), relative to an anchor near the city so float32 keeps sub-metre precision.
@@ -1038,6 +1102,9 @@ const mercY = (lat) => {
   return 0.5 - Math.log((1 + sn) / (1 - sn)) / (4 * Math.PI);
 };
 const AX = mercX(-79.38);
+const M_MERC = 28.99e6; // metres a Mercator unit here
+const PERSON_FLOATS = 10; // a person's piece in a frame (frame(): put)
+const NO_SIDE = [0, 0];
 const AY = mercY(43.7);
 
 function frame() {
@@ -1057,22 +1124,24 @@ function frame() {
   drawnAt = later;
   let waiting = 0;
   for (const q of trains.queues.values()) waiting += q.length;
-  // People, each as one or more pieces [from lon, lat, to lon, lat, frame fraction from, to]: drawn moving
+  // People, each as one or more pieces [from lon, lat, to lon, lat, frame fraction from, to, then up close: Mercator
+  // offsets at from and to (keeping to the sidewalk or bike lane)]: drawn moving
   // between the two over that part of the frame and not at all outside it, so whatever they did within the frame
   // shows when it happened (a walk finished at the door or the platform, someone getting on as the vehicle pulls
   // in, off as it stops, a trip begun). Drivers and their passengers are not drawn (SPEC §5.7: traffic shows as
   // the road overlay).
   const W = later - from;
   const frac = (t) => (W > 0 ? Math.min(1, Math.max(0, (t - from) / W)) : 0);
-  let pos = new Float32Array(6 * (moving.length + waiting + doneLegs.length + 64));
-  let modes = new Uint8Array(pos.length / 6);
+  let pos = new Float32Array(PERSON_FLOATS * (moving.length + waiting + doneLegs.length + 64));
+  let modes = new Uint8Array(pos.length / PERSON_FLOATS);
   let n = 0;
-  const put = (lon0, lat0, lon1, lat1, fa, fb, mode) => {
-    if (6 * n === pos.length) {
+  const put = (lon0, lat0, lon1, lat1, fa, fb, mode, o0 = NO_SIDE, o1 = NO_SIDE) => {
+    if (PERSON_FLOATS * n === pos.length) {
       const p2 = new Float32Array(2 * pos.length); p2.set(pos); pos = p2;
       const m2 = new Uint8Array(2 * modes.length); m2.set(modes); modes = m2;
     }
-    pos.set([mercX(lon0) - AX, mercY(lat0) - AY, mercX(lon1) - AX, mercY(lat1) - AY, W > 0 ? fa : 0, W > 0 ? fb : 1], 6 * n);
+    pos.set([mercX(lon0) - AX, mercY(lat0) - AY, mercX(lon1) - AX, mercY(lat1) - AY, W > 0 ? fa : 0, W > 0 ? fb : 1,
+      o0[0] / M_MERC, -o0[1] / M_MERC, o1[0] / M_MERC, -o1[1] / M_MERC], PERSON_FLOATS * n); // (Mercator y runs south)
     modes[n++] = mode;
   };
   // Whether game minutes ta..tb fall in the frame.
@@ -1098,12 +1167,17 @@ function frame() {
       for (let j = 0; j < corners.length; j += every) g.push(corners[j]);
     }
     g.push(gb);
-    const at = (x) => (st ? along(st, st.f0 ? Math.max(0, (x - st.f0) / (1 - st.f0)) : x) : [l.fx + (l.tx - l.fx) * x, l.fy + (l.ty - l.fy) * x]);
+    const on = (x) => (st?.f0 ? Math.max(0, (x - st.f0) / (1 - st.f0)) : x);
+    const at = (x) => (st ? along(st, on(x)) : [l.fx + (l.tx - l.fx) * x, l.fy + (l.ty - l.fy) * x]);
+    const side = (x) => (st ? sideAlong(st, on(x)) : NO_SIDE);
     let p = at(g[0]);
+    let ps = side(g[0]);
     for (let j = 1; j < g.length; j++) {
       const q = at(g[j]);
-      put(p[0], p[1], q[0], q[1], frac(t0 + g[j - 1] * d), frac(t0 + g[j] * d), l.mode);
+      const qs = side(g[j]);
+      put(p[0], p[1], q[0], q[1], frac(t0 + g[j - 1] * d), frac(t0 + g[j] * d), l.mode, ps, qs);
       p = q;
+      ps = qs;
     }
   };
   const transitMode = MODES.indexOf('transit');
@@ -1155,7 +1229,7 @@ function frame() {
   if (paused) leaving = [];
   else {
     for (const tr of shownVehicles) {
-      if (!listed.has(tr) && tr.drawnV !== undefined) leaving.push({ id: tr.id, v: tr.drawnV, m: tr.drawnM, line: net.services[tr.drawnV].line, until: now + FADE_MS });
+      if (!listed.has(tr) && tr.drawnV !== undefined) leaving.push({ id: tr.id, v: tr.drawnV, m: tr.drawnM, d: tr.drawnD ?? 0, line: net.services[tr.drawnV].line, until: now + FADE_MS });
     }
     leaving = leaving.filter((g) => g.until > now);
   }
@@ -1168,6 +1242,7 @@ function frame() {
   const tlate = new Uint8Array(T);
   const tfade = new Uint8Array(T).fill(255);
   const tid = new Uint32Array(T); // each one's number (Trains.ids)
+  const tdir = new Uint8Array(T); // which way it runs along its path (0 out, 1 back)
   let riding = 0;
   leaving.forEach((g, j) => {
     const o = VEHICLE_FLOATS * (L + j);
@@ -1178,6 +1253,7 @@ function frame() {
     tpos[o + 8] = 2;
     tline[L + j] = g.line;
     tid[L + j] = g.id;
+    tdir[L + j] = g.d;
     tfade[L + j] = Math.round((255 * (g.until - now)) / FADE_MS);
   });
   trains.list.forEach((tr, i) => {
@@ -1211,7 +1287,8 @@ function frame() {
     const s0 = trains.sideAt(trains.drawnRun(tr, from), from);
     const s1 = trains.sideAt(run, later);
     if (s0 || s1) tpos[o + 3] = (Math.round(s0 * 1000) + 2048) * 4096 + Math.round(s1 * 1000) + 2048;
-    Object.assign(tr, { drawnM: mEnd, drawnV: run.v });
+    Object.assign(tr, { drawnM: mEnd, drawnV: run.v, drawnD: run.d });
+    tdir[i] = run.d;
     tlate[i] = tr.live && tr.t0 !== Infinity && tr.late > LATE_MIN ? 1 : 0;
     const line = net.services[tr.v].line;
     tline[i] = line;
@@ -1222,9 +1299,9 @@ function frame() {
   const calls = stopCalls(later);
   postMessage({
     type: 'frame', minute, span, frameMs, travelling: (moving.length + waiting + riding) * K, onTransit: (waiting + riding) * K,
-    people: { n, pos, modes }, trains: { n: T, running: L, pos: tpos, lines: tline, loads: tload, late: tlate, fade: tfade, ids: tid }, calls,
+    people: { n, pos, modes }, trains: { n: T, running: L, pos: tpos, lines: tline, loads: tload, late: tlate, fade: tfade, ids: tid, dirs: tdir }, calls,
     from, later,
-  }, [pos.buffer, modes.buffer, tpos.buffer, tline.buffer, tload.buffer, tlate.buffer, tfade.buffer, tid.buffer, calls.buffer]);
+  }, [pos.buffer, modes.buffer, tpos.buffer, tline.buffer, tload.buffer, tlate.buffer, tfade.buffer, tid.buffer, tdir.buffer, calls.buffer]);
 }
 
 // A vehicle's panel: its line and where it is headed, what it is doing now (moving to a stop, at one, leaving its
@@ -1314,10 +1391,14 @@ function joinPath(p, x, y, f0) {
   let i = 0;
   while (i < p.cum.length - 1 && p.cum[i] <= m) i++;
   const [ax, ay] = along(p, f0);
+  const [sx, sy] = sideAlong(p, f0);
   const lon = [x, ax];
   const lat = [y, ay];
-  for (let j = i; j < p.cum.length; j++) { lon.push(p.lon[j]); lat.push(p.lat[j]); }
-  const out = { lon: Float64Array.from(lon), lat: Float64Array.from(lat), cum: new Float64Array(lon.length), f0 };
+  const ox = [0, sx]; // (where it is drawn now: as it was, then across to its side of the street)
+  const oy = [0, sy];
+  for (let j = i; j < p.cum.length; j++) { lon.push(p.lon[j]); lat.push(p.lat[j]); ox.push(p.ox?.[j] ?? 0); oy.push(p.oy?.[j] ?? 0); }
+  const out = { lon: Float64Array.from(lon), lat: Float64Array.from(lat), cum: new Float64Array(lon.length), f0,
+    ox: Float64Array.from(ox), oy: Float64Array.from(oy) };
   for (let j = 1; j < lon.length; j++) out.cum[j] = out.cum[j - 1] + Math.hypot((lon[j] - lon[j - 1]) * net.kx, (lat[j] - lat[j - 1]) * net.ky);
   return out;
 }
@@ -1473,21 +1554,107 @@ function reliability() {
 // (none for a pedestrian crossing): pos [x, y (Web Mercator from the anchor), dx, dy (the road's direction, unit,
 // east and south)] and
 // timing [cycle, green start, green length, 0] (seconds into the cycle from the plan's offset).
+// A light for each road into a signalled junction (a divided road's two crossings are one junction), facing the
+// traffic coming in: up close at its stop line on its right-hand side (geo: metres out from the middle, metres to the
+// left looking out). A crossing partway along a street: one each way.
 function signalsForMap(P) {
   const n = P.C.length;
+  const { E, N, kx, ky } = P;
   const pos = [];
   const timing = [];
+  const geo = [];
   const LOST = 4;
-  for (let c = 0; c < n; c++) {
-    const x = mercX(P.x[c] / P.kx) - AX;
-    const y = mercY(P.y[c] / P.ky) - AY;
-    pos.push(x, y, Math.cos(P.majB[c]), -Math.sin(P.majB[c])); // Mercator y runs south
-    timing.push(P.C[c], P.off[c], P.gMaj[c], 0);
-    if (P.ped[c]) continue;
-    pos.push(x, y, Math.cos(P.minB[c]), -Math.sin(P.minB[c]));
-    timing.push(P.C[c], P.off[c] + P.gMaj[c] + LOST, P.gMin[c], 0);
+  const adj = new Map();
+  for (let k = 0; k < E.a.length; k++) {
+    if (E.cls[k] >= 8 || E.a[k] === E.b[k]) continue; // (trails)
+    for (const v of [E.a[k], E.b[k]]) { if (!adj.has(v)) adj.set(v, []); adj.get(v).push(k); }
   }
-  return { n: timing.length / 4, pos: Float32Array.from(pos), timing: Float32Array.from(timing) };
+  const deg = (v) => adj.get(v)?.length ?? 0;
+  const xy = (v) => [(N[2 * v] / 1e5) * kx, (N[2 * v + 1] / 1e5) * ky];
+  const node = new Int32Array(n).fill(-1);
+  for (const [v, c] of P.nodeSig) if (node[c] < 0 && deg(v) > 2) node[c] = v;
+  for (const [k, list] of P.edgeSig) {
+    for (const [at, c] of list) {
+      if (node[c] >= 0) continue;
+      if (at < 35 && deg(E.a[k]) > 2) node[c] = E.a[k];
+      else if (E.len[k] - at < 35 && deg(E.b[k]) > 2) node[c] = E.b[k];
+    }
+  }
+  const half = (k) => E.lanes[k] * 1.65 + 1; // (the road surface each side of an edge, with a little curb space)
+  const put = (cx, cy, ux, uy, along, side, ph, c) => {
+    pos.push(mercX(cx / kx) - AX, mercY(cy / ky) - AY, ux, -uy); // (Mercator y runs south)
+    timing.push(P.C[c], ph ? P.off[c] + P.gMaj[c] + LOST : P.off[c], ph ? P.gMin[c] : P.gMaj[c], 0);
+    geo.push(along, side);
+  };
+  // A junction's signals are often mapped on each road into it, each its own cluster: drawn once, each road's light
+  // timed by the cluster on that road (the one its traffic waits for), else the first.
+  const groupOf = (v) => {
+    const group = [v];
+    for (let i = 0; i < group.length && group.length < 6; i++) {
+      for (const k of adj.get(group[i]) ?? []) {
+        const o = E.a[k] === group[i] ? E.b[k] : E.a[k];
+        if (E.len[k] < 30 && deg(o) > 2 && !group.includes(o)) group.push(o);
+      }
+    }
+    return group;
+  };
+  const onEdge = new Map(); // edge -> cluster signalled on it
+  for (const [k, list] of P.edgeSig) for (const [, c] of list) if (!onEdge.has(k)) onEdge.set(k, c);
+  const drawn = new Set();
+  for (let c = 0; c < n; c++) {
+    if (node[c] < 0) { // (partway along a street: the major road both ways)
+      const ux = Math.cos(P.majB[c]);
+      const uy = Math.sin(P.majB[c]);
+      put(P.x[c], P.y[c], ux, uy, 3, 7, 0, c);
+      put(P.x[c], P.y[c], -ux, -uy, 3, 7, 0, c);
+      continue;
+    }
+    // The junction: its node, and any joined to it by short pieces inside it.
+    const group = groupOf(node[c]);
+    const key = Math.min(...group);
+    if (drawn.has(key)) continue;
+    drawn.add(key);
+    const pts = group.map(xy);
+    const cx = pts.reduce((t, p) => t + p[0], 0) / pts.length;
+    const cy = pts.reduce((t, p) => t + p[1], 0) / pts.length;
+    const pieces = [];
+    let radius = 0;
+    group.forEach((g, gi) => {
+      for (const k of adj.get(g)) {
+        const o = E.a[k] === g ? E.b[k] : E.a[k];
+        if (group.includes(o)) continue;
+        const [ox, oy] = xy(o);
+        const d = Math.hypot(ox - pts[gi][0], oy - pts[gi][1]) || 1;
+        pieces.push({ k, p: pts[gi], u: [(ox - pts[gi][0]) / d, (oy - pts[gi][1]) / d] });
+        radius = Math.max(radius, Math.hypot(pts[gi][0] - cx, pts[gi][1] - cy) + half(k));
+      }
+    });
+    const legs = [];
+    for (const p of pieces) {
+      const leg = legs.find((g) => {
+        const dot = g[0].u[0] * p.u[0] + g[0].u[1] * p.u[1];
+        return dot > 0.95 || (dot > 0.7 && E.name[g[0].k] && E.name[g[0].k] === E.name[p.k]);
+      });
+      if (leg) leg.push(p); else legs.push([p]);
+    }
+    for (const leg of legs) {
+      let ux = 0;
+      let uy = 0;
+      for (const p of leg) { ux += p.u[0]; uy += p.u[1]; }
+      const L = Math.hypot(ux, uy) || 1;
+      ux /= L;
+      uy /= L;
+      let side = 0; // (to the left looking out: the right of the traffic coming in)
+      for (const p of leg) side = Math.max(side, (p.p[0] - cx + 15 * p.u[0]) * -uy + (p.p[1] - cy + 15 * p.u[1]) * ux + half(p.k));
+      const k = leg[0].k;
+      const own = leg.map((p) => onEdge.get(p.k)).find((x) => x !== undefined);
+      const cl = own ?? c;
+      const turn = ((((Math.atan2(uy, ux) - P.majB[cl]) % Math.PI) + Math.PI) % Math.PI);
+      const ph = P.ped[cl] || (P.majName[cl] && E.name[k] === P.majName[cl]) || Math.min(turn, Math.PI - turn) < Math.PI / 4 ? 0 : 1; // (as phaseOf)
+      put(cx, cy, ux, uy, Math.min(30, Math.max(6, radius + 2)), side + 0.5, ph, cl);
+    }
+  }
+  return { n: timing.length / 4, pos: Float32Array.from(pos), timing: Float32Array.from(timing), geo: Float32Array.from(geo) };
 }
 
 // Vehicle-hours by line id (an edited line's old versions count under its id).
