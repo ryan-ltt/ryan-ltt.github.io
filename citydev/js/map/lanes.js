@@ -37,7 +37,7 @@ const px = (prop) => ['interpolate', ['exponential', 2], ['zoom'], LANES_MIN_Z, 
 // Colours (theme.js darkens each: keep them unique to these layers).
 export const LANE_COLOURS = {
   walk: '#ece3d4', asphalt: '#c8bfae', park: '#b8af9d', bus: '#df9286', bike: '#8cc091', offpeak: '#bfb6a5',
-  line: '#fbf9f4', centre: '#e2b43c',
+  line: '#fbf9f4', centre: '#e2b43c', plaza: '#dcc49c',
   trackbed: '#bdb4a3', lrtbed: '#aaa294', rail: '#8a8377', platform: '#e6ddcc', platedge: '#e8c14a',
 };
 
@@ -53,6 +53,7 @@ export function addLaneLayers(map, before) {
   fill('asphalt', LANE_COLOURS.asphalt, 'round');
   map.addLayer({ id: 'lanes-junction', type: 'fill', source: 'lanes', minzoom: LANES_MIN_Z,
     filter: ['==', ['get', 't'], 'junction'], paint: { 'fill-color': LANE_COLOURS.asphalt } }, before);
+  fill('plaza', LANE_COLOURS.plaza); // (a car-free street of yours, paved kerb to kerb)
   layer('lanes-park', ['==', ['get', 't'], 'park'], { 'line-color': LANE_COLOURS.park, 'line-width': px('w'),
     'line-offset': px('o'), 'line-dasharray': [2.6, 0.12] }); // (bays about 6 m long)
   layer('lanes-offpeak', ['==', ['get', 't'], 'offpeak'], { 'line-color': LANE_COLOURS.offpeak, 'line-width': px('w'),
@@ -91,7 +92,7 @@ function load() {
     // (and bus lanes, the city's and yours: red, a lane added where one takes the parking)
     const st = laneState(s0.edges, busPlans);
     const s = widened.size || st.n ? { ...s0, edges: { ...s0.edges } } : s0;
-    if (widened.size || st.n) for (const f of ['lanes', 'cap', 'lanesF', 'lanesB', 'busF', 'busB', 'curb']) s.edges[f] = Array.from(s0.edges[f]);
+    if (widened.size || st.n) for (const f of ['lanes', 'cap', 'lanesF', 'lanesB', 'busF', 'busB', 'curb', 'bike', 'bikeSide']) if (s0.edges[f]) s.edges[f] = Array.from(s0.edges[f]);
     if (widened.size) {
       for (const [k, extra] of widened) {
         const row = widenEdge(s0.edges, k, extra);
@@ -100,14 +101,24 @@ function load() {
     }
     if (st.n) {
       const X = s.edges;
+      X.carfree = st.carfree;
       for (let k = 0; k < X.a.length; k++) {
-        if (!st.hrs[2 * k] && !st.hrs[2 * k + 1] && !st.only[k]) continue;
-        const d = drawnLanes(st, X, k, { f: X.lanesF[k], b: X.lanesB[k], busF: X.busF[k], busB: X.busB[k], curb: X.curb?.[k] ?? 10 });
-        X.lanesF[k] = d.f;
-        X.lanesB[k] = d.b;
-        X.busF[k] = d.busF;
-        X.busB[k] = d.busB;
-        if (X.curb) X.curb[k] = d.curb;
+        if (st.hrs[2 * k] || st.hrs[2 * k + 1] || st.only[k]) {
+          const d = drawnLanes(st, X, k, { f: X.lanesF[k], b: X.lanesB[k], busF: X.busF[k], busB: X.busB[k], curb: X.curb?.[k] ?? 10 });
+          X.lanesF[k] = d.f;
+          X.lanesB[k] = d.b;
+          X.busF[k] = d.busF;
+          X.busB[k] = d.busB;
+          if (X.curb) X.curb[k] = d.curb;
+        }
+        // (your bike lanes: on that side, in a traffic lane taken or the parking; along a->b, forward is the right side)
+        for (const [i, f, side] of [[2 * k, 'lanesF', 1], [2 * k + 1, 'lanesB', 2]]) {
+          if (!st.bike[i] || !X.bike) continue;
+          X.bike[k] = Math.max(X.bike[k], st.bike[i]);
+          if (X.bikeSide) X.bikeSide[k] |= side;
+          if (st.diet[i]) X[f][k] = Math.max(1, X[f][k] - 1);
+          if (st.bikePark[i] && X.curb) X.curb[k] &= side === 1 ? ~3 : ~12;
+        }
       }
     }
     const E = s.edges;
@@ -680,7 +691,7 @@ export async function drawLanes(map) {
       line('rail', it.pts, -0.72, 0.14);
     }
   }
-  for (const s of own) add(s.ll, KIND_SECTION[s.type] ?? KIND_SECTION.local, [TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M]);
+  for (const s of own) if (s.type !== 'path') add(s.ll, KIND_SECTION[s.type] ?? KIND_SECTION.local, [TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M]);
   map.getSource('lanes')?.setData({ type: 'FeatureCollection', features });
   pending = null;
 }

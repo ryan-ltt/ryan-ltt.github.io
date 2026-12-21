@@ -38,7 +38,7 @@ import { addPlanLayers, PLAN_LAYER, PLAN_STATIONS, setPlans } from './map/railpl
 import { evaluatePlan, GRADE_LABEL, GRADES, lineEnds, planContext, planEnds, planName, RailPlans, reversePlan } from './game/railplan.js';
 import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.js';
 import { showStreet, StreetEditor, streetChip, streetName } from './ui/streettool.js';
-import { baseReady, evaluateStreetPlan, NOT_STREETS, linkReached, waysLine, loadBaseStreets, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
+import { baseReady, bikeParksForSim, clearableKm, evaluateStreetPlan, NOT_STREETS, linkReached, waysLine, loadBaseStreets, setBikeParkStations, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
 import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
 import { addLaneLayers, drawLanes, setBusLanes, setOwnLanes, setWidened } from './map/lanes.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
@@ -51,6 +51,7 @@ import { infillWeek } from './game/infill.js';
 import { asBuiltTrack, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
+import { K as PER_AGENT } from './sim/population.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
 import { Team } from './game/team.js';
 import { agencyHtml } from './ui/team.js';
@@ -572,6 +573,42 @@ async function boot() {
       years with none.${here.some((d) => d.infill) ? ' Infill comes on its own, without a contract, where land value rises near frequent service.' : ''}</p>`;
     el.querySelectorAll('[data-dev]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); selectDev(a.dataset.dev); }; });
     panel.insertBefore(el, panel.querySelector(':scope > .actions'));
+    // Who has moved into their homes (the worker counts them: player's ask 2026-12-21).
+    const homes = here.filter((d) => d.homes > 0 && d.occupancy > 0);
+    if (!homes.length || !sim) return;
+    const box = document.createElement('div');
+    el.after(box);
+    devPeopleOpen = { req: ++devPeopleReq, box, ids: homes.map((d) => d.id) };
+    sim.postMessage({ type: 'devPeople', req: devPeopleReq, ids: devPeopleOpen.ids });
+  };
+  let devPeopleReq = 0;
+  let devPeopleOpen = null;
+  const devPeopleSection = (m) => {
+    const o = devPeopleOpen;
+    if (o?.req !== m.req || !o.box.isConnected) return;
+    devPeopleOpen = null;
+    if (!m.n) return;
+    const share = (a, b) => `${b ? Math.round((100 * a) / b) : 0}%`;
+    const movers = m.from.reduce((a, [, n]) => a + n, 0);
+    const slots = movers + m.returned + m.newcomers;
+    const byHood = new Map();
+    for (const [z, n] of m.from) { const h = zones.neighbourhoods[zones.neighbourhood[z]]; byHood.set(h, (byHood.get(h) ?? 0) + n); }
+    const hoods = [...byHood].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([h]) => esc(h));
+    const trips = o.ids.reduce((t, id) => { const v = contracts.latest?.devs?.get(id); return v ? [t[0] + v.all, t[1] + v.transit] : t; }, [0, 0]);
+    o.box.innerHTML = `<div class="section">Who moved into the new homes <span class="soft">(${(m.n * PER_AGENT).toLocaleString('en-CA')} people)</span></div>
+      <dl>
+        <dt>From elsewhere in Toronto</dt><dd>${share(movers, slots)}</dd>
+        ${m.returned ? `<dt>Back after the site was cleared</dt><dd>${share(m.returned, slots)}</dd>` : ''}
+        <dt>New to the city</dt><dd>${share(m.newcomers, slots)}</dd>
+        <dt>Under 15</dt><dd>${share(m.kids, m.n)}</dd>
+        <dt>65 and over</dt><dd>${share(m.seniors, m.n)}</dd>
+        <dt>Low income</dt><dd>${share(m.low, m.n)}</dd>
+        <dt>Employed (15+)</dt><dd>${share(m.work, m.n - m.kids)}</dd>
+        <dt>Adults with a car</dt><dd>${share(m.car, m.adults)}</dd>
+        <dt>With a bike</dt><dd>${share(m.bike, m.n)}</dd>
+        ${trips[0] ? `<dt>Trips by transit <span class="soft">(last weekday)</span></dt><dd>${share(trips[1], trips[0])}</dd>` : ''}
+      </dl>
+      ${hoods.length ? `<p class="note">Those from elsewhere in Toronto came mostly from ${hoods.join(', ')}. Fewer have cars where transit is good.${trips[0] ? ' Trips by transit count those who work there too.' : ''}</p>` : ''}`;
   };
   // A development's panel, and the camera flying to its site (3D, a low angle across its street).
   const selectDev = (id) => {
@@ -1005,6 +1042,9 @@ async function boot() {
   const applyNetwork = () => {
     const closed = closedLines();
     sim?.postMessage({ type: 'lines', lines: [...network.lineDefs(finance.fleet), ...closed.lines], suspend: closed.suspend, stations: closed.stations ?? [] });
+    // Stations bike parking can serve (bike and ride): rail, LRT, GO, streetcar stops, and your lines'.
+    setBikeParkStations([...rail.stations.filter((s) => s.inCity !== false), ...rail.stops.filter((s) => s.id.startsWith('SC')), ...(closed.stations ?? [])]
+      .map((s) => ({ id: s.id, name: s.name, lon: s.lon, lat: s.lat })));
     sim?.postMessage({ type: 'tph', lines: closed.tph ?? {} });
     contracts?.networkChanged(); // coverage is measured from the network
     if (contracts) drawContracts();
@@ -1153,13 +1193,15 @@ async function boot() {
       id: p.id, type: NOT_STREETS.has(p.type) ? 'arterial' : p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId }));
     setStreets(map, list);
     setWidened(map, openedPlans().filter((p) => p.type === 'widen').map((p) => ({ edges: p.opened.edges, type: 'widen' })));
-    setBusLanes(map, streetsForSim(openedPlans().filter((p) => p.type === 'buslane' || p.type === 'transit')));
+    setBusLanes(map, streetsForSim(openedPlans().filter((p) => ['buslane', 'transit', 'bikelane', 'carfree'].includes(p.type))));
     setOwnLanes(map, list.filter((s) => s.state === 'open'));
   };
   // The worker's street graph, the lots' streets, and the traffic overlay's geometry follow your open streets.
   const sendStreets = () => {
     const open = openStreets();
     sim?.postMessage({ type: 'streets', list: streetsForSim(openedPlans()) });
+    sim?.postMessage({ type: 'bikeParks', list: bikeParksForSim(openedPlans()) });
+    finance.clearKm = clearableKm(openedPlans());
     setPlayerStreets(streetSegments(open));
   };
   const drawPlans = (opts = {}) => {
@@ -1257,6 +1299,7 @@ async function boot() {
     } else if (p.kind === 'street') {
       showStreet(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear,
         onRename: (name) => { p.name = name; planEvals.delete(p.id); afterProjects(); if (p.opened) sendStreets(); } });
+      if (p.type === 'bikepark' && p.opened) sim?.postMessage({ type: 'bikeParkUse', id: p.id });
     } else {
       const redraw = () => renderPlanPanel(p);
       showPlan(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear,
@@ -1684,7 +1727,7 @@ async function boot() {
   // ---------------- construction (SPEC §12.3 stage 2): a plan started as a project, built phase by phase
   let today = 0; // the game day now (from the frames)
   const titleOf = (p) => (p.kind === 'street' ? streetName(p) : p.kind === 'change' ? `${lineFor(p.line).own ? lineFor(p.line).name : lineFor(p.line).name.replace(/^(Line \d+).*/, '$1')} ${changeName(p)}` : planName(p));
-  const phasesOf = (p) => (p.kind === 'street' ? streetPhases(p, evalOf(p)) : p.kind === 'change' ? changePhases(evalOf(p), changeName(p), tunnels(p) ? 1 : 0)
+  const phasesOf = (p) => (p.kind === 'street' ? streetPhases(p, evalOf(p), streetName(p)) : p.kind === 'change' ? changePhases(evalOf(p), changeName(p), tunnels(p) ? 1 : 0)
     : linePhases(p, evalOf(p), p.project?.cuts ?? p.cuts ?? []));
   const building_ = (p) => p.project && !p.project.built;
   const sitesOf = (p) => (!building_(p) ? null : p.kind === 'street' ? streetSites(evalOf(p)) : p.kind === 'change' ? changeSites(evalOf(p), stretchesFor(p.line))
@@ -2181,22 +2224,28 @@ async function boot() {
           const open = () => {
             planEvals.delete(p.id);
             const ev = evalOf(p);
-            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'widen' || p.type === 'transit' || p.type === 'priority' ? { edges: ev.edges }
-              : p.type === 'buslane' ? { ways: ev.ways } : p.type === 'grade' ? { through: ev.through } : { joins: ev.joins }) };
+            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'widen' || p.type === 'transit' || p.type === 'priority' || p.type === 'carfree' ? { edges: ev.edges }
+              : p.type === 'buslane' || p.type === 'bikelane' ? { ways: ev.ways } : p.type === 'grade' ? { through: ev.through }
+              : p.type === 'bikepark' ? { at: ev.at, station: ev.station } : { joins: ev.joins }) };
             plans.save();
             for (const q of streetPlans()) planEvals.delete(q.id);
             sendStreets();
             drawPlans();
             // Street space taken for transit: Drivers & freight lose standing, the community gains (STANDING.lanes).
             const L = STANDING.lanes;
-            const per = p.type === 'buslane' ? L[p.lane === 'parking' ? 'parking' : 'buslane'] : L[p.type];
-            const km = p.type === 'buslane' ? ev.laneKm : ev.lengthKm;
+            const per = p.type === 'buslane' ? L[p.lane === 'parking' ? 'parking' : 'buslane']
+              : p.type === 'bikelane' ? L[p.bike !== 'protected' ? 'painted' : p.take === 'parking' ? 'bikeParking' : 'diet'] : L[p.type];
+            const km = p.type === 'buslane' || p.type === 'bikelane' ? ev.laneKm : ev.lengthKm;
             if (per) for (const [who, d] of Object.entries(per)) contracts.adjust(who, Math.max(-L.max, Math.min(L.max, Math.round(d * km * 10) / 10)), `${titleOf(p)} on ${ev.name}`);
             contracts.note(p.type === 'buslane' ? `${titleOf(p)} is open: buses on ${ev.name} have their own lane there${p.hours === 'rush' ? ' in the weekday rush hours' : ''}.`
               : p.type === 'transit' ? `${titleOf(p)} is open: ${ev.name} is transit-only there, and through traffic goes elsewhere.`
               : p.type === 'priority' ? `${titleOf(p)} is on: buses and streetcars get priority at ${ev.signals} signals on ${ev.name}.`
+              : p.type === 'bikelane' ? `${titleOf(p)} is open: ${ev.name} has a ${p.bike === 'protected' ? 'protected' : 'painted'} bike lane there${p.bike === 'protected' && p.take !== 'parking' ? ', in what was a traffic lane' : ''}.`
+              : p.type === 'carfree' ? `${titleOf(p)} is open: ${ev.name} is ${p.who === 'bike' ? 'a cycling street' : 'a pedestrian street'} there, and cars go around.`
+              : p.type === 'bikepark' ? `${titleOf(p)} is open: ${ev.station ? `riders can cycle to ${ev.name} and leave their bikes there` : 'cyclists have somewhere to lock up there'}.`
               : p.type === 'widen' ? `${titleOf(p)} is finished: ${ev.name} has a lane more each way there.`
               : p.type === 'grade' ? `${titleOf(p)} is finished: ${ev.through} runs under ${ev.cross.join(' and ')} without stopping.`
+              : p.type === 'path' ? `${titleOf(p)} is open: people walk and cycle along it.`
               : `${titleOf(p)} is open: buses can run on it (draw a route along it in Build → Bus route).`, null, 0, { tone: 'good' });
             contracts.onChange?.();
           };
@@ -2241,7 +2290,7 @@ async function boot() {
   drawChangeList();
   syncWorks();
   // Street plans drawn before the city's streets loaded, drawn again with their junctions.
-  loadBaseStreets().then(() => { drawPlans(); listPlans(); syncWorks(); });
+  loadBaseStreets().then(() => { drawPlans(); listPlans(); syncWorks(); finance.clearKm = clearableKm(openedPlans()); });
   // ---------------- dock (SPEC §9.1): a tab opens its page beside the tabs; the open tab closes it (L, O, F).
   // Details of something selected (#info) take the dock's place over the tab's page, with Back to the tab (or
   // Close when no tab is open); they show whenever the details panel isn't hidden.
@@ -2553,6 +2602,14 @@ async function boot() {
     const b = e.target.closest('[data-buy]');
     if (b) buyBuses(b.dataset.buy, +b.dataset.n);
   };
+  // Winter clearing of protected bike lanes and trails (M7 stage 3): a yearly cost per km; the worker's bike times.
+  financeOverview.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-clear]')) return;
+    finance.winterClearing = !finance.winterClearing;
+    finance.save();
+    sim?.postMessage({ type: 'winterClearing', on: finance.winterClearing });
+    drawFinance();
+  });
   showMoney();
   // Fares (SPEC §8.1): a new policy waits for midnight; null takes back a waiting one.
   const faresPanel = new FaresPanel(document.getElementById('fares-panel'), finance, (p) => {
@@ -3214,6 +3271,7 @@ async function boot() {
     finance.fares = finance.pendingFares; finance.pendingFares = null; finance.save(); faresPanel.refresh();
   }
   sim.postMessage({ type: 'fares', policy: finance.fares, now: true });
+  sim.postMessage({ type: 'winterClearing', on: finance.winterClearing });
   sendSettings();
   window.citydev.sim = sim; // console: citydev.sim.postMessage({ type: 'speed', value: 2000 }) to test ahead
   let simInfo = null;
@@ -3298,6 +3356,11 @@ async function boot() {
       buildingOpen = null;
       Object.assign(o.v, { residents: m.residents, jobs: m.jobs, students: m.students, cats: m.cats });
       o.show();
+    } else if (m.type === 'bikeParkUse') {
+      const el = panel.querySelector(`[data-park-use="${m.id}"]`);
+      if (el) el.textContent = `${m.used} now, ${m.peak} at most today${m.peak >= m.spaces ? ': it filled up' : ''}`;
+    } else if (m.type === 'devPeople') {
+      devPeopleSection(m);
     } else if (m.type === 'place') {
       placeReplies.get(m.req)?.(m.name);
       placeReplies.delete(m.req);

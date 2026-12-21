@@ -13,13 +13,14 @@ export const VERGE_M = 0.6; // between the kerb and the sidewalk
 export function edgeSection(E, k) {
   return { f: E.lanesF[k], b: E.lanesB[k], busF: E.busF[k], busB: E.busB[k], centre: E.centre[k], walk: E.walk[k],
     curb: E.curb?.[k] ?? 10, bike: E.bikeSide[k] || (E.bike[k] >= 2 && E.bike[k] <= 3 ? (E.oneway[k] ? 1 : 3) : 0),
-    medSide: E.medSide?.[k] ?? 0, medGap: E.medGap?.[k] ?? 0 };
+    medSide: E.medSide?.[k] ?? 0, medGap: E.medGap?.[k] ?? 0, carfree: E.carfree?.[k] ?? 0 };
 }
 
 // The cross-section of a street: [{t, o (offset, m), w (width, m), trim}] from its lanes each way.
 // d: {f, b (lanes each way; b 0 one-way), busF, busB, centre, walk, bike (bits 1 right, 2 left),
 //     curb (right + 4 × left: 0 no parking, 1 outside rush hours, 2 parking), medSide (the side facing the other half of
-//     a divided road, 0 none) and medGap (metres to that half's centre line)}.
+//     a divided road, 0 none) and medGap (metres to that half's centre line), carfree (1 a pedestrian street of yours,
+//     2 a cycling street: paved from kerb to kerb, with a bikeway down the middle of a cycling street)}.
 export function section(d) {
   const out = [];
   const two = d.b > 0;
@@ -65,7 +66,12 @@ export function section(d) {
   }
   right = edges[1];
   left = edges[2];
-  out.unshift({ t: 'asphalt', o: (right + left) / 2, w: right - left });
+  const road = { o: (right + left) / 2, w: right - left };
+  if (d.carfree) {
+    return [{ t: 'asphalt', ...road }, { t: 'plaza', ...road }, ...(d.carfree === 2 ? [{ t: 'bike', o: road.o, w: Math.min(4, road.w) }] : []),
+      ...out.filter((p) => p.t === 'walk')];
+  }
+  out.unshift({ t: 'asphalt', ...road });
   if (two) {
     if (d.centre) {
       out.push({ t: 'centre', o: CENTRE_M / 2, w: 0.15 }, { t: 'centre', o: -CENTRE_M / 2, w: 0.15 });

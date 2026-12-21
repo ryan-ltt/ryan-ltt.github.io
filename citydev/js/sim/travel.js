@@ -19,9 +19,10 @@
 //
 // Legs: {move: true, mode, fx, fy, tx, ty, min} (lon/lat) or the transit legs from transit.legsBetween.
 
-import { DETOUR, NO_ZONE_PATH, WALK_M_PER_MIN, WEIGHT, headway, inCityShare, legsBetween, pathCost, stopsNear } from './transit.js';
+import { DETOUR, NO_ZONE_PATH, WALK_M_PER_MIN, WEIGHT, headway, inCityShare, legsBetween, pathCost, stopsNear, walkFactor } from './transit.js';
 import { NO_ROUTE } from './roads.js';
 import { DEFAULT_FARES, localFare } from './fares.js';
+import { K as PER_AGENT } from './population.js';
 
 export const MODES = ['walk', 'bike', 'car', 'lift', 'transit'];
 const M = Object.fromEntries(MODES.map((m, i) => [m, i]));
@@ -35,6 +36,11 @@ export const KNOBS = {
   bikeMaxM: 8000,
   bikeMPerMin: 250,
   bikeSeason: [4, 0, 6, 30], // extra perceived minutes on a bike: spring, summer, fall, winter
+  bikeRideM: 3000, // bike and ride: a station with bike parking of yours this close to home (straight)
+  bikeRideAsc: 5, // perceived minutes: locking up, a second mode
+  bikeParkM: 200, // bike parking of yours this close to where a cyclist goes
+  bikeParkMin: 3, // makes the ride feel this much shorter (no hunting for a post, no worry for the bike)
+  bikeWinterCold: 10, // of winter's, the cold alone: the rest is snow, and goes with the share of the ride on streets not cleared
   bikeShareM: 300, // a dock this close to both ends makes bike share an option
   bikeShareFee: 1 + 0.12 * 20, // dollars: unlock plus about 20 minutes
   carAccessMin: 3,
@@ -63,6 +69,7 @@ const K = KNOBS;
 const WITH_NONE = 0;
 const WITH_CAR = 1;
 const WITH_BIKE = 2;
+const WITH_PARKED = 3; // their bike left at a station's bike parking (bike and ride: T.parkAt)
 
 export function setUpTravel(city, net, bikeshare, hubs = []) {
   // The stop where each rail gateway's riders get on: the line's terminal outside the city nearest the gateway.
@@ -117,6 +124,9 @@ export function setUpTravel(city, net, bikeshare, hubs = []) {
     via: new Int16Array(n).fill(-1), // the gateway an agent crossed at, out of the city or into it, to come back by
     out: new Uint8Array(n), // 1 while the agent is away from home
     with: new Uint8Array(n), // vehicle the agent has with them while out
+    parkAt: new Int32Array(n).fill(-1), // WITH_PARKED: the stop whose bike parking has their bike
+    bikeParks: [], // yours: [{key, ids, x, y, stop (net stop index, a station's) or -1, room, used, peak}] (setBikeParks; in agents)
+    bikeAt: new Int32Array(n).fill(-1), // the bike parking (index in bikeParks) the agent's bike takes a space of, or -1
   };
 }
 
@@ -137,7 +147,7 @@ export function destCost(T, method, i, o, d, metres) {
   const driveMin = drive === NO_ROUTE ? 6 + ((1.3 * metres) / 1000 / 25) * 60 : drive;
   const tz = T.transitZone[o * nz + d];
   const transitMin = tz === NO_ZONE_PATH ? Infinity : tz;
-  const walkMin = metres < K.walkMaxM ? (DETOUR * metres) / WALK_M_PER_MIN : Infinity;
+  const walkMin = metres < K.walkMaxM ? (walkFactor(city.zx[o], city.zy[o], city.zx[d], city.zy[d], o, d) * metres) / WALK_M_PER_MIN : Infinity;
   if (method === 'time') {
     let t = Math.min(walkMin, transitMin, driveMin + K.liftWaitMin + K.asc.lift); // a lift: the last resort
     if (A.car[i]) t = Math.min(t, driveMin + K.carAccessMin);
@@ -157,13 +167,23 @@ export function destCost(T, method, i, o, d, metres) {
   }
   if (A.bike[i] && metres < K.bikeMaxM) {
     const sk = T.bikeSkim ? T.bikeSkim[o * nz + d] : 0;
-    if (sk !== NO_ROUTE) costs.push((sk || ((DETOUR * metres) / K.bikeMPerMin) * 1.5) + 4 + K.bikeSeason[city.season ?? 0] + K.asc.bike);
+    if (sk !== NO_ROUTE) costs.push((sk || ((DETOUR * metres) / K.bikeMPerMin) * 1.5) + 4 + bikeSeasonMin(T, o, d) + K.asc.bike);
   }
   let best = Infinity;
   for (const c of costs) best = Math.min(best, c);
   let sum = 0;
   for (const c of costs) sum += Math.exp(-K.theta * (c - best));
   return best - Math.log(sum) / K.theta;
+}
+
+// Extra perceived minutes on a bike in this season, from zone o to d: in winter, with protected lanes and trails
+// cleared of snow (finance setting: the bike skim's `uncleared`), only the cold where the ride keeps to them.
+function bikeSeasonMin(T, o, d) {
+  const { city } = T;
+  const s = city.season ?? 0;
+  const un = T.bikeSkim?.uncleared;
+  if (s !== 3 || !un || o < 0 || d < 0 || o >= city.nz || d >= city.nz) return K.bikeSeason[s];
+  return K.bikeWinterCold + ((K.bikeSeason[s] - K.bikeWinterCold) * un[o * city.nz + d]) / 255;
 }
 
 function dockNear(T, x, y) {
@@ -185,8 +205,8 @@ function bestTransit(T, paths, fx, fy, tx, ty, fromStop, toStop) {
   if (!A.length) return null;
   const B = near(tx * net.kx, ty * net.ky, toStop);
   if (!B.length) return null;
-  const wa = (net.walkAt(fx * net.kx, fy * net.ky) * DETOUR) / WALK_M_PER_MIN;
-  const wb = (net.walkAt(tx * net.kx, ty * net.ky) * DETOUR) / WALK_M_PER_MIN;
+  const wa = net.walkAt(fx * net.kx, fy * net.ky) / WALK_M_PER_MIN; // (a metre walked: stopsNear gives metres walked)
+  const wb = net.walkAt(tx * net.kx, ty * net.ky) / WALK_M_PER_MIN;
   let best = null;
   for (const [a, ma] of A) {
     const ca = wa * ma;
@@ -282,10 +302,15 @@ function evaluate(T, paths, trips, j) {
   const carMin = T.carSkim && o >= 0 && d >= 0 ? T.carSkim[o * T.Z + d] : NO_ROUTE;
   const move = (mode, min) => ({ mode: M[mode], o, d, legs: [{ move: true, mode: M[mode], fx, fy, tx, ty, min }] });
   const done = (choice) => {
-    // Keep track of where the agent's vehicle is.
+    // Keep track of where the agent's vehicle is, and of the bike parking it takes a space of.
+    if (T.bikeAt[i] >= 0 && (goingHome || T.with[i] === WITH_BIKE)) { T.bikeParks[T.bikeAt[i]].used--; T.bikeAt[i] = -1; }
     if (goingHome) { T.out[i] = 0; T.with[i] = WITH_NONE; } else {
-      if (atHome) T.with[i] = choice.mode === M.car ? WITH_CAR : choice.mode === M.bike && A.bike[i] ? WITH_BIKE : WITH_NONE;
+      if (atHome) T.with[i] = choice.mode === M.car ? WITH_CAR : choice.mode === M.bike && A.bike[i] ? WITH_BIKE : choice.parkAt >= 0 ? WITH_PARKED : WITH_NONE;
+      if (atHome && choice.parkAt >= 0) T.parkAt[i] = choice.parkAt;
       T.out[i] = 1;
+      const b = atHome && choice.parkAt >= 0 ? choice.park
+        : choice.mode === M.bike && T.with[i] === WITH_BIKE ? parkNear(T, tx * net.kx, ty * net.ky) : -1;
+      if (b >= 0) { const p = T.bikeParks[b]; T.bikeAt[i] = b; p.used++; p.peak = Math.max(p.peak, p.used); }
     }
     return choice;
   };
@@ -308,9 +333,16 @@ function evaluate(T, paths, trips, j) {
   // A vehicle taken out comes home.
   if (!atHome && T.with[i] === WITH_CAR) return forced(move('car', driveMin + K.carAccessMin));
   if (!atHome && T.with[i] === WITH_BIKE) return forced(move('bike', (DETOUR * metres) / K.bikeMPerMin + 2));
+  // A bike left at a station: home by transit to it, then the bike (or a lift, if nothing runs there now).
+  if (!atHome && goingHome && T.with[i] === WITH_PARKED) {
+    const legs = rideHome(T, paths, T.parkAt[i], fx, fy, tx, ty);
+    if (legs) return forced({ mode: M.transit, o, d, legs: legs.legs, fare: fareOf(T, legs.legs, i, metres) * inCityShare(net, legs.legs) });
+    return forced(move('lift', driveMin + K.liftWaitMin));
+  }
 
   const options = [];
-  const walkMin = (DETOUR * metres) / WALK_M_PER_MIN;
+  const zoneOr = (z) => (z >= 0 && z < city.nz ? z : -2);
+  const walkMin = (walkFactor(fx * net.kx, fy * net.ky, tx * net.kx, ty * net.ky, zoneOr(o), zoneOr(d)) * metres) / WALK_M_PER_MIN;
   if (metres < K.walkMaxM) options.push(['walk', walkMin + K.asc.walk, walkMin]);
   const ownBike = A.bike[i] && atHome;
   const share = !ownBike && dockNear(T, fx * net.kx, fy * net.ky) && dockNear(T, tx * net.kx, ty * net.ky);
@@ -320,7 +352,8 @@ function evaluate(T, paths, trips, j) {
       const feel = sk || ((DETOUR * metres) / K.bikeMPerMin) * 1.5;
       const bikeMin = (DETOUR * metres) / K.bikeMPerMin + 2;
       const extra = share ? 3 + K.bikeShareFee / vot : 0;
-      options.push(['bike', feel + 2 + extra + K.bikeSeason[city.season ?? 0] + K.asc.bike, bikeMin]);
+      const parked = !goingHome && ownBike && parkNear(T, tx * net.kx, ty * net.ky) >= 0 ? K.bikeParkMin : 0; // (bike share has its docks)
+      options.push(['bike', feel + 2 + extra - parked + bikeSeasonMin(T, o, d) + K.asc.bike, bikeMin]);
     }
   }
   if (carMin !== NO_ROUTE || metres > 0) {
@@ -339,7 +372,87 @@ function evaluate(T, paths, trips, j) {
     t.legs = legsBetween(net, paths, t.a, t.b);
     if (t.legs && runningNow(T, t.legs)) options.push(['transit', t.cost + fareOf(T, t.legs, i, metres) / vot + K.asc.transit, 0, t]);
   }
+  // Bike and ride (M7 stage 3): from home by bike to a station with bike parking of yours, then transit.
+  if (ownBike && !goingHome && T.bikeParks.length) {
+    const r = bikeRide(T, paths, fx, fy, tx, ty);
+    if (r) {
+      const fare = fareOf(T, r.legs, i, metres);
+      options.push(['transit', r.cost + fare / vot + K.asc.transit, 0, null,
+        () => ({ mode: M.transit, o, d, legs: r.legs, fare: fare * inCityShare(net, r.legs), parkAt: r.stop, park: r.park })]);
+    }
+  }
   return { options, done, move };
+}
+
+// Your bike parking (main.js: plans of type 'bikepark'): [{id, lon, lat, stop: a station's id or null, spaces}]. Those at
+// one station or spot are one, with all their spaces; bikes already parked stay where they are.
+export function setBikeParks(T, list) {
+  const { net } = T;
+  const old = T.bikeParks;
+  const byKey = new Map();
+  for (const p of list) {
+    const key = p.stop ?? `${p.lon},${p.lat}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, { key, ids: [], x: p.lon * net.kx, y: p.lat * net.ky, stop: p.stop != null && net.stopIndex.has(p.stop) ? net.stopIndex.get(p.stop) : -1,
+        room: 0, used: 0, peak: old.find((q) => q.key === key)?.peak ?? 0 });
+    }
+    const v = byKey.get(key);
+    v.ids.push(p.id);
+    v.room += p.spaces / PER_AGENT;
+  }
+  T.bikeParks = [...byKey.values()];
+  if (!old.length) return;
+  const now = old.map((q) => T.bikeParks.findIndex((p) => p.key === q.key));
+  for (let i = 0; i < T.bikeAt.length; i++) {
+    if (T.bikeAt[i] < 0) continue;
+    T.bikeAt[i] = now[T.bikeAt[i]];
+    if (T.bikeAt[i] >= 0) T.bikeParks[T.bikeAt[i]].used++;
+  }
+}
+
+// Your bike parking with a space free near (x, y): its index, or -1.
+const parkNear = (T, x, y) => T.bikeParks.findIndex((p) => p.used < p.room && Math.hypot(p.x - x, p.y - y) < K.bikeParkM);
+
+// A bike leg's real and perceived minutes over m metres straight (no zone table between a home and a station).
+const bikeLegMin = (m) => (DETOUR * m) / K.bikeMPerMin;
+
+// The best bike-and-ride from (fx, fy) to (tx, ty): {cost (generalized minutes, fare aside), legs, stop}, or null.
+function bikeRide(T, paths, fx, fy, tx, ty) {
+  const { net, city } = T;
+  const x = fx * net.kx;
+  const y = fy * net.ky;
+  let best = null;
+  for (const [k, p] of T.bikeParks.entries()) {
+    if (p.stop < 0 || p.used >= p.room) continue; // (full: no space to leave it)
+    const m = Math.hypot(p.x - x, p.y - y);
+    if (m > K.bikeRideM || m < 400) continue; // (that close, they'd walk)
+    const s = net.stops[p.stop];
+    const t = bestTransit(T, paths, s.lon, s.lat, tx, ty, p.stop, -1);
+    if (!t) continue;
+    const ride = bikeLegMin(m) * 1.4 + 2 + K.bikeSeason[city.season ?? 0] * 0.5 + K.bikeRideAsc;
+    if (best && ride + t.cost >= best.cost) continue;
+    best = { cost: ride + t.cost, t, s, stop: p.stop, park: k, m };
+  }
+  if (!best) return null;
+  const legs = transitLegs(T, paths, best.t, best.s.lon, best.s.lat, tx, ty);
+  if (!legs) return null;
+  const bike = { move: true, mode: M.bike, fx, fy, tx: best.s.lon, ty: best.s.lat, min: bikeLegMin(best.m) + 1 };
+  return { cost: best.cost, legs: [bike, ...legs], stop: best.stop, park: best.park };
+}
+
+// Home from (fx, fy) by transit to the stop where the bike was left, then the bike to (tx, ty): {legs} or null.
+function rideHome(T, paths, stop, fx, fy, tx, ty) {
+  const { net } = T;
+  const s = net.stops[stop];
+  if (!s) return null;
+  const bike = { move: true, mode: M.bike, fx: s.lon, fy: s.lat, tx, ty,
+    min: bikeLegMin(Math.hypot((tx - s.lon) * net.kx, (ty - s.lat) * net.ky)) + 1 };
+  if (Math.hypot((fx - s.lon) * net.kx, (fy - s.lat) * net.ky) < 300) {
+    return { legs: [{ move: true, mode: M.walk, fx, fy, tx: s.lon, ty: s.lat, min: 3 }, bike] };
+  }
+  const t = bestTransit(T, paths, fx, fy, s.lon, s.lat, -1, stop);
+  const legs = t && transitLegs(T, paths, t, fx, fy, s.lon, s.lat);
+  return legs ? { legs: [...legs, bike] } : null;
 }
 
 // After the player's lines change: the stop of theirs nearest each hub, within hubStopM, served by a bus route.
@@ -429,14 +542,14 @@ function transitLegs(T, paths, t, fx, fy, tx, ty) {
   if (!inner || !runningNow(T, inner)) return null;
   const sa = net.stops[t.a];
   const sb = net.stops[t.b];
-  const walk = (x0, y0, x1, y1, m) => ({ move: true, mode: M.walk, fx: x0, fy: y0, tx: x1, ty: y1, min: (DETOUR * m) / WALK_M_PER_MIN });
+  const walk = (x0, y0, x1, y1, m) => ({ move: true, mode: M.walk, fx: x0, fy: y0, tx: x1, ty: y1, min: m / WALK_M_PER_MIN }); // m: walked
   const legs = [];
   if (t.ma > 0) legs.push(walk(fx, fy, sa.lon, sa.lat, t.ma));
   for (const l of inner) {
     if (l.walk) {
       const a = net.stops[l.a];
       const b = net.stops[l.b];
-      legs.push(walk(a.lon, a.lat, b.lon, b.lat, Math.hypot(a.x - b.x, a.y - b.y)));
+      legs.push(walk(a.lon, a.lat, b.lon, b.lat, DETOUR * Math.hypot(a.x - b.x, a.y - b.y)));
     } else legs.push(l);
   }
   if (t.mb > 0) legs.push(walk(sb.lon, sb.lat, tx, ty, t.mb));

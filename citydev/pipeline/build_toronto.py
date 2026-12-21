@@ -25,6 +25,7 @@ from pathlib import Path
 from corridors import build_corridors
 from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
 from streets import QUERY as STREETS_QUERY, build_streets
+from paths import QUERY as PATHS_QUERY, build_paths
 import buslanes
 import curbs
 from streettrack import build_street_track
@@ -701,8 +702,8 @@ def build_stations(gtfs, lines, rings):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download instead of using the cache")
-    ap.add_argument("--only", default="rail,track,streets,streettrack,outside,signals,parking,water,zones,gateways",
-                    help="comma-separated layers to rebuild: rail, track, streets, streettrack, outside, signals, parking, water, zones, gateways (default: "
+    ap.add_argument("--only", default="rail,track,streets,paths,streettrack,outside,signals,parking,water,zones,gateways",
+                    help="comma-separated layers to rebuild: rail, track, streets, paths (reads streets.json), streettrack, outside, signals, parking, water, zones, gateways (default: "
                          "all; track and streettrack read rail.json, streettrack also streets.json; signals, zones and gateways read streets.json, gateways also "
                          "rail.json)")
     args = ap.parse_args()
@@ -732,6 +733,12 @@ def main():
         write_json("streets.json", streets)
         print("bike share...")
         write_json("bikeshare.json", build_bikeshare())
+    if "paths" in only:
+        print("footpaths...")
+        raw = overpass(PATHS_QUERY.format(rel=TORONTO_RELATION), "paths.json", args.refresh)
+        paths, summary = build_paths(raw, json.loads((OUT / "streets.json").read_text(encoding="utf-8")), to_xy)
+        write_json("paths.json", paths)
+        print(f"  {summary}")
     if "buslanes" in only and "streets" not in only:  # (on the streets already built)
         streets = json.loads((OUT / "streets.json").read_text(encoding="utf-8"))
         add_bus_lanes(streets)

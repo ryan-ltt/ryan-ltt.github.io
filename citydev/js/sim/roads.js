@@ -45,6 +45,7 @@ export const NO_ROUTE = 255;
 // Bikes: metres a minute, and how much longer each metre feels by lane and by road.
 const BIKE_M_PER_MIN = 250;
 export const BIKE_LANE_FEEL = { trail: 0.9, protected: 1.0, painted: 1.2, shared: 1.4 };
+const BIKE_WALKED_FEEL = 3.5; // a pedestrian street: bikes walked through
 export const BIKE_ROAD_FEEL = { primary: 2.4, secondary: 2.0, tertiary: 1.6, unclassified: 1.4, residential: 1.15,
   living_street: 1.1, trail: 0.9 };
 const BIKE_MAX_MIN = 60; // perceived minutes; beyond this a bike is not an option
@@ -560,28 +561,38 @@ export function edgeRatios(R, ratio) {
 }
 
 // Bike skim: perceived minutes between zones (Uint8, NO_ROUTE beyond reach). Yields after each zone.
-export function* bikeJob(streets, city) {
+// st: the lane state (buslanes.js laneState: your bike lanes and car-free streets) for these streets, or null.
+// cleared: protected lanes and trails are cleared of snow in winter (finance setting): the skim's `uncleared` (Uint8,
+// same layout) is then the share of each trip's perceived minutes on streets that aren't, in 255ths.
+export function* bikeJob(streets, city, st = null, cleared = false) {
   const { kx, ky, nz } = city;
   const E = streets.edges;
   const N = streets.nodes.length / 2;
   const deg = new Int32Array(N + 1);
   const arcs = [];
+  const classes = streets.bikeClasses;
   for (let k = 0; k < E.a.length; k++) {
     const c = streets.classes[E.cls[k]];
     if (c === 'motorway' || c === 'trunk') continue;
-    const lane = streets.bikeClasses[E.bike[k]];
-    const feel = BIKE_LANE_FEEL[lane] ?? BIKE_ROAD_FEEL[c] ?? 1.3;
-    const m = (E.len[k] / BIKE_M_PER_MIN) * feel;
-    arcs.push([E.a[k], E.b[k], m]);
-    arcs.push([E.b[k], E.a[k], E.oneway[k] && lane !== 'trail' ? m * 1.5 : m]); // against one-way traffic
+    const car = st?.carfree?.[k] ?? 0; // 1 pedestrian street (bikes walked), 2 cycling street
+    for (const fwd of [1, 0]) {
+      const lane = classes[Math.max(E.bike[k], st?.bike?.[2 * k + (fwd ? 0 : 1)] ?? 0)];
+      const feel = car === 1 ? BIKE_WALKED_FEEL : car === 2 ? BIKE_LANE_FEEL.trail : BIKE_LANE_FEEL[lane] ?? BIKE_ROAD_FEEL[c] ?? 1.3;
+      let m = (E.len[k] / BIKE_M_PER_MIN) * feel;
+      if (!fwd && E.oneway[k] && lane !== 'trail' && !car) m *= 1.5; // against one-way traffic
+      const clear = car === 2 || lane === 'protected' || lane === 'trail';
+      arcs.push(fwd ? E.a[k] : E.b[k], fwd ? E.b[k] : E.a[k], m, clear ? 1 : 0);
+    }
     if (k % 8192 === 0) yield;
   }
-  for (const [a] of arcs) deg[a + 1]++;
+  const A = arcs.length / 4;
+  for (let i = 0; i < arcs.length; i += 4) deg[arcs[i] + 1]++;
   for (let i = 0; i < N; i++) deg[i + 1] += deg[i];
   const fill = deg.slice(0, N);
-  const to = new Int32Array(arcs.length);
-  const w = new Float32Array(arcs.length);
-  for (const [a, b, c] of arcs) { const e = fill[a]++; to[e] = b; w[e] = c; }
+  const to = new Int32Array(A);
+  const w = new Float32Array(A);
+  const clr = new Uint8Array(A);
+  for (let i = 0; i < arcs.length; i += 4) { const e = fill[arcs[i]]++; to[e] = arcs[i + 1]; w[e] = arcs[i + 2]; clr[e] = arcs[i + 3]; }
   arcs.length = 0;
   yield;
   // Each zone's nearest street node.
@@ -618,6 +629,8 @@ export function* bikeJob(streets, city) {
     nodeZones.get(node[z]).push(z);
   }
   const skim = new Uint8Array(nz * nz).fill(NO_ROUTE);
+  const un = cleared ? new Uint8Array(nz * nz) : null;
+  const dirty = cleared ? new Float64Array(N) : null; // perceived minutes on uncleared streets on the way
   const dist = new Float64Array(N);
   const heap = new Heap(to.length);
   for (let o = 0; o < nz; o++) {
@@ -625,6 +638,7 @@ export function* bikeJob(streets, city) {
     dist.fill(Infinity);
     heap.size = 0;
     dist[node[o]] = acc[o];
+    if (dirty) dirty[node[o]] = acc[o];
     heap.push(node[o], acc[o]);
     while (heap.size) {
       const u = heap.pop();
@@ -632,17 +646,24 @@ export function* bikeJob(streets, city) {
       if (du > dist[u]) continue;
       if (du > BIKE_MAX_MIN) break;
       const zs = nodeZones.get(u);
-      if (zs) for (const d of zs) skim[o * nz + d] = Math.min(NO_ROUTE - 1, Math.round(du + acc[d]));
+      if (zs) {
+        for (const d of zs) {
+          skim[o * nz + d] = Math.min(NO_ROUTE - 1, Math.round(du + acc[d]));
+          if (un) un[o * nz + d] = Math.round((255 * (dirty[u] + acc[d])) / (du + acc[d]));
+        }
+      }
       for (let e = deg[u]; e < deg[u + 1]; e++) {
         const c = du + w[e];
         if (c < dist[to[e]]) {
           dist[to[e]] = c;
+          if (dirty) dirty[to[e]] = dirty[u] + (clr[e] ? 0 : w[e]);
           heap.push(to[e], c);
         }
       }
     }
     yield;
   }
+  skim.uncleared = un;
   return skim;
 }
 

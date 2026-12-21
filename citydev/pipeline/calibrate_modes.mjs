@@ -31,6 +31,9 @@ if (at >= 0) {
   const asc = JSON.parse(process.argv[at + 1]);
   const buses = process.argv[at + 2] === '1';
   globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+  // The worker's background jobs (path costs, car times) pace themselves by the clock on the wall; here it stands
+  // still, so they are ready when due however fast the game runs and however slow the computer is.
+  Object.defineProperty(globalThis, 'performance', { value: { now: () => 0 }, configurable: true });
   globalThis.fetch = async (u) => ({ ok: true, json: async () => read(String(u).split('/').pop()) });
   const timers = [];
   globalThis.setInterval = (f) => timers.push(f);
@@ -51,6 +54,8 @@ if (at >= 0) {
     }
   };
   await import(pathToFileURL(path.join(ROOT, 'js', 'sim', 'worker.js')).href);
+  globalThis.onmessage({ data: { type: 'clock', minute: null } }); // (the worker waits for the game's saved clock: none, a new game)
+  globalThis.onmessage({ data: { type: 'streets', list: [] } }); // (…and for your streets: none)
   while (timers.length < 3) await new Promise((r) => setTimeout(r, 20));
   const [tick, frame] = timers;
   if (buses) globalThis.onmessage({ data: { type: 'lines', lines: read('benchmark.json').lines, suspend: [] } });

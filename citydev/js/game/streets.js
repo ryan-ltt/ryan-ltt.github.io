@@ -106,7 +106,8 @@ const around = (grid, lon, lat, r = 1) => {
 const openPoints = (opened) => opened.flatMap((p) => p.points.map((pt, i) => [`${p.id}:${i}`, pt[0], pt[1]]));
 
 // The junction a point joins: a city node index, "S3:2", a new junction partway along a city street
-// ("k<edge>@<t>", t: how far along it, 0–1; on a divided road both carriageways, "k1@0.4|k2@0.6"), or null.
+// ("k<edge>@<t>", t: how far along it, 0–1; on a divided road both carriageways, "k1@0.4|k2@0.6"), one partway
+// along a street of yours ("S3:2@<t>": on its stretch from point 2 to 3), or null.
 // ramp: a ramp's point, which may join a highway partway along (one carriageway: the nearest).
 export function snapPoint(pt, opened = [], ramp = false) {
   let best = null;
@@ -119,6 +120,22 @@ export function snapPoint(pt, opened = [], ramp = false) {
     if (d <= SNAP_M && (!best || d < best.d)) best = { d, join: key, at: [lon, lat] };
   }
   if (best || !baseNow) return best;
+  // Partway along a stretch of a street of yours (not a ramp's).
+  let mine = null;
+  for (const p of opened) {
+    if (p.type === 'ramp' || ramp) continue;
+    for (let j = 1; j < p.points.length; j++) {
+      const [a, b] = [p.points[j - 1], p.points[j]];
+      const dx = (b[0] - a[0]) * KX;
+      const dy = (b[1] - a[1]) * KY;
+      const len2 = dx * dx + dy * dy;
+      if (!len2) continue;
+      const u = Math.max(0, Math.min(1, (((pt[0] - a[0]) * KX) * dx + ((pt[1] - a[1]) * KY) * dy) / len2));
+      const at = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+      const d = metres(pt, at);
+      if (d <= SNAP_M && u > 0.001 && u < 0.999 && (!mine || d < mine.d)) mine = { d, join: `${p.id}:${j - 1}@${u.toFixed(5)}`, at };
+    }
+  }
   // Partway along a block (never a motorway, but for a ramp: those are crossed over).
   const onSeg = (p, max) => {
     let near = null;
@@ -137,6 +154,7 @@ export function snapPoint(pt, opened = [], ramp = false) {
     return near;
   };
   const one = onSeg(pt, SNAP_M);
+  if (mine && (!one || mine.d <= one.d)) return mine;
   if (!one) return null;
   let join = `k${one.k}@${one.t.toFixed(5)}`;
   // A divided road: the other carriageway (same name, not the same one going on) across the median, joined too.
@@ -202,7 +220,8 @@ export function evaluateStreet(plan, opened = []) {
         for (let j = 1; j < p.points.length; j++) {
           const ka = `${p.id}:${j - 1}`;
           const kb = `${p.id}:${j}`;
-          if ([joins[i - 1], joins[i]].some((x) => x === ka || x === kb) || seen.has(p.id)) continue;
+          const on = `${p.id}:${j - 1}@`; // (a junction partway along this stretch)
+          if ([joins[i - 1], joins[i]].some((x) => x === ka || x === kb || (typeof x === 'string' && x.startsWith(on))) || seen.has(p.id)) continue;
           if (cross(a, b, p.points[j - 1], p.points[j])) { seen.add(p.id); problems.push(`It crosses ${p.name} without a junction: put a point where they meet`); }
         }
       }
@@ -574,20 +593,105 @@ export function evaluatePriority(plan) {
     problems: found.length ? [] : [`There are no traffic signals on ${st.name} between the two ends`], joined: 2 };
 }
 
+// Bike lanes, car-free streets and bike parking (M7 stage 3). A bike lane runs both ways or one (plan.way, as a bus
+// lane's), painted (fitted in: no lane taken) or protected (plan.bike: 'painted' | 'protected'); a protected lane takes
+// a traffic lane (a road diet: cars lose it) or the parking (plan.take: 'traffic' | 'parking'). A car-free street:
+// a pedestrian street (cyclists walk their bikes) or a cycling street (plan.who: 'walk' | 'bike'); cars drive a block
+// of it only to reach a place on it, buses and streetcars keep running on it. Bike parking: one point; at a station
+// (rail, LRT, GO or a streetcar stop, within BIKE_PARK.stationM), a bike station riders can leave their bikes at and
+// take transit from (bike and ride); anywhere else, racks that make cycling there more likely.
+LANE_WORK.bikelane = { painted: { perKm: 0.2e6, days: 1 }, protected: { perKm: 1.5e6, days: 7 } }; // a km of lane one way
+LANE_WORK.carfree = { perKm: 3e6, days: 7 }; // a km of street: paving, planters, signs, loading bays
+export const BIKE_PARK = { station: { cost: 1.5e6, days: 14, spaces: 200 }, place: { cost: 0.1e6, days: 1, spaces: 40 }, stationM: 150 };
+let parkStations = []; // [{id, name, lon, lat}] (main.js setBikeParkStations)
+export const setBikeParkStations = (list) => { parkStations = list; };
+
+export function evaluateBikeLane(plan, opened = []) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], ways: [], name: '', lengthKm: 0, laneKm: 0,
+    cost: 0, days: 0, problems: [], joined: 0, skipped: [] };
+  if (!baseNow) return none;
+  const { E } = baseNow;
+  const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  const all = [];
+  st.main.forEach((k, i) => {
+    if (E.oneway[k]) all.push([k, 1, st.fwd[i]]);
+    else all.push([k, st.fwd[i], 1], [k, 1 - st.fwd[i], 0]);
+  });
+  for (const [k, w] of st.other) all.push([k, 1, w]);
+  const way = plan.way ?? 'both';
+  const want = plan.bike === 'protected' ? 3 : 2;
+  const have = new Map();
+  for (const q of opened) for (const [k, f] of q.opened?.ways ?? []) have.set(2 * k + (f ? 0 : 1), Math.max(have.get(2 * k + (f ? 0 : 1)) ?? 0, q.bike === 'protected' ? 3 : 2));
+  const ways = [];
+  const skip = { lane: 0, park: 0, have: 0 };
+  let m = 0;
+  for (const [k, f, w] of all) {
+    if (way !== 'both' && w !== (way === 'with' ? 1 : 0)) continue;
+    if (Math.max(E.bike?.[k] ?? 0, have.get(2 * k + (f ? 0 : 1)) ?? 0) >= want) { skip.have++; continue; }
+    if (want === 3 && plan.take === 'parking') {
+      const curb = E.curb?.[k] ?? 10;
+      if (!(f ? curb & 3 : (curb >> 2) & 3)) { skip.park++; continue; }
+    } else if (want === 3 && ((f ? E.lanesF?.[k] : E.lanesB?.[k]) || E.lanes[k]) < 2) { skip.lane++; continue; }
+    ways.push([k, f]);
+    m += E.len[k];
+  }
+  const skipped = [skip.lane && `${skip.lane} with one lane that way (the parking can be used there, or a painted lane)`,
+    skip.park && `${skip.park} with no parking on that side`, skip.have && `${skip.have} with as good a bike lane already`].filter(Boolean);
+  const lengthKm = st.main.reduce((t, k) => t + E.len[k], 0) / 1000;
+  const laneKm = m / 1000;
+  const work = LANE_WORK.bikelane[want === 3 ? 'protected' : 'painted'];
+  return { ll: st.ll, joins: st.ll.map(() => null), edges: [...st.main, ...st.other.keys()], ways, name: st.name, lengthKm, laneKm,
+    cost: laneKm * work.perKm, days: work.days,
+    problems: ways.length ? [] : [`No block here can take this bike lane${skipped.length ? `: ${skipped.join(', ')}` : ''}`], joined: 2, skipped };
+}
+
+export function evaluateCarFree(plan) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], name: '', lengthKm: 0, cost: 0, days: 0,
+    problems: [], joined: 0 };
+  if (!baseNow) return none;
+  const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  const lengthKm = st.main.reduce((t, k) => t + baseNow.E.len[k], 0) / 1000;
+  return { ll: st.ll, joins: st.ll.map(() => null), edges: [...st.main, ...st.other.keys()], name: st.name, lengthKm,
+    cost: lengthKm * LANE_WORK.carfree.perKm, days: LANE_WORK.carfree.days, problems: [], joined: 2 };
+}
+
+export function evaluateBikePark(plan, opened = []) {
+  const pt = plan.points[0];
+  const none = { ll: pt ? [pt] : [], joins: pt ? [null] : [], at: pt ?? null, station: null, name: '', spaces: 0, cost: 0, days: 0,
+    lengthKm: 0, problems: [], joined: 0 };
+  if (!pt) return none;
+  let st = null;
+  for (const s of parkStations) {
+    const d = metres(pt, [s.lon, s.lat]);
+    if (d <= BIKE_PARK.stationM && (!st || d < st.d)) st = { d, s };
+  }
+  // Bike parking of yours there already: this adds its spaces to it.
+  const kind = st ? BIKE_PARK.station : BIKE_PARK.place;
+  const same = opened.filter((q) => (st ? q.opened?.station === st.s.id : q.opened && !q.opened.station && metres(q.opened.at, pt) < 60));
+  const at = st ? [st.s.lon, st.s.lat] : same[0]?.opened.at ?? pt;
+  return { ...none, ll: [at], at, station: st ? st.s.id : null, name: st ? st.s.name : '', spaces: kind.spaces, cost: kind.cost, days: kind.days,
+    more: same.length * kind.spaces, joined: 1 };
+}
+
 // Kinds that pick a stretch of one road with two points.
-export const STRETCH_TYPES = new Set(['widen', 'buslane', 'transit', 'priority']);
+export const STRETCH_TYPES = new Set(['widen', 'buslane', 'transit', 'priority', 'bikelane', 'carfree']);
 
 // Any street plan: a widening, or a street (opened: your plans open, of both sorts).
-export const NOT_STREETS = new Set(['widen', 'grade', 'buslane', 'transit', 'priority']); // plans of kind 'street' that build no street
+export const NOT_STREETS = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'bikepark']); // plans of kind 'street' that build no street
 export const evaluateStreetPlan = (plan, opened = []) => (plan.type === 'widen' ? evaluateWiden(plan, opened.filter((q) => q.type === 'widen'))
   : plan.type === 'grade' ? evaluateGrade(plan, opened.filter((q) => q.type === 'grade'))
     : plan.type === 'buslane' ? evaluateBusLane(plan, opened.filter((q) => q.type === 'buslane'))
       : plan.type === 'transit' ? evaluateTransitOnly(plan)
         : plan.type === 'priority' ? evaluatePriority(plan)
-          : evaluateStreet(plan, opened.filter((q) => !NOT_STREETS.has(q.type))));
+          : plan.type === 'bikelane' ? evaluateBikeLane(plan, opened.filter((q) => q.type === 'bikelane'))
+            : plan.type === 'carfree' ? evaluateCarFree(plan)
+              : plan.type === 'bikepark' ? evaluateBikePark(plan, opened.filter((q) => q.type === 'bikepark'))
+                : evaluateStreet(plan, opened.filter((q) => !NOT_STREETS.has(q.type))));
 
 // A street is built in one phase.
-export const streetPhases = (plan, ev) => [{ p: 0, from: plan.name || `New street ${plan.ref}`, to: '', cost: ev.cost, days: ev.days,
+export const streetPhases = (plan, ev, name = plan.name || `New street ${plan.ref}`) => [{ p: 0, from: name, to: '', cost: ev.cost, days: ev.days,
   workDays: Math.max(1, Math.ceil(ev.days)), tunnel: 0 }];
 
 // Where it is being built: the hatch along it, and open-air work every 50 m (road lanes near it narrow).
@@ -607,7 +711,30 @@ export const streetsForSim = (opened) => [...opened].sort((a, b) => a.opened.seq
     : p.type === 'grade' ? { id: p.id, type: 'grade', lon: p.points[0][0], lat: p.points[0][1], through: p.opened.through }
     : p.type === 'buslane' ? { id: p.id, type: 'buslane', ways: p.opened.ways, lane: p.lane ?? 'curb', hours: p.hours ?? 'all' }
     : p.type === 'transit' || p.type === 'priority' ? { id: p.id, type: p.type, edges: p.opened.edges }
-    : { id: p.id, type: p.type, name: p.name || `New street ${p.ref}`, pts: p.points, joins: p.opened.joins }));
+    : p.type === 'bikelane' ? { id: p.id, type: 'bikelane', ways: p.opened.ways, bike: p.bike ?? 'painted', lane: p.take ?? 'traffic' }
+    : p.type === 'carfree' ? { id: p.id, type: 'carfree', edges: p.opened.edges, who: p.who ?? 'walk' }
+    : p.type === 'bikepark' ? null
+    : { id: p.id, type: p.type, name: p.name || `New street ${p.ref}`, pts: p.points, joins: p.opened.joins })).filter(Boolean);
+
+// Km of protected bike lane and trail to clear of snow in winter (finance setting): the city's, and yours open
+// (protected lanes, cycling streets, paths).
+let baseClear = null;
+export function clearableKm(opened) {
+  if (!baseNow) return 0;
+  const { E } = baseNow;
+  if (baseClear === null) { baseClear = 0; for (let k = 0; k < E.a.length; k++) if (E.bike[k] >= 3) baseClear += E.len[k]; }
+  let m = baseClear;
+  for (const p of opened) {
+    if (p.type === 'bikelane' && p.bike === 'protected') for (const [k] of p.opened.ways ?? []) m += E.len[k] ?? 0;
+    else if (p.type === 'carfree' && p.who === 'bike') for (const k of p.opened.edges ?? []) m += E.len[k] ?? 0;
+    else if (p.type === 'path') for (let i = 1; i < p.points.length; i++) m += metres(p.points[i - 1], p.points[i]);
+  }
+  return m / 1000;
+}
+
+// Your open bike parking for the worker (travel.js setBikeParks): [{id, lon, lat, stop: the station's id or null, spaces}].
+export const bikeParksForSim = (opened) => opened.filter((p) => p.type === 'bikepark')
+  .map((p) => ({ id: p.id, lon: p.opened.at[0], lat: p.opened.at[1], stop: p.opened.station, spaces: BIKE_PARK[p.opened.station ? 'station' : 'place'].spaces }));
 
 // Segments of your opened streets, for development lots to face: [[lon0, lat0, lon1, lat1, cls]].
 export const streetSegments = (opened) => opened.flatMap((p) => p.points.slice(1).map((b, i) =>

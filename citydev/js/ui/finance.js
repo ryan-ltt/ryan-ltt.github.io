@@ -55,6 +55,9 @@ export function renderOverview(el, fin, live) {
       ${today ? `<div><span>Last 24 hours</span><b>${Math.round(today.trips).toLocaleString('en-CA')}</b><small>transit trips</small></div>` : ''}
     </div>
     ${cols.length ? booksTable(cols) : '<p class="fin-note">The first day is booked at midnight.</p>'}
+    <div class="fin-switch"><span>Winter clearing: protected bike lanes and trails (${Math.round(fin.clearKm)} km) kept clear of
+      snow, so riders keep cycling in winter · ${money(fin.clearKm * ECONOMY.clearKmYear)} a year</span>
+      <button data-clear aria-pressed="${fin.winterClearing}">${fin.winterClearing ? 'On' : 'Off'}</button></div>
     ${today ? `<dl class="fin">
         <dt>Last 24 hours: fares and subsidy</dt><dd>${money(today.fares + today.subsidy)}</dd>
         <dt>Last 24 hours: vehicles running</dt><dd class="neg">${money(-(today.cost - today.costs.upkeep))}</dd>

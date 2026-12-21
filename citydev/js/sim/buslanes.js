@@ -4,6 +4,13 @@
 // a->b | 0 against]], lane: 'curb' | 'parking', hours: 'all' | 'rush'}, {type: 'transit', edges}, {type: 'priority',
 // edges}. Used by the worker (bus and streetcar times, road capacity) and the map (lanes drawn red).
 //
+// Bike lanes and car-free streets (M7 stage 3): {type: 'bikelane', ways, bike: 'painted' | 'protected', lane:
+// 'traffic' | 'parking'} (a protected lane takes a traffic lane, a road diet, or the parking; a painted one is fitted
+// in), {type: 'carfree', edges, who: 'walk' | 'bike'} (closed to cars, which drive a block of it only to reach a place
+// on it; open to walkers, and cyclists riding (a cycling street) or walking their bikes (a pedestrian street); buses
+// and streetcars keep running on it, free of traffic: closing a street to them too waits for routes that survive
+// street changes, stage 7).
+//
 // In force: by road period (roads.js PERIODS: 0 morning rush, 1 midday, 2 evening rush, 3 evening and night) and
 // kind of day, a mask: 1, 2, 4 those weekday periods, 8 evenings and weekends too.
 
@@ -25,7 +32,11 @@ export function laneState(E, list = [], origin = null) {
   if (origin) for (let k = 0; k < origin.length; k++) if (origin[k] >= 0 && origin[k] !== k) pieces.set(origin[k], [...(pieces.get(origin[k]) ?? []), k]);
   const each = (k) => [k, ...(pieces.get(k) ?? [])];
   const st = { hrs: new Uint8Array(2 * n), inner: new Uint8Array(2 * n), loss: new Uint8Array(2 * n), park: new Uint8Array(2 * n),
-    only: new Uint8Array(n), n: 0 };
+    only: new Uint8Array(n), n: 0,
+    bike: new Uint8Array(2 * n), // a bike lane of yours that way: streets.json BIKE index (2 painted, 3 protected)
+    diet: new Uint8Array(2 * n), // it took a traffic lane
+    bikePark: new Uint8Array(2 * n), // it took the parking
+    carfree: new Uint8Array(n) }; // 1 pedestrian street, 2 cycling street
   const bus = E.busHrs;
   if (bus) {
     for (let k = 0; k < bus.length; k++) {
@@ -51,6 +62,24 @@ export function laneState(E, list = [], origin = null) {
           else st.loss[i] = 1;
         }
       }
+    } else if (s.type === 'bikelane') {
+      const b = s.bike === 'protected' ? 3 : 2;
+      for (const [k0, f] of s.ways ?? []) {
+        for (const k of each(k0)) {
+          if (k >= n) continue;
+          const i = 2 * k + (f ? 0 : 1);
+          st.bike[i] = Math.max(st.bike[i], b);
+          if (b === 3 && s.lane === 'traffic') st.diet[i] = 1;
+          if (b === 3 && s.lane === 'parking') st.bikePark[i] = 1;
+        }
+      }
+    } else if (s.type === 'carfree') {
+      for (const k of (s.edges ?? []).flatMap(each)) {
+        if (k >= n) continue;
+        st.only[k] = 1;
+        st.carfree[k] = s.who === 'bike' ? 2 : 1;
+        for (const i of [2 * k, 2 * k + 1]) { st.hrs[i] = 15; st.inner[i] = 1; }
+      }
     } else if (s.type === 'transit') {
       for (const k of (s.edges ?? []).flatMap(each)) {
         if (k >= n) continue;
@@ -59,7 +88,8 @@ export function laneState(E, list = [], origin = null) {
       }
     }
   }
-  for (let i = 0; i < 2 * n; i++) if (st.hrs[i]) st.n++;
+  for (let i = 0; i < 2 * n; i++) if (st.hrs[i] || st.bike[i]) st.n++;
+  for (let k = 0; k < n; k++) if (st.only[k]) st.n++;
   return st;
 }
 
@@ -72,14 +102,16 @@ export function laneFree(st, k, fwd, bus, kind, period) {
 // The share of edge k's car capacity going `fwd` left while its lanes are in force (lanes: that way's traffic lanes).
 export function laneCapShare(st, E, k, fwd, kind, period) {
   const i = 2 * k + (fwd ? 0 : 1);
-  if (!st.loss[i] || !inForce(st.hrs[i], kind, period)) return 1;
+  const lost = (st.loss[i] && inForce(st.hrs[i], kind, period) ? 1 : 0) + st.diet[i];
+  if (!lost) return 1;
   const L = (fwd ? E.lanesF?.[k] : E.lanesB?.[k]) || E.lanes[k] || 1;
-  return L >= 2 ? (L - 1) / L : 1;
+  return Math.max(1, L - lost) / L;
 }
 
 // Lane fields of edge k as drawn (map/section.js edgeSection's): a curb bus lane where the by-law or a plan of yours
 // has one and OSM drew none, a lane added on the parking side, a transit-only street red across.
 export function drawnLanes(st, E, k, d) {
+  if (st.carfree[k]) return d; // (a car-free street: its paving is drawn over its lanes, section.js)
   if (st.only[k]) return { ...d, busF: d.f, busB: d.b };
   const out = { ...d };
   for (const [i, f, side] of [[2 * k, 'f', 1], [2 * k + 1, 'b', 4]]) {

@@ -244,7 +244,8 @@ export function develop(G, city, d) {
   const cat = CAT[d.use] ?? 3;
   let s = G.devs.get(d.id);
   if (!s) {
-    s = { b: addBuilding(city, d.lon, d.lat, d.zone, cat), res: 0, jobs: 0, pupils: 0, use: d.use };
+    // (who filled its homes, for the zone panel: movers by the zone they left, displaced residents back, newcomers)
+    s = { b: addBuilding(city, d.lon, d.lat, d.zone, cat), res: 0, jobs: 0, pupils: 0, use: d.use, from: new Map(), returned: 0, newcomers: 0 };
     G.devs.set(d.id, s);
   }
   const z = d.zone;
@@ -261,15 +262,19 @@ export function develop(G, city, d) {
 
   for (; s.res < d.res && room(); s.res++) {
     const rng = slotRng(1, s.res);
-    let i = s.back?.length ? s.back.shift() // a displaced resident coming back
+    const returning = s.back?.length > 0;
+    let i = returning ? s.back.shift() // a displaced resident coming back
       : MOVER_SLOTS.has(s.res % 10) ? agentNear(G, city, x, y, (q) => A.role[q] !== 5 && !G.gone?.has(A.home[q]), rng) : -1;
     const isNew = i < 0;
     if (!isNew) {
+      if (returning) s.returned++;
+      else s.from.set(A.zone[i], (s.from.get(A.zone[i]) ?? 0) + 1);
       bump(A.zone[i], -K, 0);
       A.car[i] = A.age[i] >= 3 && rng() < d.carP ? 1 : 0;
       out.moved.push(i);
     } else {
       i = A.n++;
+      s.newcomers++;
       drawResident(A, i, t, rng, d.carP);
       out.added.push(i);
     }

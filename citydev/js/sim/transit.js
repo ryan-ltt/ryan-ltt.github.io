@@ -42,6 +42,7 @@
 
 import { dateOf } from './calendar.js';
 import { Heap } from './roads.js';
+import { zoneDetour } from './walk.js';
 
 // rampMin: how long a vehicle takes to get up to top speed from a stop, or to brake to one from it (so it speeds up
 // and brakes at topKmh / rampMin: accelOf), and topKmh the fastest it goes. Queuing: lengthM, a vehicle's length with the gap left to the one ahead; berths,
@@ -102,6 +103,11 @@ export const WALK_DENSE = [5000, 15000]; // residents + jobs per km² where walk
 const RAIL_RIDE = new Set(['subway', 'lrt', 'regional']);
 const HEX_KM2 = (Math.sqrt(3) / 2) * 0.25; // a zone: a hexagon 0.5 km across the flats
 
+// A point in metres as one number, to the nearest 10 cm (for remembering what was worked out there).
+const pointKey = (x, y) => Math.round(Math.abs(x) * 10) * 67108864 + Math.round(Math.abs(y) * 10);
+const POINTS_KEPT = 200000;
+const NEAR_KEPT = 60000;
+
 // How much walking counts in each zone, by its density, and at any point (the nearest zone centre; outside the
 // city, the sparse weight): {zone: Float32Array, at(x, y)} with x, y in metres (lon × kx, lat × ky).
 export function walkWeights(city) {
@@ -117,7 +123,11 @@ export function walkWeights(city) {
     if (!grid.has(k)) grid.set(k, []);
     grid.get(k).push(z);
   }
-  const at = (x, y) => {
+  const known = new Map(); // (people and stops keep to the same places: each point is looked up once)
+  const zoneAt = (x, y) => {
+    const key = pointKey(x, y);
+    const hit = known.get(key);
+    if (hit !== undefined) return hit;
     const gx = Math.floor(x / GRID_M);
     const gy = Math.floor(y / GRID_M);
     let best = -1;
@@ -130,10 +140,31 @@ export function walkWeights(city) {
         }
       }
     }
-    return best < 0 ? WEIGHT.walk : zone[best];
+    if (known.size >= POINTS_KEPT) known.clear();
+    known.set(key, best);
+    return best;
   };
-  return { zone, at };
+  const at = (x, y) => { const z = zoneAt(x, y); return z < 0 ? WEIGHT.walk : zone[z]; };
+  return { zone, at, zoneAt };
 }
+
+// Walking on the street network (SPEC §12.5 M7 stage 3, walk.js): metres walked per straight-line metre between two
+// points, from each end's zone (its detour in that heading, at that distance), averaged; DETOUR until the detours
+// are known, and at an end outside the city. zoneAt: walkWeights().zoneAt.
+let walkDet = null;
+export function setWalkDetours(f, zoneAt) { walkDet = f ? { f, zoneAt } : null; }
+export function walkFactor(x0, y0, x1, y1, z0 = -2, z1 = -2) {
+  if (!walkDet) return DETOUR;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const m = Math.hypot(dx, dy);
+  if (z0 === -2) z0 = walkDet.zoneAt(x0, y0);
+  if (z1 === -2) z1 = walkDet.zoneAt(x1, y1);
+  const a = z0 >= 0 ? zoneDetour(walkDet.f, z0, dx, dy, m) : DETOUR;
+  const b = z1 >= 0 ? zoneDetour(walkDet.f, z1, -dx, -dy, m) : DETOUR;
+  return (a + b) / 2;
+}
+export const walkMetres = (x0, y0, x1, y1, z0 = -2, z1 = -2) => Math.hypot(x1 - x0, y1 - y0) * walkFactor(x0, y0, x1, y1, z0, z1);
 const TRANSFER_WALK_M = 300;
 const NEAREST_ACCESS = 8; // stops considered at each end of a trip
 const GRID_M = 500;
@@ -1488,7 +1519,15 @@ function periodHeadway(net, v, kind, period) {
 }
 
 // Stops within walking distance of a metric point: [[stop, metres], …], nearest first.
-export function stopsNear(net, x, y) {
+// The nearest stops in reach of (x, y) in metres, nearest first: [[stop, metres walked], …] (in reach: within
+// the stop's accessM, straight). z: the zone at (x, y) if known.
+// The answers are kept until the network or the walking detours change (don't change the array returned).
+export function stopsNear(net, x, y, z = -2) {
+  let near = net.near;
+  if (near?.version !== net.version || near.det !== walkDet) near = net.near = { version: net.version, det: walkDet, at: new Map() };
+  const key = pointKey(x, y);
+  const hit = near.at.get(key);
+  if (hit) return hit;
   const out = [];
   const gx = Math.floor(x / GRID_M);
   const gy = Math.floor(y / GRID_M);
@@ -1500,8 +1539,19 @@ export function stopsNear(net, x, y) {
       }
     }
   }
+  if (walkDet) {
+    if (z === -2) z = walkDet.zoneAt(x, y);
+    for (const p of out) {
+      const s = net.stops[p[0]];
+      s.walkZ ??= walkDet.zoneAt(s.x, s.y);
+      p[1] *= walkFactor(x, y, s.x, s.y, z, s.walkZ);
+    }
+  } else for (const p of out) p[1] *= DETOUR;
   out.sort((a, b) => a[1] - b[1]);
-  return out.slice(0, NEAREST_ACCESS);
+  const best = out.slice(0, NEAREST_ACCESS);
+  if (near.at.size >= NEAR_KEPT) near.at.clear();
+  near.at.set(key, best);
+  return best;
 }
 
 // A path search over the network as it is now, for one kind of day and service period: run(seeds) returns the
@@ -1637,8 +1687,8 @@ export function* zoneTransitJob(net, paths, zx, zy) {
   const S = paths.S;
   const access = [];
   for (let z = 0; z < nz; z++) {
-    const w = (net.walkAt(zx[z], zy[z]) * DETOUR) / WALK_M_PER_MIN;
-    access.push(stopsNear(net, zx[z], zy[z]).filter(([s]) => s < S).map(([s, m]) => [s, w * m]));
+    const w = net.walkAt(zx[z], zy[z]) / WALK_M_PER_MIN;
+    access.push(stopsNear(net, zx[z], zy[z], z).filter(([s]) => s < S).map(([s, m]) => [s, w * m]));
   }
   yield;
   const out = new Uint8Array(nz * nz).fill(NO_ZONE_PATH);
@@ -2379,8 +2429,10 @@ export class Trains {
   }
 
   // A vehicle sets off again at game minute c from where it stands (one passed it): its leg is worked out then.
+  // (Y may be a run that has ended, kept for drawing: no vehicle to set off. Woken, it went into inOrder's events as a
+  // departure with no time, and the departures looped there for ever: a frozen game.)
   wake(Y, c) {
-    if (!(c < Y.cont)) return;
+    if (!Y.riders || !(c < Y.cont)) return;
     Y.cont = c;
     this.onWake?.(Y);
   }

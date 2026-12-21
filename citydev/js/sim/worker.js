@@ -55,9 +55,10 @@ import { accessJob, accessJobSteps } from './access.js';
 import { develop, makeGrowth, underLot } from './growth.js';
 import { applyGrades, applyPriority, busStretchMinutes, carPriority, freeAt, roadSignals, signalDelays } from './transit.js';
 import { laneFree, laneState } from './buslanes.js';
-import { attachRoads, buildNetwork, computePaths, DETOUR, headway, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
-  servicePeriodOf, setPlayerLines, stopsNear, Trains, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
-import { chooseTrip, destCost, KNOBS, MODES, setHubStops, setUpTravel, transitFrom } from './travel.js';
+import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
+  servicePeriodOf, setPlayerLines, setWalkDetours, stopsNear, Trains, walkMetres, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
+import { buildWalkGraph, decodeDetours, FAR_M, walkDetourJob } from './walk.js';
+import { chooseTrip, destCost, KNOBS, MODES, setBikeParks, setHubStops, setUpTravel, transitFrom } from './travel.js';
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, laneArcs, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, stretchMinutes, worstStretches } from './roads.js';
 import { edgeCoords, withPlayerStreets } from './playerstreets.js';
 import { mulberry32 } from './rng.js';
@@ -76,8 +77,9 @@ const STATS_MS = 1000;
 const SEED = 1;
 const PLAN_AHEAD_MIN = 360; // start planning tomorrow this long before midnight, a slice each tick
 const MAX_SLICE_MS = 12; // background jobs take what they need each tick to finish in time, up to this
+const JOB_LATE_MIN = 60; // an urgent job still not done after this many game minutes is finished at once
 const GIVE_UP_MIN = 45; // riders waiting longer than this for a train find another way
-const BIKE_DEADLINE_MIN = 120; // bike times, built once after loading, are ready this long into the game
+const BIKE_DEADLINE_MIN = 120; // bike times, built after loading and when your streets or winter clearing change, are ready this long after
 
 const CAR = MODES.indexOf('car');
 const WALK = MODES.indexOf('walk');
@@ -283,6 +285,10 @@ let flows = null;
 let occurrence = null; // {start, end, key, period, kind}
 let roadJob = null; // a job with {occ}
 let bikeJobState = null;
+let bikeDeadline = 0;
+let bikeStreets = null; // the streets bikes ride (with yours and those outside: the lanes' edges)
+let winterClearing = false; // protected lanes and trails cleared of snow (finance setting)
+let bikeParkList = []; // your bike parking: [{lon, lat, stop}] (travel.js setBikeParks)
 let walking = null; // how much walking counts, by zone (transit.js walkWeights)
 let growth = null; // developments' buildings and who has moved in (growth.js)
 const pendingDevs = new Map(); // development id → its latest totals, applied before the next day is planned
@@ -292,16 +298,24 @@ let busGraph = null; // streets buses may use, for the route tool
 let railStops = []; // rail stations and streetcar stops, where bus routes get a shared stop
 let cityRailStops = []; // of them, the city's own (the rest: stations the player built, sent with 'lines')
 let walkGraph = null; // streets for drawing walkers and cyclists
+let pathsData = null; // footpaths (paths.json), for walking on the street network (walk.js)
+let walkBase = null; // walking detours by zone on the city's own streets and paths (walk.json)
+let walkDetours = null; // and with yours
 let view = null; // {w, s, e, n, zoom}, from the map
 
 // A background job: a generator run a few steps a tick, paced to end by its deadline (game minute) with time to
 // spare: each tick earns the steps it needs, and runs them while it is under MAX_SLICE_MS. `now` finishes it;
-// an `urgent` job takes a full slice every tick whatever the speed.
+// an `urgent` job takes a full slice every tick whatever the speed, and is finished at once if it's still not done
+// JOB_LATE_MIN later. (Big networks at high speeds: a period used to end first and its job was thrown away, every
+// period, so riders never learned of the lines at all.)
 const job = (steps, total, extra) => ({ steps, total, done: 0, credit: 0, result: undefined, ...extra });
 function runJob(j, deadline, now = false) {
   if (j.result !== undefined) return true;
-  if (j.urgent) j.credit = Infinity;
-  else if (!now) {
+  if (j.urgent) {
+    j.credit = Infinity;
+    j.urgentAt ??= minute;
+    if (minute - j.urgentAt > JOB_LATE_MIN) now = true;
+  } else if (!now) {
     const perTick = Math.max(1e-6, (speed * GAME_SECONDS_PER_SECOND * TICK_MS) / 1000 / 60);
     const ticksLeft = Math.max(1, (deadline - minute) / perTick);
     j.credit += Math.max(0, (2 * (j.total - j.done)) / ticksLeft);
@@ -319,9 +333,10 @@ function runJob(j, deadline, now = false) {
 }
 
 async function boot() {
-  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside, track, streetTrack] = await Promise.all(
+  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside, track, streetTrack, footpaths, walk] = await Promise.all(
     ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json', 'outside.json',
-      'track.json', 'streettrack.json'].map(data));
+      'track.json', 'streettrack.json', 'paths.json', 'walk.json'].map(data));
+  pathsData = footpaths;
   sideTrack = streetTrack;
   markStreetLegs(rail, track);
   minute = (await clockKnown) ?? START_MINUTE;
@@ -334,14 +349,16 @@ async function boot() {
   city = buildPopulation(zones, buildings, gateways, SEED);
   city.events = events;
   walking = walkWeights(city);
+  if (walk?.zones === city.nz && walk.streets === streets.nodes.length / 2 && footpaths?.streets === walk.streets) walkBase = decodeDetours(walk.detour);
+  else console.warn('walk.json missing or built for other streets: walks are the straight line × 1.3');
+  streetsData = streets;
+  useWalkStreets();
   net = buildNetwork(rail, city.kx, city.ky, walking.at);
   railData = rail;
-  streetsData = streets;
   roads = buildRoads(playerStreets.length ? busStreets : streets, city, gateways.gateways);
   applyWorks(roads, works, city.kx, city.ky);
   busGraph = buildBusGraph(busStreets, city.kx, city.ky);
   trackGraph = buildBusGraph(streets, city.kx, city.ky, false); // track ignores one-way rules
-  walkGraph = buildStreetPaths(streets, city.kx, city.ky);
   railStops = cityRailStops = [...rail.stations.filter((s) => s.inCity !== false),
     ...rail.stops.filter((s) => s.id.startsWith('SC')).map((s) => ({ ...s, streetcar: true }))];
   // Congestion learned offline (pipeline/warm_traffic.mjs), if it was built for this street graph.
@@ -371,6 +388,7 @@ async function boot() {
   transitJob = null;
   travel = setUpTravel(city, net, bikeshare, busStreets.hubs ?? []);
   setHubStops(travel);
+  setBikeParks(travel, bikeParkList);
   travel.Z = roads.Z;
   // Where to go, from the first day: midday transit between zones, rebuilt each midday after (usePaths).
   const steps = zoneTransitJob(net, computePaths(net, kindOf(minute), 2), city.zx, city.zy);
@@ -379,7 +397,8 @@ async function boot() {
   travel.transitZone = r.value;
   setDestMethod(destMethod);
   bootMinute = minute;
-  bikeJobState = job(bikeJob(streets, city), city.nz + 16);
+  bikeStreets = busStreets;
+  startBikeJob();
   // Car times for the period the game opens in, at once; later periods are built in the background.
   occurrence = occurrenceAt(minute);
   flows = new Flows(roads.Z);
@@ -513,13 +532,14 @@ function roadRatio(kind, period) {
     F[k] = c[0] ? s[0] / c[0] : ratio[k]; // (each way: its own arcs, else the mean)
     B[k] = c[1] ? s[1] / c[1] : ratio[k];
   }
-  // A city street split by a junction of yours: the pieces are driven, routes that name the whole go at their pace.
-  const origin = busGraph.streets.origin;
-  if (origin) {
+  // A street (the city's or yours) split by a junction of yours: the pieces are driven, routes that name the whole go
+  // at their pace.
+  const whole = busGraph.streets.whole;
+  if (whole) {
     const sum = new Map();
     for (const k of roads.simEdges) {
-      const o = origin[k];
-      if (o < 0 || o === k) continue;
+      const o = whole[k];
+      if (o < 0) continue;
       const [t, f, b, m] = sum.get(o) ?? [0, 0, 0, 0];
       sum.set(o, [t + ratio[k], f + F[k], b + B[k], m + 1]);
     }
@@ -730,7 +750,36 @@ function playerGeom(g) {
   return out;
 }
 
+// Walking detours with your streets (walk.js): the city's own, with the zones near streets of yours searched again.
+function useWalkStreets() {
+  const mine = withPlayerStreets(streetsData, playerStreets);
+  walkGraph = buildStreetPaths(mine, city.kx, city.ky, pathsData); // (for drawing them)
+  if (!walkBase) return;
+  walkDetours = walkBase.slice();
+  const n0 = streetsData.nodes.length / 2;
+  const n1 = mine.nodes.length / 2;
+  if (n1 > n0) {
+    const G = buildWalkGraph(mine, pathsData, city.kx, city.ky);
+    const near = [];
+    for (let z = 0; z < city.nz; z++) {
+      for (let i = n0; i < n1; i++) {
+        if (Math.hypot(G.x[i] - city.zx[z], G.y[i] - city.zy[z]) < FAR_M) { near.push(z); break; }
+      }
+    }
+    const steps = walkDetourJob(G, city.zx, city.zy, walkDetours, near);
+    while (!steps.next().done);
+  }
+  setWalkDetours(walkDetours, walking.zoneAt);
+}
+
+// Bike times on your streets, lanes and car-free streets, in the background (the last ones are used until then).
+function startBikeJob() {
+  bikeJobState = job(bikeJob(bikeStreets, city, lanes, winterClearing), city.nz + 16);
+  bikeDeadline = minute + BIKE_DEADLINE_MIN;
+}
+
 function rebuildStreets() {
+  useWalkStreets();
   const full = withPlayerStreets(withOutside(streetsData, outsideData), playerStreets);
   busGraph = buildBusGraph(full, city.kx, city.ky);
   net.streets = { len: full.edges.len, kmh: full.edges.kmh, a: full.edges.a, b: full.edges.b };
@@ -738,6 +787,8 @@ function rebuildStreets() {
   applyGrades(net.signals, full, playerStreets.filter((s) => s.type === 'grade'));
   applyPriority(net.signals, full, playerStreets.filter((s) => s.type === 'priority'));
   lanes = laneState(full.edges, playerStreets, full.origin);
+  bikeStreets = full;
+  startBikeJob();
   transitCache.clear();
   postMessage({ type: 'signals', signals: signalsForMap(net.signals) });
   const old = roads;
@@ -778,7 +829,7 @@ function roadTick() {
     if (!roadJob) startRoadJob(occurrenceAt(occurrence.end));
     finishRoadJob(false);
   }
-  if (bikeJobState && runJob(bikeJobState, bootMinute + BIKE_DEADLINE_MIN)) {
+  if (bikeJobState && runJob(bikeJobState, bikeDeadline)) {
     travel.bikeSkim = bikeJobState.result;
     bikeJobState = null;
   }
@@ -843,7 +894,7 @@ function setDestMethod(method) {
 function setLines(defs, suspend) {
   const { added, retired } = setPlayerLines(net, withStreets(defs), suspend);
   if (net.signals?.priority?.size) refreshPriority(); // (more or fewer buses calling for priority)
-  if (travel) setHubStops(travel);
+  if (travel) { setHubStops(travel); setBikeParks(travel, bikeParkList); }
   trains.start(minute, added);
   for (const r of trains.retire(retired)) reroute(r, minute);
   startTransitJob(transitOcc, true);
@@ -858,7 +909,7 @@ const PROJECT_CAP = 240; // generalized minutes past which there's no transit pa
 // weight], …] at each end), in order (from × to): a cost or -1 for none.
 function pairCosts(n, search, p) {
   const out = [];
-  const walkCost = (x, y) => (n.walkAt(x, y) * DETOUR) / WALK_M_PER_MIN; // a metre's walk there
+  const walkCost = (x, y) => n.walkAt(x, y) / WALK_M_PER_MIN; // a metre walked there (stopsNear: metres walked)
   for (const [fx, fy] of p.from) {
     const A = stopsNear(n, fx * n.kx, fy * n.ky);
     const wa = walkCost(fx * n.kx, fy * n.ky);
@@ -916,6 +967,7 @@ function tick() {
     week.length = Math.min(week.length, 7);
     countRiders(); // the day's counts start again from 0
     trains.newDay();
+    for (const p of travel.bikeParks) p.peak = p.used;
     if (counted) for (const c of Object.values(counted)) c.fill(0);
   }
   roadTick();
@@ -1036,7 +1088,7 @@ function nextLeg(trip, time) {
       l = trip.legs[trip.leg] = { ...l };
       if (prev?.ride) [l.fx, l.fy] = trip.offAt ?? platform(prev, prev.to);
       if (next?.ride) [l.tx, l.ty] = platform(next, next.from);
-      if (l.mode === WALK) l.min = (DETOUR * Math.hypot((l.tx - l.fx) * net.kx, (l.ty - l.fy) * net.ky)) / WALK_M_PER_MIN;
+      if (l.mode === WALK) l.min = walkMetres(l.fx * net.kx, l.fy * net.ky, l.tx * net.kx, l.ty * net.ky) / WALK_M_PER_MIN;
     }
     trip.offAt = null;
     trip.t0 = time;
@@ -1875,6 +1927,12 @@ onmessage = (e) => {
   const m = e.data;
   if (m.type === 'clock') clockSet(m.minute);
   if (m.type === 'trafficWatch') watched = m.list;
+  if (m.type === 'bikeParks') { bikeParkList = m.list; if (travel) setBikeParks(travel, bikeParkList); }
+  if (m.type === 'bikeParkUse' && travel) {
+    const p = travel.bikeParks.find((q) => q.ids.includes(m.id));
+    if (p) postMessage({ type: 'bikeParkUse', id: m.id, used: p.used * K, peak: p.peak * K, spaces: p.room * K });
+  }
+  if (m.type === 'winterClearing' && winterClearing !== !!m.on) { winterClearing = !!m.on; if (booted) startBikeJob(); }
   if (m.type === 'streets') {
     const changed = JSON.stringify(m.list) !== JSON.stringify(playerStreets);
     playerStreets = m.list;
@@ -1988,6 +2046,35 @@ onmessage = (e) => {
     }
     postMessage({ type: 'building', req: m.req, residents: Math.max(0, Math.round(res - K * Math.max(0, homes0 - homes))),
       jobs: Math.max(0, Math.round(jobs - K * Math.max(0, workers0 - workers))), students: study * K, cats: [...cats] });
+  }
+  // The zone panel: who lives in developments' homes now (ids), with where they came from (growth.js counts).
+  if (m.type === 'devPeople' && city && growth) {
+    const A = city.agents;
+    const at = new Set();
+    const from = new Map();
+    let returned = 0;
+    let newcomers = 0;
+    for (const id of m.ids) {
+      const s = growth.devs.get(id);
+      if (!s || s.use === 'school') continue;
+      at.add(s.b);
+      for (const [z, n] of s.from) from.set(z, (from.get(z) ?? 0) + n);
+      returned += s.returned;
+      newcomers += s.newcomers;
+    }
+    let n = 0, kids = 0, seniors = 0, low = 0, adults = 0, car = 0, bike = 0, work = 0;
+    for (let i = 0; i < A.n; i++) {
+      if (!at.has(A.home[i])) continue;
+      n++;
+      if (A.age[i] <= 1) kids++;
+      if (A.age[i] === 5) seniors++;
+      if (A.lowIncome[i]) low++;
+      if (A.bike[i]) bike++;
+      if (A.age[i] >= 3) { adults++; if (A.car[i]) car++; }
+      if (A.role[i] === 1 || A.role[i] === 4) work++;
+    }
+    postMessage({ type: 'devPeople', req: m.req, n, kids, seniors, low, adults, car, bike, work, returned, newcomers,
+      from: [...from].sort((a, b) => b[1] - a[1]) });
   }
   if (m.type === 'place' && busGraph)postMessage({ type: 'place', req: m.req, name: placeName(busGraph, m.lon, m.lat, m.bearing) });
   if (m.type === 'route' && busGraph) {

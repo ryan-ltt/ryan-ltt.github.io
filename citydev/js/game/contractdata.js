@@ -178,6 +178,12 @@ export const STANDING = {
     buslane: { drivers: -1, community: 0.5 },
     parking: { drivers: -0.4, community: 0.3 },
     transit: { drivers: -3, community: 1 },
+    // (M7 stage 3) A road diet costs drivers a lane; a lane from parking costs them less; paint, little; a car-free
+    // street, as a transit-only one. Community groups like them all.
+    diet: { drivers: -1, community: 0.6 },
+    bikeParking: { drivers: -0.4, community: 0.5 },
+    painted: { drivers: -0.1, community: 0.3 },
+    carfree: { drivers: -3, community: 1.5 },
     max: 8,
   },
   slotsPer: 3, // one more contract slot for each this many completed…

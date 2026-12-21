@@ -34,7 +34,7 @@ const DARK = {
   '#3b2f22': '#e8dccb', // a picked zone's outline, a contract's route
   // streets lane by lane, up close (lanes.js)
   '#ece3d4': '#34302a', '#c8bfae': '#3f3a33', '#b8af9d': '#4a443c', '#df9286': '#7c3f37', '#8cc091': '#3e6a44',
-  '#fbf9f4': '#8e8578', '#e2b43c': '#b38c2c', '#bfb6a5': '#433d36',
+  '#fbf9f4': '#8e8578', '#dcc49c': '#66583f', '#e2b43c': '#b38c2c', '#bfb6a5': '#433d36',
   '#bdb4a3': '#4c463e', '#aaa294': '#38332d', '#8a8377': '#9a9184', '#e6ddcc': '#57514a', '#e8c14a': '#b8902e',
   // the sky in 3D (main.js)
   '#cfe0ea': '#161d27',

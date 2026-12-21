@@ -6,7 +6,8 @@
 // nothing already there moves. A street is a run of points; each point is a node of its own, or joins an existing
 // node (`joins[i]`: a city street node's index, or "S3:2", point 2 of your street S3, opened before it), or makes a
 // junction partway along a city street ("k123@0.41": edge 123, 41% of the way from its first node; on a divided road
-// both carriageways, "k123@0.41|k456@0.6", joined by a short link). That street is
+// both carriageways, "k123@0.41|k456@0.6", joined by a short link) or along a stretch of yours ("S3:2@0.5": halfway
+// from S3's point 2 to 3; 2026-12-21). That street is
 // not renumbered (saved routes name it): its two pieces either side of the junction are added with your street, and
 // the roads drive the pieces instead of the whole (`skip`); the whole stays in the graph for routes that use it.
 
@@ -19,6 +20,9 @@ export const STREET_KINDS = {
     note: 'A through street, a lane each way and turn lanes: buses run well on it and drivers use it to cross the area.' },
   arterial: { label: 'Arterial', cls: 'secondary', lanes: 2, kmh: 50, cap: 1400, perKm: 45e6, daysPerKm: 8,
     note: 'Two lanes each way with signals: carries traffic across the city, and the buses that run with it.' },
+  // (M7 stage 3) for walking and cycling only: cars and buses can't use it (a trail).
+  path: { label: 'Path', cls: 'trail', lanes: 0, kmh: 0, cap: 0, perKm: 2e6, daysPerKm: 3, bike: 4,
+    note: 'A paved path for walking and cycling, closed to cars and buses: a cut-through between streets, a way across a park or a ravine, a bridge over a rail line. Walks and rides that can use it get shorter.' },
   // (M7 stage 1 part 2) one-way, from its first point to its last; it may join a highway partway along.
   ramp: { label: 'Ramp', cls: 'motorway', lanes: 1, kmh: 60, cap: 1500, perKm: 40e6, daysPerKm: 60, oneway: 1,
     note: 'A one-way lane on or off a highway, drawn from where its traffic comes from: it may join the highway partway along, running the same way as the highway’s traffic there, and bridges any street it passes over.' },
@@ -82,9 +86,10 @@ export function edgeCoords(g, k) {
 // base: a street graph (streets.json, or with outside.json's streets: busroutes.js withOutside). list: your opened
 // streets in order, [{id, type, name, pts: [[lon, lat]], joins: [node | "S3:2" | null]}]. The result marks the
 // streets outside the city and the city streets split by a junction of yours (`skip`) for the roads, where yours
-// start (`playerFrom`), and the city street each edge is (a piece of) (`origin`, -1 for yours).
+// start (`playerFrom`), the city street each edge is (a piece of) (`origin`, -1 for yours), and the street, the city's
+// or yours, that each piece is of (`whole`, -1 for one not split).
 // Plans of kind 'street' that build no street of their own.
-const NOT_BUILT = new Set(['widen', 'grade', 'buslane', 'transit', 'priority']);
+const NOT_BUILT = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree']);
 
 export function withPlayerStreets(base, list) {
   const B = base.edges;
@@ -109,10 +114,15 @@ export function withPlayerStreets(base, list) {
   const nodeOf = new Map(); // "S3:2" → node
   const split = new Set(); // edges replaced (for the roads) by their pieces
   const origin = []; // of each added edge
-  // A city street's pieces so far, [{t0, t1, e (the edge), line (ints)}], cut at t: the junction's node.
+  const whole = []; // and the street it is a piece of, the city's or yours (-1: a whole one)
+  // A street's pieces so far (a city street's, or a stretch of yours: segEdge), [{t0, t1, e (the edge), line
+  // (ints)}], cut at t: the junction's node.
   const pieces = new Map();
+  const segEdge = new Map(); // "S3:2" → the edge of your street S3 from its point 2 to 3
+  const lineOf = (k) => (k < nB ? edgeCoords(base, k).map(([x, y]) => [Math.round(x * 1e5), Math.round(y * 1e5)])
+    : [edges.a[k], edges.b[k]].map((n) => [nodes[2 * n], nodes[2 * n + 1]]));
   const cut = (k, t) => {
-    if (!pieces.has(k)) pieces.set(k, [{ t0: 0, t1: 1, e: k, line: edgeCoords(base, k).map(([x, y]) => [Math.round(x * 1e5), Math.round(y * 1e5)]) }]);
+    if (!pieces.has(k)) pieces.set(k, [{ t0: 0, t1: 1, e: k, line: lineOf(k) }]);
     const ps = pieces.get(k);
     const i = ps.findIndex((p) => t > p.t0 && t < p.t1);
     if (i < 0) { const p = ps.find((q) => Math.abs(q.t1 - t) < 1e-9); return edges.b[p.e]; } // (cut there already)
@@ -137,7 +147,8 @@ export function withPlayerStreets(base, list) {
       const g = [];
       for (let q = 1; q < line.length - 1; q++) g.push(line[q][0] - line[q - 1][0], line[q][1] - line[q - 1][1]);
       geom.push(g);
-      origin.push(k);
+      origin.push(k < nB ? k : origin[k - nB]);
+      whole.push(k);
       return { t0, t1, e: edges.a.length - 1, line };
     };
     split.add(p.e);
@@ -149,13 +160,15 @@ export function withPlayerStreets(base, list) {
     const K = STREET_KINDS[s.type] ?? STREET_KINDS.local;
     const cls = base.classes.indexOf(K.cls);
     const name = nameOf(s.name);
-    const link = (a, b) => { // a street of yours between two nodes (unless they are one)
-      if (a === b) return;
+    const link = (a, b) => { // a street of yours between two nodes (unless they are one): the edge, or -1
+      if (a === b) return -1;
       const len = Math.hypot((nodes[2 * b] - nodes[2 * a]) / 1e5 * KX, (nodes[2 * b + 1] - nodes[2 * a + 1]) / 1e5 * KY);
-      const row = { a, b, len: Math.max(1, Math.round(len)), cls, lanes: K.lanes, kmh: K.kmh, cap: K.cap, oneway: K.oneway ?? 0, name, bike: 0 };
+      const row = { a, b, len: Math.max(1, Math.round(len)), cls, lanes: K.lanes, kmh: K.kmh, cap: K.cap, oneway: K.oneway ?? 0, name, bike: K.bike ?? 0 };
       for (const f of Object.keys(edges)) edges[f].push(row[f] ?? 0);
       geom.push([]);
       origin.push(-1);
+      whole.push(-1);
+      return edges.a.length - 1;
     };
     const both = new Map(); // a point on a divided road: the junction on each carriageway
     const ids = s.pts.map(([lon, lat], i) => {
@@ -169,6 +182,7 @@ export function withPlayerStreets(base, list) {
         for (const n of ends.slice(1)) link(id, n); // the other carriageway, across the median
         both.set(i, ends);
       } else if (typeof j === 'string' && nodeOf.has(j)) id = nodeOf.get(j);
+      else if (typeof j === 'string' && segEdge.has(j.split('@')[0])) id = cut(segEdge.get(j.split('@')[0]), Number(j.split('@')[1]));
       else { nodes.push(Math.round(lon * 1e5), Math.round(lat * 1e5)); id = nodes.length / 2 - 1; }
       nodeOf.set(`${s.id}:${i}`, id);
       return id;
@@ -180,11 +194,15 @@ export function withPlayerStreets(base, list) {
       const d = (n) => Math.hypot((nodes[2 * n] / 1e5 - x) * KX, (nodes[2 * n + 1] / 1e5 - y) * KY);
       return opts.reduce((a, b) => (d(b) < d(a) ? b : a));
     };
-    for (let i = 1; i < ids.length; i++) link(nearest(i - 1, i), nearest(i, i - 1));
+    for (let i = 1; i < ids.length; i++) {
+      const e = link(nearest(i - 1, i), nearest(i, i - 1));
+      if (e >= 0) segEdge.set(`${s.id}:${i - 1}`, e);
+    }
   }
   const n = edges.a.length;
   const from = Int32Array.from({ length: n }, (_, k) => (k < nB ? k : origin[k - nB]));
   const busOnly = base.busOnly ? Uint8Array.from({ length: n }, (_, k) => (from[k] >= 0 ? base.busOnly[from[k]] : 0)) : undefined;
   const skip = Uint8Array.from({ length: n }, (_, k) => ((k >= cityEdges && k < nB) || split.has(k) ? 1 : 0));
-  return { ...base, nodes, edges, geom, names, busOnly, skip, playerFrom: nB, origin: from };
+  return { ...base, nodes, edges, geom, names, busOnly, skip, playerFrom: nB, origin: from,
+    whole: Int32Array.from({ length: n }, (_, k) => (k < nB ? -1 : whole[k - nB])) };
 }

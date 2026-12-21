@@ -6,7 +6,7 @@
 // ACCESS.reach[0] generalized minutes (weighted as riders weigh them: transit.js WEIGHT), fading to none at
 // ACCESS.reach[1]; walking the whole way counts too. Run as a background job (worker 'access'), a few zones a step.
 
-import { DETOUR, pathSearch, SERVICE_PERIODS, stopsNear, WALK_M_PER_MIN, WEIGHT } from './transit.js';
+import { pathSearch, SERVICE_PERIODS, stopsNear, WALK_M_PER_MIN, walkMetres, WEIGHT } from './transit.js';
 
 export const ACCESS = {
   reach: [30, 75], // generalized minutes: jobs count fully within the first, fading to none at the second
@@ -71,15 +71,21 @@ export function* accessJob(net, city, jobs, walkW, centres = []) {
   const frequentM = new Float32Array(nz);
   const rapidM = new Float32Array(nz);
   // Walk costs to and from each zone's nearby stops.
-  const walkCost = (z, m) => (walkW[z] * DETOUR * m) / WALK_M_PER_MIN;
+  const walkCost = (z, m) => (walkW[z] * m) / WALK_M_PER_MIN; // m: metres walked
+  // (a walk too long to count, for reach or the last job-centre bin, isn't worked out: walked is never under straight)
+  const WALK_FAR_M = Math.max(ACCESS.reach[1] / Math.min(WEIGHT.walk, WEIGHT.walkDense), ACCESS.bins * ACCESS.binMin) * WALK_M_PER_MIN;
+  const walkTo = (z, y) => {
+    const m = Math.hypot(city.zx[y] - city.zx[z], city.zy[y] - city.zy[z]);
+    return m > WALK_FAR_M ? Infinity : walkMetres(city.zx[z], city.zy[z], city.zx[y], city.zy[y], z, y);
+  };
   const ends = new Array(nz);
   const endsM = new Array(nz); // in clock minutes
   for (let z = 0; z < nz; z++) {
     frequentM[z] = nearFrequent(city.zx[z], city.zy[z]);
     rapidM[z] = nearRapid(city.zx[z], city.zy[z]);
-    const near = stopsNear(net, city.zx[z], city.zy[z]);
+    const near = stopsNear(net, city.zx[z], city.zy[z], z);
     ends[z] = near.map(([s, m]) => [s, walkCost(z, m)]);
-    endsM[z] = near.map(([s, m]) => [s, (DETOUR * m) / WALK_M_PER_MIN]);
+    endsM[z] = near.map(([s, m]) => [s, m / WALK_M_PER_MIN]);
   }
   const { bins, binMin } = ACCESS;
   const toCentres = new Float32Array(centres.length * bins);
@@ -96,7 +102,7 @@ export function* accessJob(net, city, jobs, walkW, centres = []) {
     let n = 0;
     for (let y = 0; y < nz; y++) {
       if (!jobs[y]) continue;
-      let c = walkCost(z, Math.hypot(city.zx[y] - city.zx[z], city.zy[y] - city.zy[z]));
+      let c = walkCost(z, walkTo(z, y));
       if (cur) for (const [b, w] of ends[y]) c = Math.min(c, cur[b] + w - WEIGHT.transfer);
       if (c < hi) n += c <= lo ? jobs[y] : (jobs[y] * (hi - c)) / (hi - lo);
     }
@@ -106,7 +112,7 @@ export function* accessJob(net, city, jobs, walkW, centres = []) {
       centres.forEach((core, k) => {
         let best = Infinity;
         for (const y of core) {
-          let c = (DETOUR * Math.hypot(city.zx[y] - city.zx[z], city.zy[y] - city.zy[z])) / WALK_M_PER_MIN;
+          let c = walkTo(z, y) / WALK_M_PER_MIN;
           if (cm) for (const [b, w] of endsM[y]) c = Math.min(c, cm[b] + w);
           best = Math.min(best, c);
         }

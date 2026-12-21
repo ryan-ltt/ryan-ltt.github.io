@@ -27,11 +27,12 @@ export const ECONOMY = {
   stationYear: { subway: 3e6, lrt: 1e6, regional: 1.5e6, streetcar: 0.1e6 }, // upkeep per in-city station
   busYear: 25e3, // per bus owned: storage, insurance, upkeep not tied to hours
   busPrice: { standard: 1.0e6, articulated: 1.4e6 },
+  clearKmYear: 12e3, // winter clearing (M7 stage 3): a year, per km of protected lane or trail kept clear of snow
 };
 
 // Cost groups shown in the books, in order.
 export const GROUPS = [['rapid', 'Subway and LRT'], ['streetcar', 'Streetcars'], ['regional', 'GO and UP Express'],
-  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet'], ['agency', 'In-house team']];
+  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet'], ['agency', 'In-house team'], ['streets', 'Winter clearing']];
 
 export class Finance {
   // rail: rail.json (for line modes and stations); routeOf(id): the player's route with that id, or null.
@@ -51,6 +52,8 @@ export class Finance {
     this.invested = 0; // your shares of partnership developments' cost since the last booked day
     this.fares = normalizeFares(DEFAULT_FARES); // the fare policy in effect (SPEC §8.1)…
     this.pendingFares = null; // …and one waiting for midnight
+    this.winterClearing = false; // protected bike lanes and trails cleared of snow (M7 stage 3)…
+    this.clearKm = 0; // …this many km of them (set by main)
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
       if (saved) {
@@ -58,6 +61,7 @@ export class Finance {
         Object.assign(this.fleet, saved.fleet);
         if (saved.fares) this.fares = normalizeFares(saved.fares);
         if (saved.pendingFares) this.pendingFares = normalizeFares(saved.pendingFares);
+        this.winterClearing = !!saved.winterClearing;
       }
     } catch (e) {
       console.warn('Could not read the saved finances', e);
@@ -76,7 +80,7 @@ export class Finance {
   save() {
     try {
       localStorage.setItem(KEY, JSON.stringify({ version: 1, cash: this.cash, fleet: this.fleet, fares: this.fares,
-        pendingFares: this.pendingFares }));
+        pendingFares: this.pendingFares, winterClearing: this.winterClearing }));
     } catch (e) {
       console.warn('Could not save the finances', e);
     }
@@ -107,6 +111,7 @@ export class Finance {
     const buses = Object.values(this.fleet).reduce((a, b) => a + b, 0);
     costs.upkeep = (this.stationsYear + (this.newStationsYear ?? 0) + buses * ECONOMY.busYear) / 28;
     costs.agency = (this.teamYear?.() ?? 0) / 28; // the in-house team's salaries (team.js), set by main
+    costs.streets = this.winterClearing ? (this.clearKm * ECONOMY.clearKmYear) / 28 : 0;
     const fares = m.fares * S;
     const subsidy = m.trips * ECONOMY.subsidyPerTrip * (this.subsidyScale ?? 1) * S; // × City standing (stage 5)
     const cost = Object.values(costs).reduce((a, b) => a + b, 0);

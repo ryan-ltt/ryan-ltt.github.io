@@ -312,6 +312,9 @@ dl.fin .cash-big { font-size: 17px; font-weight: 900; }
 .fin-cards span { display: block; font-size: 11px; color: var(--ink-soft); font-weight: 700; }
 .fin-cards b { display: block; font-size: 16px; font-weight: 900; font-variant-numeric: tabular-nums; }
 .fin-cards b.neg { color: var(--bad); }
+.fin-switch { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin: 10px 2px; font-size: 12px; line-height: 1.35; }
+.fin-switch button { flex: none; min-width: 48px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line, #ccc); background: var(--card); color: var(--ink); font-weight: 800; cursor: pointer; }
+.fin-switch button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--card); }
 .fin-cards small { font-size: 11px; color: var(--ink-soft); }
 table.books { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; margin: 0 0 8px; }
 table.books th, table.books td { padding: 2px 0 2px 6px; text-align: right; }
