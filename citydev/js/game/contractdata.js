@@ -70,7 +70,10 @@ export const DEVS = {
   // Public housing (Build → Public housing, player's ask 2026-12-19): your own homes within `radiusM` of a subway
   // or LRT station, no contract. No developer pays in: you pay `pay` × the cost (public builders pay more) and keep
   // all the rent, at the lower `rentYield` of public housing.
-  public: { radiusM: 500, pay: 1.2, rentYield: 0.03, budget: 200e6 },
+  // A GO or UP Express station counts too where its trains (all its lines together, each way) run at least `goTph`
+  // an hour in every weekday hour of `goHours` (every 15 min, 7am to 7pm: today only UP Express; GO lines get there
+  // with your timetable). Player's ask 2026-12-21.
+  public: { radiusM: 500, pay: 1.2, rentYield: 0.03, budget: 200e6, goTph: 4, goHours: [7, 19] },
 };
 
 // A development's site cleared of homes (sim/growth.js): Community standing −1 per `perPoint` residents displaced (to

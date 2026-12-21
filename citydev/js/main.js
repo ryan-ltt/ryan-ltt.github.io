@@ -212,6 +212,7 @@ async function boot() {
   window.citydev.landValue = landValue;
   let builtStations = []; // [lon, lat] of stations you built (new lines, extensions, infill), for value capture
   let builtRapid = []; // the subway and LRT ones: {name, lon, lat}
+  let builtGo = []; // the GO ones (infill stations): {name, lon, lat, lines}
   // Developments (M6 stage 2): new homes and workplaces filling with people; until contracts make them (stage 4),
   // citydev.developments.add({name, lon, lat, use, homes, jobs, buildDays}) places one for testing.
   const developments = new Developments(zones, {
@@ -650,7 +651,7 @@ async function boot() {
     drawDevelopments(map, developments.list);
     setDesignHandles(map, null);
     panel.innerHTML = `<button class="close back">Back</button><h2>${esc(c.title)}</h2><div class="kind">Pick the site</div>
-      <p class="note">Click inside the purple area, within ${c.own ? `${DEVS.public.radiusM} m of a subway or LRT station`
+      <p class="note">Click inside the purple area, within ${c.own ? `${DEVS.public.radiusM} m of a subway, LRT or frequent GO station (every 15 min, 7am to 7pm)`
         : `${DEVS.partner.radiusM} m of ${esc(c.stations.join(', '))}`}. The lot faces the nearest street; a click on a parking lot
       (grey, P) builds on it. Towers suit a station best; the better the transit, the faster it fills.</p>`;
     panel.hidden = false;
@@ -670,11 +671,21 @@ async function boot() {
     pickHint();
   };
   // Public housing (DEVS.public): a site pick with no contract, within radiusM of a subway or LRT station (the city's,
-  // or one on a line you built). The purple area is the zones round them; the distance is what counts.
+  // or one on a line you built), or a GO or UP Express station whose trains run often enough (goFrequent). The purple
+  // area is the zones round them; the distance is what counts.
+  const goFrequent = (ids) => {
+    const P = DEVS.public;
+    const byLine = ids.map((id) => { const s = serviceOf(id); return s?.go ? goTph(s.native, s.custom, s.cap).weekday : linesById[id]?.tripsPerHour?.weekday ?? []; });
+    for (let h = P.goHours[0]; h < P.goHours[1]; h++) if (byLine.reduce((t, w) => t + (w[h] ?? 0), 0) < P.goTph) return false;
+    return true;
+  };
   const startHousing = () => {
     const rapid = new Set(rail.lines.filter((l) => l.mode === 'subway' || l.mode === 'lrt').map((l) => l.id));
-    const sts = rail.stations.filter((s) => s.inCity && s.lines.some((id) => rapid.has(id))).map((s) => [s.name, s.lon, s.lat]);
+    const go = new Set(rail.lines.filter((l) => l.mode === 'regional').map((l) => l.id));
+    const sts = rail.stations.filter((s) => s.inCity && (s.lines.some((id) => rapid.has(id)) || goFrequent(s.lines.filter((id) => go.has(id)))))
+      .map((s) => [s.name, s.lon, s.lat]);
     for (const d of builtRapid) sts.push([d.name, d.lon, d.lat]);
+    for (const d of builtGo) if (goFrequent(d.lines)) sts.push([d.name, d.lon, d.lat]);
     const R = DEVS.public.radiusM;
     const mOf = (lon, lat) => Math.min(...sts.map(([, x, y]) => Math.hypot((x - lon) * zones.hex.kx, (y - lat) * zones.hex.ky)));
     const near = zones.lon.map((_, z) => z).filter((z) => mOf(zones.lon[z], zones.lat[z]) <= R + 150);
@@ -829,7 +840,7 @@ async function boot() {
     const ok = p.c.within ? p.c.within(lon, lat) : p.c.zones.includes(developments.zoneOf(lon, lat));
     if (!ok) {
       p.site.frame = frame0;
-      toasts.show({ text: p.c.own ? `Keep it within ${DEVS.public.radiusM} m of a subway or LRT station.` : 'Keep it inside the purple area, near the stations.', tone: 'warn' });
+      toasts.show({ text: p.c.own ? `Keep it within ${DEVS.public.radiusM} m of a subway, LRT or frequent GO station.` : 'Keep it inside the purple area, near the stations.', tone: 'warn' });
       renderDesign();
       return;
     }
@@ -897,7 +908,7 @@ async function boot() {
     const { lng, lat } = e.lngLat;
     const ok = (x, y) => (p.c.within ? p.c.within(x, y) : p.c.zones.includes(developments.zoneOf(x, y)));
     if (!ok(lng, lat)) {
-      toasts.show({ text: p.c.own ? `Pick a spot within ${DEVS.public.radiusM} m of a subway or LRT station.` : 'Pick a spot inside the purple area, near the stations.', tone: 'warn' });
+      toasts.show({ text: p.c.own ? `Pick a spot within ${DEVS.public.radiusM} m of a subway, LRT or frequent GO station.` : 'Pick a spot inside the purple area, near the stations.', tone: 'warn' });
       return;
     }
     // On a parking lot: the site is the lot's middle (if that is still in the area), and the lot is recorded.
@@ -1805,6 +1816,7 @@ async function boot() {
     finance.newStationsYear = upkeep;
     builtStations = extra.map((d) => [d.lon, d.lat]);
     builtRapid = extra.filter((d) => d.mode === 'subway' || d.mode === 'lrt'); // (public housing can go by them)
+    builtGo = extra.filter((d) => d.mode === 'regional'); // (and by these, if their trains are frequent)
     setRailTrack([...cityRail, ...ownRail()]); // development lots keep off your opened track too
     planCtx.stations = [...ctxStations, ...[...extra, ...stops].filter((d) => !ctxStations.some((c) => c.id === d.id))];
     // Stations you built and opened, not joined to another: a bus route drawn past one stops there (worker railStops).
