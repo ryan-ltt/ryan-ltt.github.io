@@ -265,6 +265,7 @@ export class Arcs {
 
   check() {
     const C = this.C;
+    this.catchUp();
     for (const [id, s] of Object.entries(this.state)) {
       if (s.status === 'dormant' && --s.dormantFor <= 0) s.status = 'idle';
       if (s.status === 'active' && s.wait !== undefined) this.issue(id); // a step still waiting for its contracts
@@ -669,6 +670,7 @@ export class Arcs {
     const e = h?.contracts.find((x) => x.id === c.id);
     if (!e || s.status !== 'active') return;
     e.outcome = outcome === 'completed' ? (this.closed(c) >= ARCS.strong ? 'strong' : 'met') : outcome;
+    this.save(); // (at once: the contracts are saved as they end, and a reload before the weekly check lost this)
     if (h.contracts.some((x) => x.outcome === null)) return;
     const graded = h.contracts.filter((x) => x.outcome !== 'withdrawn');
     // Nothing taken from the arc's first offer: it goes dormant.
@@ -694,6 +696,21 @@ export class Arcs {
   }
 
   gradeOf(outcome) { return outcome === 'strong' || outcome === 'met' ? outcome : 'poor'; }
+
+  // A step's contracts that ended without the arc hearing (arcs and contracts are saved apart): told again from the
+  // contracts' own record, on load and at each weekly check.
+  catchUp() {
+    for (const s of Object.values(this.state)) {
+      if (s.status !== 'active') continue;
+      const h = s.history.at(-1);
+      for (const e of h?.contracts ?? []) {
+        if (e.outcome !== null) continue;
+        const c = this.C.done.find((x) => x.id === e.id);
+        if (c) this.resolved(c, c.status === 'completed' ? 'completed' : c.why === 'abandoned' ? 'abandoned' : 'failed');
+        if (s.status !== 'active' || s.history.at(-1) !== h) break; // graded: the next step has begun
+      }
+    }
+  }
 
   // How much of the gap from start to target a completed contract closed over the days it held (1 = the target).
   closed(c) {
