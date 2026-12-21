@@ -593,58 +593,41 @@ export function drawDevelopments(map, all) {
   hideCleared(map);
 }
 
-// The city's buildings on cleared lots, by id, gathered from what the map draws whenever a cleared lot is in view,
-// and kept for each lot (a design preview moving away gives its buildings back). A building goes when most of its
-// corners are on the lot.
-const cleared = { list: [], byLot: new Map(), applied: '', base: null, timer: 0, hooked: false };
+// The city's buildings on cleared lots, by id, found in the building tiles by lotworker.js, once a lot, and kept for
+// each lot (a design preview moving away gives its buildings back).
+const cleared = { list: [], byLot: new Map(), applied: '', base: null, worker: null }; // byLot: key -> [ids], null while looked up
 const lotKey = (d) => { const f = frameOf(d); const l = d.massing.lot; return `${d.id}|${f.lon}|${f.lat}|${l.x0}|${l.x1}|${l.y1}`; };
 function hideCleared(map) {
-  if (!cleared.hooked) {
-    cleared.hooked = true;
-    const later = () => {
-      if (!cleared.list.length) return;
-      clearTimeout(cleared.timer);
-      cleared.timer = setTimeout(() => hideCleared(map), 300);
-    };
-    map.on('moveend', later);
-    map.on('sourcedata', (e) => { if (e.sourceId === 'city' && e.isSourceLoaded) later(); });
-  }
-  const layer = map.getLayoutProperty('buildings-3d', 'visibility') === 'visible' ? 'buildings-3d' : 'building';
-  const canLook = map.getLayer(layer) && map.getZoom() >= 13;
-  const canvas = map.getCanvas();
   const keys = new Set();
+  const ask = [];
   for (const d of cleared.list) {
     const key = lotKey(d);
     keys.add(key);
-    if (!cleared.byLot.has(key)) cleared.byLot.set(key, new Set());
-    if (!canLook) continue;
-    const ids = cleared.byLot.get(key);
+    if (cleared.byLot.has(key)) continue;
+    cleared.byLot.set(key, null);
     const f = frameOf(d);
-    const kx = mLon(f.lat);
-    const { lot } = d.massing;
-    const corners = [[lot.x0, lot.y0], [lot.x1, lot.y0], [lot.x1, lot.y1], [lot.x0, lot.y1]].map(([x, y]) => map.project(toMap(f, x, y)));
-    const xs = corners.map((p) => p.x);
-    const ys = corners.map((p) => p.y);
-    const box = [[Math.max(0, Math.min(...xs)), Math.max(0, Math.min(...ys))], [Math.min(canvas.clientWidth, Math.max(...xs)), Math.min(canvas.clientHeight, Math.max(...ys))]];
-    if (box[0][0] >= box[1][0] || box[0][1] >= box[1][1]) continue; // off screen
-    const onLot = ([lon, lat]) => {
-      const ex = (lon - f.lon) * kx;
-      const ey = (lat - f.lat) * M_LAT;
-      const x = ex * f.ux + ey * f.uy;
-      const y = ex * f.vx + ey * f.vy;
-      return x >= lot.x0 && x <= lot.x1 && y >= lot.y0 && y <= lot.y1;
-    };
-    for (const ft of map.queryRenderedFeatures(box, { layers: [layer] })) {
-      if (ft.id == null || ids.has(ft.id)) continue;
-      const rings = ft.geometry.type === 'Polygon' ? [ft.geometry.coordinates[0]] : ft.geometry.coordinates.map((poly) => poly[0]);
-      let on = 0;
-      let all = 0;
-      for (const r of rings) for (const pt of r) { all++; if (onLot(pt)) on++; }
-      if (all && on / all > 0.5) ids.add(ft.id);
-    }
+    const { x0, y0, x1, y1 } = d.massing.lot;
+    ask.push({ key, lon: f.lon, lat: f.lat, kx: mLon(f.lat), ky: M_LAT, ux: f.ux, uy: f.uy, vx: f.vx, vy: f.vy, x0, y0, x1, y1 });
   }
   for (const k of cleared.byLot.keys()) if (!keys.has(k)) cleared.byLot.delete(k);
-  const hidden = [...new Set([...cleared.byLot.values()].flatMap((x) => [...x]))].sort((a, b) => a - b);
+  if (ask.length) {
+    if (!cleared.worker) {
+      cleared.worker = new Worker(new URL('./lotworker.js', import.meta.url), { type: 'module' });
+      cleared.worker.onmessage = ({ data }) => {
+        for (const [k, ids] of data.found) if (cleared.byLot.has(k)) cleared.byLot.set(k, ids);
+        applyCleared(map);
+      };
+    }
+    cleared.worker.postMessage({ url: new URL('data/toronto/buildings/', location.href).href, lots: ask });
+  }
+  applyCleared(map);
+}
+
+// Changing a filter makes the map read all its building tiles again, so it waits until every lot is looked up.
+function applyCleared(map) {
+  const lots = [...cleared.byLot.values()];
+  if (lots.includes(null)) return;
+  const hidden = [...new Set(lots.flat())].sort((a, b) => a - b);
   const sig = hidden.join(',');
   if (sig === cleared.applied) return;
   cleared.applied = sig;

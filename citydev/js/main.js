@@ -3162,6 +3162,7 @@ async function boot() {
     if (railEditor.active) return railEditor.hover(e);
     if (changeEditor.active) return changeEditor.hover(e);
     if (streetEditor.active) return streetEditor.hover(e);
+    if (e.originalEvent.buttons || map.isMoving()) return; // (dragging: looking up what is under it each time costs frames)
     map.getCanvas().style.cursor = hit(e.point) || (density && zoneAt(map, e.point) !== null) ? 'pointer' : '';
   });
   document.addEventListener('keydown', (e) => {

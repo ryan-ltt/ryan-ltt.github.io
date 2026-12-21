@@ -80,6 +80,15 @@ export function addLaneLayers(map, before) {
   fill('rail', LANE_COLOURS.rail);
 }
 
+// Long work here is done in slices, so the map keeps drawing: await breathe() lets it, once SLICE_MS have gone by.
+const SLICE_MS = 6;
+let sliceFrom = 0;
+async function breathe() {
+  if (performance.now() - sliceFrom < SLICE_MS) return;
+  await new Promise((r) => { setTimeout(r); });
+  sliceFrom = performance.now();
+}
+
 // The city's streets, indexed by cell once loaded.
 let data = null;
 let raw = null;
@@ -87,7 +96,7 @@ let widened = new Map(); // city edge → lanes each way it gained (widenings op
 let busPlans = []; // your bus lanes and transit-only streets open (buslanes.js laneState's list)
 function load() {
   raw ??= Promise.all(['streets', 'signals', 'streettrack'].map((n) => fetch(`data/toronto/${n}.json`).then((r) => r.json())));
-  data ??= raw.then(([s0, signalsData, trackData]) => {
+  data ??= raw.then(async ([s0, signalsData, trackData]) => {
     // (widened roads: their lane fields with the new lanes, the junctions shaped around them)
     // (and bus lanes, the city's and yours: red, a lane added where one takes the parking)
     const st = laneState(s0.edges, busPlans);
@@ -127,6 +136,7 @@ function load() {
     const deg = new Uint16Array(s.nodes.length / 2);
     const trail = s.classes.indexOf('trail');
     for (let k = 0; k < E.a.length; k++) {
+      if (!(k & 255)) await breathe();
       if (E.cls[k] === trail || !E.lanesF) continue;
       deg[E.a[k]]++;
       deg[E.b[k]]++;
@@ -152,6 +162,7 @@ function load() {
     const medSide = new Uint8Array(E.a.length);
     const medGap = new Float32Array(E.a.length);
     for (let k = 0; k < E.a.length; k++) {
+      if (!(k & 255)) await breathe();
       if (!lines[k] || !E.name[k]) continue;
       const [m, u] = middle(lines[k]);
       let best = null;
@@ -175,9 +186,9 @@ function load() {
     }
     E.medSide = medSide;
     E.medGap = medGap;
-    const J = junctions(s, E, lines, deg, signalsData, cells);
+    const J = await junctions(s, E, lines, deg, signalsData, cells);
     const T = trackIndex(trackData);
-    return { s, E, lines, cells, deg, ...J, T };
+    return { s, E, lines, cells, deg, ...J, T, strips: new Map() };
   });
   return data;
 }
@@ -218,7 +229,7 @@ function arc(c, r, a0, a1, n = 8) {
 // street's strips stop at its corner's end on that side (trims), and its markings before a crosswalk.
 // Returns trims (per edge end and side: index 4k + 2·end + side, side 0 right 1 left along a→b), stops (markings, per
 // edge end: 2k + end), shapes [{v, ring, arcs: [{t, pts}], cross: [[p, q]]}] and a cell index of the shapes.
-function junctions(s, E, lines, deg, signals, cells) {
+async function junctions(s, E, lines, deg, signals, cells) {
   const nE = E.a.length;
   const trims = new Float32Array(4 * nE);
   const stops = new Float32Array(2 * nE);
@@ -256,7 +267,9 @@ function junctions(s, E, lines, deg, signals, cells) {
     if (!shapeCells.has(key)) shapeCells.set(key, []);
     shapeCells.get(key).push(sh);
   };
+  let count = 0;
   for (const [v, ks] of at) {
+    if (!(++count & 63)) await breathe();
     const o = [s.nodes[2 * v] / 1e5, s.nodes[2 * v + 1] / 1e5];
     const roads = ks.map((k) => {
       const atA = E.a[k] === v;
@@ -426,6 +439,7 @@ function junctions(s, E, lines, deg, signals, cells) {
     return g;
   };
   for (const [v, ks] of at2) {
+    if (!(++count & 63)) await breathe();
     if (ks.length !== 2 || ks[0] === ks[1] || inside(ks[0]) || inside(ks[1])) continue;
     const [k1, k2] = ks;
     const in1 = E.b[k1] === v; // (k1 runs into the join a→b, k2 out of it)
@@ -606,30 +620,89 @@ let own = []; // [{ll, type}] your open streets
 let handed = null; // the map whose covered lines were handed to their tracks
 let pending = null;
 
-// The lanes of the streets in view, drawn again (after a move, or when your streets change).
+// The cells whose lanes the camera sees up close, nearest first: in its view (margin metres past its edges), and no
+// further than where a street is drawn as small as at zoom FAR_Z looking straight down. A tilted camera's view runs
+// on to the horizon: its bounds held up to 100,000 lane strips, nearly all too far off to see.
+const FAR_Z = 15.5;
+function cellsInView(map, margin) {
+  const canvas = map.getCanvas();
+  const at = map.getCenter();
+  const zoom = map.getZoom();
+  const mpp = (40075016.686 * Math.cos((at.lat * Math.PI) / 180)) / (512 * 2 ** zoom);
+  const tanV = Math.tan((map.getVerticalFieldOfView() * Math.PI) / 360);
+  const tanH = (tanV * canvas.clientWidth) / canvas.clientHeight;
+  const D = (canvas.clientHeight / 2 / tanV) * mpp; // camera to the centre of the view
+  const far = D * Math.max(1, 2 ** (zoom - FAR_Z)) + margin;
+  const p = (map.getPitch() * Math.PI) / 180;
+  const b = (map.getBearing() * Math.PI) / 180;
+  const w = CELL * KX;
+  const h = CELL * 111132;
+  const r = margin + Math.hypot(w, h) / 2;
+  const reach = Math.hypot(far, far * tanH) + D + r;
+  const cx0 = Math.floor(at.lng / CELL);
+  const cy0 = Math.floor(at.lat / CELL);
+  const nx = Math.ceil(reach / w);
+  const ny = Math.ceil(reach / h);
+  const out = [];
+  for (let i = cx0 - nx; i <= cx0 + nx; i++) {
+    for (let j = cy0 - ny; j <= cy0 + ny; j++) {
+      const [x, y] = toM([(i + 0.5) * CELL, (j + 0.5) * CELL], [at.lng, at.lat]);
+      const f = x * Math.sin(b) + y * Math.cos(b) + D * Math.sin(p); // metres ahead of the camera, over the ground
+      const depth = f * Math.sin(p) + D * Math.cos(p) * Math.cos(p); // along its line of sight
+      const up = f * Math.cos(p) - D * Math.cos(p) * Math.sin(p);
+      const side = x * Math.cos(b) - y * Math.sin(b);
+      const d = Math.max(0, depth) + r;
+      if (depth > far + r || depth < -r || Math.abs(side) > d * tanH + r || Math.abs(up) > d * tanV + r) continue;
+      out.push([depth, `${i},${j}`]);
+    }
+  }
+  return out.sort((p1, p2) => p1[0] - p2[0]).map((c) => c[1]);
+}
+
+// Strips gathered into one feature per kind, offset and width. (MapLibre sends a source's data back to the page after
+// every change: tens of thousands of features took it 60 ms and more to unpack, a dropped frame or three.)
+const JUNCTION = JSON.stringify({ t: 'junction' });
+const cm = ([x, y]) => [Math.round(x * 1e7) / 1e7, Math.round(y * 1e7) / 1e7];
+function collect(lists) {
+  const by = new Map();
+  for (const list of lists) {
+    for (const [what, coordinates] of list) {
+      const g = by.get(what);
+      if (g) g.push(coordinates);
+      else by.set(what, [coordinates]);
+    }
+  }
+  return [...by].map(([what, coordinates]) => ({ type: 'Feature', properties: JSON.parse(what),
+    geometry: { type: what === JUNCTION ? 'MultiPolygon' : 'MultiLineString', coordinates } }));
+}
+
+// The lanes of the streets in view, drawn again after a move past what is drawn, or when your streets change.
+const AHEAD_M = 250; // drawn this far past the view, so short moves draw nothing
+let drawn = null; // {map, data, own, cells} drawn now
 export async function drawLanes(map) {
   if (map.getZoom() < LANES_MIN_Z) {
+    drawn = null;
     if (pending !== 'empty') { map.getSource('lanes')?.setData(EMPTY); pending = 'empty'; }
     return;
   }
-  const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, T } = await load();
+  const from = load();
+  const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, T, strips } = await from;
+  if (from !== data) return; // (your streets changed meanwhile: drawn again by that)
   if (handed !== map) { setTrackLines(map, T.covered); handed = map; }
-  const b = map.getBounds();
-  const pad = 0.002;
+  if (map.getZoom() < LANES_MIN_Z) return; // (moved out while they loaded)
+  if (drawn?.map === map && drawn.data === data && drawn.own === own && cellsInView(map, 0).every((c) => drawn.cells.has(c))) return;
+  const mine = drawn = { map, data, own, cells: new Set(cellsInView(map, AHEAD_M)) };
   const ks = new Set();
   const shapes = new Set();
   const tracks = new Set();
-  for (let cx = Math.floor((b.getWest() - pad) / CELL); cx <= Math.floor((b.getEast() + pad) / CELL); cx++) {
-    for (let cy = Math.floor((b.getSouth() - pad) / CELL); cy <= Math.floor((b.getNorth() + pad) / CELL); cy++) {
-      const key = `${cx},${cy}`;
-      for (const k of cells.get(key) ?? []) ks.add(k);
-      for (const sh of shapeCells.get(key) ?? []) shapes.add(sh);
-      for (const i of T.cells.get(key) ?? []) tracks.add(i);
-    }
+  for (const key of drawn.cells) {
+    for (const k of cells.get(key) ?? []) ks.add(k);
+    for (const sh of shapeCells.get(key) ?? []) shapes.add(sh);
+    for (const i of T.cells.get(key) ?? []) tracks.add(i);
   }
-  const features = [];
-  const line = (t, coordinates, o, w) => features.push({ type: 'Feature', properties: { t, o: +o.toFixed(2), w: +w.toFixed(2) },
-    geometry: { type: 'LineString', coordinates } });
+  // Strips as [what (their properties), coordinates]: those alike go to the map as one feature (collect).
+  let features = [];
+  const line = (t, pts, o, w, c = undefined) => features.push([JSON.stringify({ t, o: +o.toFixed(2), w: +w.toFixed(2), c }), pts.map(cm)]);
   // (cut: [right side a end, right b end, left a end, left b end, markings a end, markings b end, road surface a end,
   // road surface b end] metres trimmed; inside: the road surface only)
   const add = (pts, d, cut, inside = false) => {
@@ -658,8 +731,15 @@ export async function drawLanes(map) {
     }
   };
   let n = 0;
+  const all = [];
   for (const k of ks) {
     if (++n > MAX_EDGES) break;
+    // (a street's strips are worked out once, and kept)
+    if (strips.has(k)) { all.push(strips.get(k)); continue; }
+    if (!(n & 15)) { await breathe(); if (drawn !== mine) return; }
+    features = [];
+    all.push(features);
+    strips.set(k, features);
     const a = E.a[k];
     const bb = E.b[k];
     const sa = seamCut[2 * k];
@@ -670,15 +750,20 @@ export async function drawLanes(map) {
     E.len[k] < INSIDE_M && (deg[a] > 2 || deg[bb] > 2));
   }
   for (const sh of shapes) {
-    if (sh.seam) for (const [t, g, o, w] of (sh.slices ??= seamSlices(sh.seam))) line(t, g, o, w);
-    if (sh.ring) features.push({ type: 'Feature', properties: { t: 'junction' }, geometry: { type: 'Polygon', coordinates: [sh.ring] } });
+    if (sh.features) { all.push(sh.features); continue; }
+    if (!(++n & 15)) { await breathe(); if (drawn !== mine) return; }
+    features = sh.features = [];
+    all.push(features);
+    if (sh.seam) for (const [t, g, o, w] of seamSlices(sh.seam)) line(t, g, o, w);
+    if (sh.ring) features.push([JUNCTION, [sh.ring.map(cm)]]);
     for (const x of sh.arcs) line(x.t, x.pts, 0, x.w);
     for (const c of sh.cross) line('cross', c, 0, CROSS_M);
   }
+  features = [];
+  all.push(features);
   for (const i of tracks) {
     const it = T.items[i];
-    const band = (t, w) => features.push({ type: 'Feature', properties: { t, o: 0, w, c: it.colour },
-      geometry: { type: 'LineString', coordinates: it.pts } });
+    const band = (t, w) => line(t, it.pts, 0, w, it.colour);
     if (it.platform) {
       line('platform', it.pts, it.platform * 2.95, 3);
       line('platedge', it.pts, it.platform * 1.65, 0.4);
@@ -692,7 +777,7 @@ export async function drawLanes(map) {
     }
   }
   for (const s of own) if (s.type !== 'path') add(s.ll, KIND_SECTION[s.type] ?? KIND_SECTION.local, [TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M]);
-  map.getSource('lanes')?.setData({ type: 'FeatureCollection', features });
+  map.getSource('lanes')?.setData({ type: 'FeatureCollection', features: collect(all) });
   pending = null;
 }
 
