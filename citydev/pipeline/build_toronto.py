@@ -25,6 +25,7 @@ from pathlib import Path
 from corridors import build_corridors
 from jobs import CATEGORIES, QUERY as JOBS_QUERY, build_jobs
 from streets import QUERY as STREETS_QUERY, build_streets
+import buslanes
 import curbs
 from streettrack import build_street_track
 from outside import query as outside_query, build_outside
@@ -726,10 +727,15 @@ def main():
         print(f"  {summary}")
         print("street parking from the by-laws...")
         streets["edges"]["curb"], summary = curbs.build_curbs(streets, load_curb_rules(args.refresh), to_xy)
-        write_json("streets.json", streets)
         print(f"  {summary}")
+        add_bus_lanes(streets)
+        write_json("streets.json", streets)
         print("bike share...")
         write_json("bikeshare.json", build_bikeshare())
+    if "buslanes" in only and "streets" not in only:  # (on the streets already built)
+        streets = json.loads((OUT / "streets.json").read_text(encoding="utf-8"))
+        add_bus_lanes(streets)
+        write_json("streets.json", streets)
     if "streettrack" in only:
         print("streetcar and LRT track at street level...")
         track, summary = build_street_track(load_track_raw(False), json.loads((OUT / "rail.json").read_text(encoding="utf-8")),
@@ -789,6 +795,16 @@ OPEN_DATA = {
 }
 CENSUS_ZIP = "2021_92-151_X.zip"
 DA_OUTLINES_ZIP = "lda_000b21a_e.zip"  # optional: without it, buildings go to the nearest DA point
+
+
+def add_bus_lanes(streets):
+    """busHrs on each edge: reserved lanes from the by-law (buslanes.py; the street track first, for right-of-ways)."""
+    print("bus lanes from the by-laws...")
+    load_curb_rules(False)  # (fetches the by-law file if it isn't here)
+    entries = buslanes.load_entries(CACHE / "bylaws", CACHE / "bylaws" / "schedules.json")
+    track = json.loads((OUT / "streettrack.json").read_text(encoding="utf-8"))
+    streets["edges"]["busHrs"], summary = buslanes.build_bus_lanes(streets, entries, track, to_xy)
+    print(f"  {summary}")
 
 
 def load_curb_rules(refresh):

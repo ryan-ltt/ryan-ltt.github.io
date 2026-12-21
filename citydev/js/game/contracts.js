@@ -590,7 +590,7 @@ export class Contracts {
     if (c.family === 'share') return d.destAll[c.area] ? d.destTransit[c.area] / d.destAll[c.area] : 0;
     if (c.family === 'relief') return d.lines[c.line]?.leftBehind ?? 0;
     if (c.family === 'gateway') return c.gates.reduce((a, g) => a + (d.gates?.get(g)?.[0] ?? 0), 0);
-    if (c.family === 'traffic') return d.roads?.watch?.[c.key] ?? null; // (the day's evening-peak drive, minutes)
+    if (c.family === 'traffic' || c.family === 'transitway') return d.roads?.watch?.[c.key] ?? null; // (the day's evening-peak drive or bus run, minutes)
     if (c.family === 'weekend') return c.zones.reduce((a, z) => a + d.transit[z], 0);
     if (c.family === 'connect' || c.family === 'civic') { // a park and school: its visits not by car or lift
       const t = d.devs?.get(c.dev);
@@ -660,7 +660,7 @@ export class Contracts {
       const vals = days.map((d) => this.measureDay(c, d)).filter((v) => v !== null);
       return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : c.now ?? null;
     }
-    if (c.family === 'traffic') { // the days it was measured (an offer is measured from the day after it came)
+    if (c.family === 'traffic' || c.family === 'transitway') { // the days it was measured (an offer is measured from the day after it came)
       const vals = days.map((d) => this.measureDay(c, d)).filter((v) => v !== null);
       return vals.length ? vals.reduce((x, y) => x + y, 0) / vals.length : c.now ?? null;
     }
@@ -886,7 +886,7 @@ export class Contracts {
 
   // Move the target so its distance from the start is × f (and the gap with it).
   moveTarget(c, f) {
-    const step = { coverage: 1, share: 0.01, commute: c.rail ? 50 : 20, relief: 100, connect: 0.05, civic: 0.05, partner: 0.05, gateway: 100, weekend: 100, jobs: 1000, traffic: 0.5 }[c.family];
+    const step = { coverage: 1, share: 0.01, commute: c.rail ? 50 : 20, relief: 100, connect: 0.05, civic: 0.05, partner: 0.05, gateway: 100, weekend: 100, jobs: 1000, traffic: 0.5, transitway: 0.5 }[c.family];
     c.target = Math.round((c.start + (c.target - c.start) * f) / step) * step;
     if (c.family === 'share' || c.family === 'connect' || c.family === 'civic' || c.family === 'partner') c.target = Math.round(c.target * 100) / 100;
     c.gap *= f;
@@ -978,14 +978,39 @@ export class Contracts {
       perSeason: round((total * S.sustain) / c.sustain, 1e5) };
   }
 
-  // A conflicting pair, either kind at random (the other if that one has none).
+  // A conflicting pair, a kind at random (another if that one has none).
   conflictPair(d, taken) {
-    const kinds = this.rng() < CONFLICT.civic ? ['civic', 'express'] : ['express', 'civic'];
+    const kinds = ['civic', 'express', 'lanes'].map((k) => [this.rng(), k]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
     for (const k of kinds) {
-      const pair = k === 'civic' ? this.civicPair(d, taken) : this.expressPair(d, taken);
+      const pair = k === 'civic' ? this.civicPair(d, taken) : k === 'express' ? this.expressPair(d, taken) : this.lanesPair(d, taken);
       if (pair) return pair;
     }
     return null;
+  }
+
+  // Street space (M7 stage 2, SPEC §7.12): on a jammed street, the community's buses held up in it against drivers who
+  // want it kept moving. The community's is met by any means that speeds the bus (a bus lane, a transit-only street,
+  // signal priority); a lane taken from cars is what slows the drive.
+  lanesPair(d, taken) {
+    if (this.cooldown.drivers || this.cooldown.community) return null;
+    const T = TUNING.lanes;
+    const highway = (s) => /Highway|Expressway|Parkway|Gardiner|Allen Road|^4\d\d\b/.test(s.name);
+    const cands = (d?.roads?.stretches ?? []).filter((s) => s.bus && !highway(s) && s.bus[0] - s.bus[1] >= T.minDelay
+      && !taken.has(`transitway:${s.ways[0]}:${s.ways.at(-1)}`) && !taken.has(`traffic:${s.ways[0]}:${s.ways.at(-1)}`));
+    if (!cands.length) return null;
+    const s = this.pick(cands);
+    const where = { road: s.name, dir: s.dir, from: s.from, to: s.to, ways: s.ways, km: s.km, at: s.at, lower: true };
+    const [busNow, busFree] = s.bus;
+    const busTarget = Math.floor((busNow - (busNow - busFree) * T.cut) * 2) / 2;
+    const bus = this.price({ ...where, key: `transitway:${s.ways[0]}:${s.ways.at(-1)}`, family: 'transitway', issuer: 'community',
+      title: `Buses first on ${s.name}`, free: busFree, start: busNow, now: busNow, target: busTarget, gap: busNow - busTarget,
+      difficulty: Math.min(5, 1 + Math.round(s.km / 2)) });
+    const keep = Math.ceil(s.mins * (1 + T.slack) * 2) / 2;
+    const drivers = this.price({ ...where, key: `traffic:${s.ways[0]}:${s.ways.at(-1)}`, family: 'traffic', issuer: 'drivers', keep: true,
+      title: `Keep ${s.name} moving`, free: s.free, start: s.mins, now: s.mins, target: keep, gap: s.lost * T.keepShare, difficulty: 2 });
+    bus.conflictWith = drivers.id;
+    drivers.conflictWith = bus.id;
+    return [bus, drivers];
   }
 
   // A developer's towers against the community's park and school, on the same lot (SPEC §7.12, M6 stage 6). The
@@ -1315,7 +1340,8 @@ export class Contracts {
 
   // The stretches the worker measures: traffic relief offers and contracts.
   trafficWatch() {
-    return [...this.board, ...this.held].filter((c) => c.family === 'traffic').map((c) => ({ id: c.key, ways: c.ways }));
+    return [...this.board, ...this.held].filter((c) => c.family === 'traffic' || c.family === 'transitway')
+      .map((c) => ({ id: c.key, ways: c.ways, bus: c.family === 'transitway' }));
   }
 
   // Weekend places (destinations.json): a park, beach, mall, stadium or attraction, with the zones within reach of it.
@@ -1626,6 +1652,8 @@ export class Contracts {
     if (c.family === 'jobs') return `${fmt(c.target)} residents within ${c.maxMin} min of the jobs in ${c.title.replace(/^Reach the jobs in /, '')} (${fmt(c.jobs)} jobs) by transit or on foot on a weekday morning, door to door. Checked each Monday`;
     if (c.family === 'gateway') return `At most ${fmt(c.target)} people a weekday driving into the city across ${c.side} (${c.gates.length} crossings, by car or lift)`;
     if (c.family === 'traffic' && c.widen) return `A road project: ${c.road} widened ${c.dir}${c.from && c.to ? ` between ${c.from} and ${c.to}` : ''} (Build → Street → Widen a road), open, and then the weekday evening-peak drive along it (${c.km} km) down to ${c.target.toFixed(1)} min (${c.free.toFixed(1)} min on empty roads)`;
+    if (c.family === 'traffic' && c.keep) return `The weekday evening-peak drive along ${c.road} ${c.dir}${c.from && c.to ? ` from ${c.from} to ${c.to}` : ''} (${c.km} km) no slower than ${c.target.toFixed(1)} min (${c.start.toFixed(1)} min now): keep its lanes for traffic`;
+    if (c.family === 'transitway') return `The weekday evening-peak bus run along ${c.road} ${c.dir}${c.from && c.to ? ` from ${c.from} to ${c.to}` : ''} (${c.km} km) down to ${c.target.toFixed(1)} min (${c.free.toFixed(1)} min clear of traffic). Any way counts: a bus lane, a transit-only street, signal priority (Build → Street)`;
     if (c.family === 'traffic') return `The weekday evening-peak drive along ${c.road} ${c.dir}${c.from && c.to ? ` from ${c.from} to ${c.to}` : ''} (${c.km} km) down to ${c.target.toFixed(1)} min (${c.free.toFixed(1)} min on empty roads). Any way counts: transit that takes drivers off it, a widening, a grade separation`;
     if (c.family === 'weekend') return `${fmt(c.target)} transit trips a day to ${c.place} on weekends${c.season === undefined ? '' : ` in ${['spring', 'summer', 'fall', 'winter'][c.season]}`} (Saturday and Sunday averaged)`;
     if (c.family === 'connect') {
@@ -1644,7 +1672,7 @@ export class Contracts {
   valueText(c, v) {
     if (v === null || v === undefined) return '—';
     if (c.family === 'coverage') return `${Math.round(v)}%`;
-    if (c.family === 'traffic') return `${v.toFixed(1)} min`;
+    if (c.family === 'traffic' || c.family === 'transitway') return `${v.toFixed(1)} min`;
     if (c.family === 'link') return `${Math.round(v * c.places.length)} of ${c.places.length} places`;
     if (c.family === 'share' || c.family === 'connect' || c.family === 'civic' || c.family === 'partner' || c.family === 'event') return `${Math.round(v * 100)}%`;
     return fmt(v);

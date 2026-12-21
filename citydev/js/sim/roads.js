@@ -16,6 +16,11 @@
 //
 // Bikes: one search per zone over every street but motorways, each metre weighted by how comfortable it is
 // (protected lanes and trails best, busy arterials with no lane worst), capped at BIKE_MAX_MIN.
+//
+// Bus lanes in force take a traffic lane from cars (laneArcs: the arc's capacity in the volume–delay curve), and a
+// transit-only street is driven only to reach it (a penalty in the searches).
+
+import { laneCapShare } from './buslanes.js';
 
 export const PERIODS = [
   { id: 'am', label: 'Morning rush', from: 6, to: 10, peak: 1.3, background: 0.15 },
@@ -109,10 +114,12 @@ export function buildRoads(streets, city, gateways) {
   const arcT0 = [];
   const arcCap = [];
   const arcNode0 = []; // the street node each arc leaves from
+  const arcFwd = []; // each of its edges driven along a->b (1) or against (0)
   for (let u = 0; u < N; u++) {
     if (junction[u] < 0) continue;
     for (const [first, k0] of outs[u]) {
       const edges = [k0];
+      const fwd = [E.a[k0] === u ? 1 : 0];
       let prev = u;
       let cur = first;
       let guard = 0;
@@ -120,6 +127,7 @@ export function buildRoads(streets, city, gateways) {
         const next = outs[cur].find((o) => o[0] !== prev) || outs[cur][0];
         if (!next) break;
         edges.push(next[1]);
+        fwd.push(E.a[next[1]] === cur ? 1 : 0);
         prev = cur;
         cur = next[0];
       }
@@ -134,6 +142,7 @@ export function buildRoads(streets, city, gateways) {
       arcNode0.push(u);
       arcTo.push(junction[cur]);
       arcEdges.push(edges);
+      arcFwd.push(Uint8Array.from(fwd));
       arcT0.push(t0);
       arcCap.push(cap);
     }
@@ -189,7 +198,7 @@ export function buildRoads(streets, city, gateways) {
   }));
 
   return {
-    J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges, arcNode0: Int32Array.from(arcNode0), E, names: streets.names, origin: streets.origin ?? null, kx, ky, nodes: streets.nodes,
+    J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges, arcFwd, arcNode0: Int32Array.from(arcNode0), E, names: streets.names, origin: streets.origin ?? null, kx, ky, nodes: streets.nodes,
     t0: Float32Array.from(arcT0), cap: Float32Array.from(arcCap), cap0: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
     jx: Float64Array.from(jx), jy: Float64Array.from(jy), arcTo: Int32Array.from(arcTo),
     simEdges: Int32Array.from([...edgeArcs.keys()]).sort(),
@@ -400,14 +409,37 @@ export function remapTimes(old, times, R) {
 // A fingerprint of the car network, so a warm start built for another street graph is ignored.
 export const roadsKey = (R) => `${R.J}:${R.A}:${Math.round(R.t0.reduce((x, y) => x + y, 0))}`;
 
+// Bus lanes and transit-only streets for cars in one kind of day and road period (st: buslanes.js laneState): per
+// arc, the share of its capacity left (cap; its narrowest block) and minutes added to searches (block: a transit-only
+// street, driven only to reach it), or null when no lane is in force then.
+const TRANSIT_ONLY_MIN = 20;
+export function laneArcs(R, st, kind, period) {
+  if (!st?.n) return null;
+  const cap = new Float32Array(R.A).fill(1);
+  const block = new Float32Array(R.A);
+  let any = false;
+  for (let a = 0; a < R.A; a++) {
+    const edges = R.arcEdges[a];
+    const fwd = R.arcFwd[a];
+    for (let i = 0; i < edges.length; i++) {
+      const k = edges[i];
+      if (k >= st.only.length) continue;
+      if (st.only[k]) { block[a] = TRANSIT_ONLY_MIN; any = true; continue; }
+      const f = laneCapShare(st, R.E, k, fwd[i] === 1, kind, period);
+      if (f < cap[a]) { cap[a] = f; any = true; }
+    }
+  }
+  return any ? { cap, block } : null;
+}
+
 // One period's skim job: car minutes from every zone to every zone on `times` (Uint8, NO_ROUTE if none), the
-// last occurrence's `flows` loaded, and the newly learned times. Yields after each origin.
-export function* skimJob(R, times, flows, period) {
+// last occurrence's `flows` loaded, and the newly learned times. Yields after each origin. lanes: laneArcs's.
+export function* skimJob(R, times, flows, period, lanes = null) {
   const { J, Z, start, to, order, accNode, accMin, dist, pred, settled, nodeFlow, best, heap } = R;
   const skim = new Uint8Array(Z * Z);
   const volume = new Float64Array(R.A);
   const w = new Float32Array(order.length);
-  for (let e = 0; e < order.length; e++) w[e] = times[order[e]] + (R.sig?.[order[e]] ?? 0); // (and the signals' waits)
+  for (let e = 0; e < order.length; e++) w[e] = times[order[e]] + (R.sig?.[order[e]] ?? 0) + (lanes ? lanes.block[order[e]] : 0); // (and the signals' waits)
   for (let o = 0; o < Z; o++) {
     dist.fill(Infinity);
     pred.fill(-1);
@@ -471,8 +503,9 @@ export function* skimJob(R, times, flows, period) {
   const learned = new Float32Array(R.A);
   const ratio = new Float32Array(R.A);
   for (let a = 0; a < R.A; a++) {
+    const cap = R.cap[a] * (lanes ? lanes.cap[a] : 1);
     const vph = (volume[a] / hours) * P.peak + P.background * R.cap[a];
-    const vc = vph / R.cap[a];
+    const vc = vph / cap;
     const t = R.t0[a] * Math.min(MAX_SLOWDOWN, 1 + BPR_ALPHA * vc ** BPR_BETA);
     learned[a] = flows ? (1 - LEARN) * times[a] + LEARN * t : times[a]; // nothing driven yet: keep what is known
     ratio[a] = times[a] / R.t0[a];

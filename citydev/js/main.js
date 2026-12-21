@@ -31,7 +31,7 @@ import { Contracts } from './game/contracts.js';
 import { renderArcs } from './ui/arcs.js';
 import { renderContracts, showContract } from './ui/contracts.js';
 import { renderGuide } from './ui/guide.js';
-import { ISSUERS } from './game/contractdata.js';
+import { ISSUERS, STANDING } from './game/contractdata.js';
 import { Toasts } from './ui/toasts.js';
 import { addContractLayers, showContractAreas } from './map/contractmap.js';
 import { addPlanLayers, PLAN_LAYER, PLAN_STATIONS, setPlans } from './map/railplans.js';
@@ -40,7 +40,7 @@ import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.
 import { showStreet, StreetEditor, streetChip, streetName } from './ui/streettool.js';
 import { baseReady, evaluateStreetPlan, NOT_STREETS, linkReached, waysLine, loadBaseStreets, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
 import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
-import { addLaneLayers, drawLanes, setOwnLanes, setWidened } from './map/lanes.js';
+import { addLaneLayers, drawLanes, setBusLanes, setOwnLanes, setWidened } from './map/lanes.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
@@ -1142,6 +1142,7 @@ async function boot() {
       id: p.id, type: NOT_STREETS.has(p.type) ? 'arterial' : p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId }));
     setStreets(map, list);
     setWidened(map, openedPlans().filter((p) => p.type === 'widen').map((p) => ({ edges: p.opened.edges, type: 'widen' })));
+    setBusLanes(map, streetsForSim(openedPlans().filter((p) => p.type === 'buslane' || p.type === 'transit')));
     setOwnLanes(map, list.filter((s) => s.state === 'open'));
   };
   // The worker's street graph, the lots' streets, and the traffic overlay's geometry follow your open streets.
@@ -2054,12 +2055,21 @@ async function boot() {
           const open = () => {
             planEvals.delete(p.id);
             const ev = evalOf(p);
-            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'widen' ? { edges: ev.edges } : p.type === 'grade' ? { through: ev.through } : { joins: ev.joins }) };
+            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'widen' || p.type === 'transit' || p.type === 'priority' ? { edges: ev.edges }
+              : p.type === 'buslane' ? { ways: ev.ways } : p.type === 'grade' ? { through: ev.through } : { joins: ev.joins }) };
             plans.save();
             for (const q of streetPlans()) planEvals.delete(q.id);
             sendStreets();
             drawPlans();
-            contracts.note(p.type === 'widen' ? `${titleOf(p)} is finished: ${ev.name} has a lane more each way there.`
+            // Street space taken for transit: Drivers & freight lose standing, the community gains (STANDING.lanes).
+            const L = STANDING.lanes;
+            const per = p.type === 'buslane' ? L[p.lane === 'parking' ? 'parking' : 'buslane'] : L[p.type];
+            const km = p.type === 'buslane' ? ev.laneKm : ev.lengthKm;
+            if (per) for (const [who, d] of Object.entries(per)) contracts.adjust(who, Math.max(-L.max, Math.min(L.max, Math.round(d * km * 10) / 10)), `${titleOf(p)} on ${ev.name}`);
+            contracts.note(p.type === 'buslane' ? `${titleOf(p)} is open: buses on ${ev.name} have their own lane there${p.hours === 'rush' ? ' in the weekday rush hours' : ''}.`
+              : p.type === 'transit' ? `${titleOf(p)} is open: ${ev.name} is transit-only there, and through traffic goes elsewhere.`
+              : p.type === 'priority' ? `${titleOf(p)} is on: buses and streetcars get priority at ${ev.signals} signals on ${ev.name}.`
+              : p.type === 'widen' ? `${titleOf(p)} is finished: ${ev.name} has a lane more each way there.`
               : p.type === 'grade' ? `${titleOf(p)} is finished: ${ev.through} runs under ${ev.cross.join(' and ')} without stopping.`
               : `${titleOf(p)} is open: buses can run on it (draw a route along it in Build → Bus route).`, null, 0, { tone: 'good' });
             contracts.onChange?.();
@@ -2808,7 +2818,7 @@ async function boot() {
       showContractAreas(map, areas, null, []);
       pinned = { areas, link: null, hubs: [] };
       for (const p of c.places) b.extend([p.lon, p.lat]);
-    } else if (c.family === 'traffic') { // its stretch, from end to end, and the zones along it
+    } else if (c.family === 'traffic' || c.family === 'transitway') { // its stretch, from end to end, and the zones along it
       const line = waysLine(c.ways);
       const areas = [[[...new Set(line.filter((_, i) => i % 4 === 0).map(([lon, lat]) => developments.zoneOf(lon, lat)).filter((z) => z >= 0))], 'area']];
       const link = line.length >= 2 ? line : null; // (drawn along the road)

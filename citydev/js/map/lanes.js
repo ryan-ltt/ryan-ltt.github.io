@@ -13,6 +13,7 @@
 
 import { setTrackLines } from './layers.js';
 import { widenedLanes, widenEdge } from '../sim/playerstreets.js';
+import { drawnLanes, laneState } from '../sim/buslanes.js';
 import { edgeSection, section, VERGE_M, WALK_M } from './section.js';
 
 export const LANES_MIN_Z = 16;
@@ -82,16 +83,31 @@ export function addLaneLayers(map, before) {
 let data = null;
 let raw = null;
 let widened = new Map(); // city edge → lanes each way it gained (widenings open)
+let busPlans = []; // your bus lanes and transit-only streets open (buslanes.js laneState's list)
 function load() {
   raw ??= Promise.all(['streets', 'signals', 'streettrack'].map((n) => fetch(`data/toronto/${n}.json`).then((r) => r.json())));
   data ??= raw.then(([s0, signalsData, trackData]) => {
     // (widened roads: their lane fields with the new lanes, the junctions shaped around them)
-    const s = widened.size ? { ...s0, edges: { ...s0.edges } } : s0;
+    // (and bus lanes, the city's and yours: red, a lane added where one takes the parking)
+    const st = laneState(s0.edges, busPlans);
+    const s = widened.size || st.n ? { ...s0, edges: { ...s0.edges } } : s0;
+    if (widened.size || st.n) for (const f of ['lanes', 'cap', 'lanesF', 'lanesB', 'busF', 'busB', 'curb']) s.edges[f] = Array.from(s0.edges[f]);
     if (widened.size) {
-      for (const f of ['lanes', 'cap', 'lanesF', 'lanesB']) s.edges[f] = Array.from(s0.edges[f]);
       for (const [k, extra] of widened) {
         const row = widenEdge(s0.edges, k, extra);
         if (row) for (const [f, v] of Object.entries(row)) s.edges[f][k] = v;
+      }
+    }
+    if (st.n) {
+      const X = s.edges;
+      for (let k = 0; k < X.a.length; k++) {
+        if (!st.hrs[2 * k] && !st.hrs[2 * k + 1] && !st.only[k]) continue;
+        const d = drawnLanes(st, X, k, { f: X.lanesF[k], b: X.lanesB[k], busF: X.busF[k], busB: X.busB[k], curb: X.curb?.[k] ?? 10 });
+        X.lanesF[k] = d.f;
+        X.lanesB[k] = d.b;
+        X.busF[k] = d.busF;
+        X.busB[k] = d.busB;
+        if (X.curb) X.curb[k] = d.curb;
       }
     }
     const E = s.edges;
@@ -674,6 +690,14 @@ export function setWidened(map, list) {
   const next = widenedLanes(list);
   if (JSON.stringify([...next]) === JSON.stringify([...widened])) return;
   widened = next;
+  data = null;
+  drawLanes(map);
+}
+
+// Your bus lanes and transit-only streets open (streetsForSim's {type: 'buslane' | 'transit', …}): drawn again if they changed.
+export function setBusLanes(map, list) {
+  if (JSON.stringify(list) === JSON.stringify(busPlans)) return;
+  busPlans = list;
   data = null;
   drawLanes(map);
 }

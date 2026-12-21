@@ -53,11 +53,12 @@ import { buildPopulation, CATEGORIES, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
 import { accessJob, accessJobSteps } from './access.js';
 import { develop, makeGrowth, underLot } from './growth.js';
-import { applyGrades, freeAt, roadSignals, signalDelays } from './transit.js';
+import { applyGrades, applyPriority, busStretchMinutes, carPriority, freeAt, roadSignals, signalDelays } from './transit.js';
+import { laneFree, laneState } from './buslanes.js';
 import { attachRoads, buildNetwork, computePaths, DETOUR, headway, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, setPlayerLines, stopsNear, Trains, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { chooseTrip, destCost, KNOBS, MODES, setHubStops, setUpTravel, transitFrom } from './travel.js';
-import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, stretchMinutes, worstStretches } from './roads.js';
+import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, laneArcs, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, stretchMinutes, worstStretches } from './roads.js';
 import { edgeCoords, withPlayerStreets } from './playerstreets.js';
 import { mulberry32 } from './rng.js';
 import { buildBusGraph, withOutside, placeName, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
@@ -270,6 +271,9 @@ let works = []; // construction sites closing road lanes (the 'works' message)
 const learned = new Map(); // 'weekday:0' -> arc minutes
 const learnedEpoch = new Map(); // 'weekday:0' -> times learned so far (transit timetables follow it)
 const ratioCache = new Map(); // 'weekday:0' -> {epoch, ratio per street edge}
+const transitCache = new Map(); // 'weekday:0:bus' -> {epoch, F, B}: the same each way, 1 where a bus lane frees it
+let lanes = null; // bus lanes and transit-only streets, the city's and yours (buslanes.js laneState)
+let laneEpoch = 0; // changes when lanes or signal priority change (bus and streetcar timetables follow it)
 function setLearned(key, times) {
   learned.set(key, times);
   learnedEpoch.set(key, (learnedEpoch.get(key) ?? 0) + 1);
@@ -351,12 +355,15 @@ async function boot() {
     }
   } else console.warn('traffic.json missing or built for another street graph: roads start at free flow');
   // Streetcars and buses run at the congested road speed of the streets they use.
-  net.streets = { len: busStreets.edges.len, kmh: busStreets.edges.kmh };
+  net.streets = { len: busStreets.edges.len, kmh: busStreets.edges.kmh, a: busStreets.edges.a, b: busStreets.edges.b };
   net.signals = signalPlan(busStreets, signals, city.kx, city.ky);
   applyGrades(net.signals, busStreets, playerStreets.filter((s) => s.type === 'grade'));
-  roads.sig = signalDelays(roads, net.signals);
+  applyPriority(net.signals, busStreets, playerStreets.filter((s) => s.type === 'priority'));
+  lanes = laneState(busStreets.edges, playerStreets, busStreets.origin);
   net.roadRatio = roadRatio;
+  net.transitRatio = transitRatio;
   attachRoads(net, streetRoads());
+  refreshPriority();
   transitOcc = transitAt(minute);
   startTransitJob(transitOcc);
   runJob(transitJob, 0, true);
@@ -483,13 +490,28 @@ function roadRatio(kind, period) {
   const epoch = learnedEpoch.get(key);
   const hit = ratioCache.get(key);
   if (hit && hit.epoch === epoch) return hit;
-  const ratio = hit?.ratio ?? new Float32Array(busGraph.streets.edges.a.length);
+  const n = busGraph.streets.edges.a.length;
+  const ratio = hit?.ratio ?? new Float32Array(n);
+  const F = hit?.F ?? new Float32Array(n);
+  const B = hit?.B ?? new Float32Array(n);
   ratio.fill(1);
+  F.fill(1);
+  B.fill(1);
   for (const k of roads.simEdges) {
     const arcs = roads.edgeArcs.get(k);
     let sum = 0;
-    for (const a of arcs) sum += times[a] / roads.t0[a];
+    const s = [0, 0];
+    const c = [0, 0];
+    for (const a of arcs) {
+      const r = times[a] / roads.t0[a];
+      sum += r;
+      const w = roads.arcFwd[a][roads.arcEdges[a].indexOf(k)] ? 0 : 1;
+      s[w] += r;
+      c[w]++;
+    }
     ratio[k] = sum / arcs.length;
+    F[k] = c[0] ? s[0] / c[0] : ratio[k]; // (each way: its own arcs, else the mean)
+    B[k] = c[1] ? s[1] / c[1] : ratio[k];
   }
   // A city street split by a junction of yours: the pieces are driven, routes that name the whole go at their pace.
   const origin = busGraph.streets.origin;
@@ -498,14 +520,48 @@ function roadRatio(kind, period) {
     for (const k of roads.simEdges) {
       const o = origin[k];
       if (o < 0 || o === k) continue;
-      const [t, n] = sum.get(o) ?? [0, 0];
-      sum.set(o, [t + ratio[k], n + 1]);
+      const [t, f, b, m] = sum.get(o) ?? [0, 0, 0, 0];
+      sum.set(o, [t + ratio[k], f + F[k], b + B[k], m + 1]);
     }
-    for (const [o, [t, n]] of sum) ratio[o] = t / n;
+    for (const [o, [t, f, b, m]] of sum) { ratio[o] = t / m; F[o] = f / m; B[o] = b / m; }
   }
-  const r = { epoch, ratio };
+  const r = { epoch, ratio, F, B };
   ratioCache.set(key, r);
   return r;
+}
+
+// The slowdown each way along each street edge for buses (mode 'bus') or streetcars and LRT in a kind of day and road
+// period: the roads' (roadRatio), except where a bus lane in force frees them (1). {epoch, F, B}, or null before
+// anything is known and with no lanes.
+function transitRatio(kind, period, mode) {
+  const bus = mode === 'bus';
+  const key = `${kind}:${period}:${bus ? 'bus' : 'rail'}`;
+  const rr = roadRatio(kind, period);
+  const epoch = `${rr?.epoch ?? 0}:${laneEpoch}`;
+  const hit = transitCache.get(key);
+  if (hit && hit.epoch === epoch) return hit;
+  if (!rr && !lanes?.n) return null;
+  const n = busGraph.streets.edges.a.length;
+  const F = rr ? Float32Array.from(rr.F) : new Float32Array(n).fill(1);
+  const B = rr ? Float32Array.from(rr.B) : new Float32Array(n).fill(1);
+  if (lanes?.n) {
+    for (let k = 0; k < Math.min(n, lanes.only.length); k++) {
+      if (laneFree(lanes, k, true, bus, kind, period)) F[k] = 1;
+      if (laneFree(lanes, k, false, bus, kind, period)) B[k] = 1;
+    }
+  }
+  const r = { epoch, F, B };
+  transitCache.set(key, r);
+  return r;
+}
+
+// Signal priority's cost to other traffic depends on how many buses and streetcars call for it: worked out again when
+// lines, lanes or streets change, with the signal waits of cars and of the lines along the streets.
+function refreshPriority() {
+  carPriority(net);
+  for (const sv of net.services) if (sv.road) delete sv.road.sig;
+  roads.sig = signalDelays(roads, net.signals);
+  laneEpoch++;
 }
 
 // The streets each streetcar service runs along, matched through its stops (a service whose street route strays
@@ -600,7 +656,8 @@ function occurrenceAt(m) {
 
 function startRoadJob(occ) {
   if (!learned.has(occ.key)) setLearned(occ.key, roads.t0.slice());
-  roadJob = job(skimJob(roads, learned.get(occ.key), lastFlows.get(occ.key) ?? null, occ.period), roads.Z + 1, { occ });
+  roadJob = job(skimJob(roads, learned.get(occ.key), lastFlows.get(occ.key) ?? null, occ.period, laneArcs(roads, lanes, occ.kind, occ.period)),
+    roads.Z + 1, { occ });
 }
 
 // Runs the next period's job, due by the end of this one (or at once); keeps what it learned.
@@ -616,7 +673,7 @@ function finishRoadJob(now) {
 // The day's driving for Statistics, a period at a time (each period's figures as its job finds them, before it runs:
 // the night's are in by 19:00), sent with the day's trips.
 const roadDays = new Map(); // day -> {vkm, vh, vh0, lost: Map name -> [vehicle-hours, worst slowdown], pm}
-let watched = []; // stretches traffic relief contracts are judged on ('trafficWatch'): [{id, ways}]
+let watched = []; // stretches traffic relief and transit priority contracts are judged on ('trafficWatch'): [{id, ways, bus}]
 function noteRoads(occ, result) {
   const day = Math.floor(occ.start / DAY_MIN);
   const f = roadFigures(roads, result.ratio, result.volume);
@@ -624,10 +681,14 @@ function noteRoads(occ, result) {
   const d = roadDays.get(day) ?? { vkm: 0, vh: 0, vh0: 0, lost: new Map(), periods: new Set() };
   if (d.periods.has(occ.period)) return; // (made again after a street opened: keep the first)
   d.periods.add(occ.period);
-  // The evening peak on a weekday: the worst stretches (for offers) and the watched ones' drive, minutes.
+  // The evening peak on a weekday: the worst stretches (for offers; with a bus's minutes along them) and the watched
+  // ones' drive (or bus run), minutes.
   if (occ.period === 2 && occ.kind === 'weekday') {
-    d.pm = { stretches: worstStretches(roads, result.ratio, result.volume),
-      watch: Object.fromEntries(watched.map((w) => [w.id, Math.round(stretchMinutes(roads, result.ratio, w.ways)[0] * 10) / 10])) };
+    const rr = transitRatio('weekday', 2, 'bus');
+    const r1 = (x) => Math.round(x * 10) / 10;
+    const stretches = worstStretches(roads, result.ratio, result.volume).map((s) => ({ ...s, bus: busStretchMinutes(net, rr, s.ways).map(r1) }));
+    d.pm = { stretches,
+      watch: Object.fromEntries(watched.map((w) => [w.id, r1(w.bus ? busStretchMinutes(net, rr, w.ways)[0] : stretchMinutes(roads, result.ratio, w.ways)[0])])) };
   }
   d.vkm += f.vkm;
   d.vh += f.vh;
@@ -672,14 +733,17 @@ function playerGeom(g) {
 function rebuildStreets() {
   const full = withPlayerStreets(withOutside(streetsData, outsideData), playerStreets);
   busGraph = buildBusGraph(full, city.kx, city.ky);
-  net.streets = { len: full.edges.len, kmh: full.edges.kmh };
+  net.streets = { len: full.edges.len, kmh: full.edges.kmh, a: full.edges.a, b: full.edges.b };
   net.signals = signalPlan(full, signalsData, city.kx, city.ky);
   applyGrades(net.signals, full, playerStreets.filter((s) => s.type === 'grade'));
+  applyPriority(net.signals, full, playerStreets.filter((s) => s.type === 'priority'));
+  lanes = laneState(full.edges, playerStreets, full.origin);
+  transitCache.clear();
   postMessage({ type: 'signals', signals: signalsForMap(net.signals) });
-  for (const sv of net.services) if (sv.road) { delete sv.road.sig; roadSignals(net, sv.road); } // (the signals they wait at, again)
   const old = roads;
   roads = buildRoads(playerStreets.length ? full : streetsData, city, gatewaysData);
-  roads.sig = signalDelays(roads, net.signals);
+  refreshPriority(); // (and the signals the lines wait at, found again)
+  for (const sv of net.services) if (sv.road) { delete sv.road.fwd; roadSignals(net, sv.road); }
   applyWorks(roads, works, city.kx, city.ky);
   for (const [key, t] of [...learned]) setLearned(key, remapTimes(old, t, roads));
   ratioCache.clear();
@@ -778,6 +842,7 @@ function setDestMethod(method) {
 // stop sending vehicles and their waiting riders find another way; path costs follow within seconds.
 function setLines(defs, suspend) {
   const { added, retired } = setPlayerLines(net, withStreets(defs), suspend);
+  if (net.signals?.priority?.size) refreshPriority(); // (more or fewer buses calling for priority)
   if (travel) setHubStops(travel);
   trains.start(minute, added);
   for (const r of trains.retire(retired)) reroute(r, minute);
@@ -817,6 +882,7 @@ function project(m) {
     draft.streets = net.streets;
     draft.signals = net.signals;
     draft.roadRatio = roadRatio;
+    draft.transitRatio = transitRatio;
     attachRoads(draft, streetRoads());
   }
   setPlayerLines(draft, withStreets(m.lines));

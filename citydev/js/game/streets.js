@@ -229,37 +229,37 @@ export function evaluateStreet(plan, opened = []) {
   return { ll, joins, lengthKm, cost, days, problems, joined };
 }
 
-// A widening (M7 stage 1 part 2): a plan of kind 'street', type 'widen', whose two points pick the ends of a stretch of
-// one road (any class but local). The stretch runs block by block along that road between them, and on a divided
-// road takes in the other carriageway too. opened: widenings already open ({opened: {edges}}), for the lanes now.
-// {ll (the stretch's line), joins (none), edges, name, cls, lengthKm, laneKm, lanes (most each way now), cost, days,
-// problems, joined}.
-export function evaluateWiden(plan, opened = []) {
-  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], name: '', cls: null, lengthKm: 0, laneKm: 0,
-    lanes: 0, cost: 0, days: 0, problems: [], joined: 0 };
-  if (!baseNow) return none;
-  const { E, classes, lines, adj } = baseNow;
-  const ok = (k) => WIDEN[classes[E.cls[k]]] !== undefined;
-  // The road a point picks: the nearest piece of a road that can be widened, within SNAP_M.
-  const pick = (p) => {
-    let best = null;
-    for (const [a, b, , , , cls, k] of around(baseNow.segs, p[0], p[1])) {
-      if (!WIDEN[cls]) continue;
+// A stretch of one named road between two points on it (widenings, bus lanes, transit-only streets, signal priority):
+// ok(k), the blocks it may use; what, the kind of road for the problem text. {main (its blocks in order from the
+// first point), fwd (each driven along a->b going from the first point to the second), other (a divided road: the
+// other carriageway's one-way blocks beside it, Map edge -> 1 if it runs from the first point to the second), ll (its
+// line), name, kA, problems}.
+function roadStretch(points, ok, what) {
+  const { E, lines, adj } = baseNow;
+  // The pieces of road a point may pick: those that may be used within SNAP_M, the nearest on each edge.
+  const near = (p) => {
+    const out = new Map();
+    for (const [a, b, , , , , k] of around(baseNow.segs, p[0], p[1])) {
+      if (!ok(k)) continue;
       const dx = (b[0] - a[0]) * KX;
       const dy = (b[1] - a[1]) * KY;
       const u = Math.max(0, Math.min(1, (((p[0] - a[0]) * KX) * dx + ((p[1] - a[1]) * KY) * dy) / (dx * dx + dy * dy || 1)));
       const d = metres(p, [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]);
-      if (d <= SNAP_M && (!best || d < best.d)) best = { d, k };
+      if (d <= SNAP_M && d < (out.get(k) ?? Infinity)) out.set(k, d);
     }
-    return best?.k ?? null;
+    return [...out].sort((x, y) => x[1] - y[1]);
   };
-  const ks = plan.points.slice(0, 2).map(pick);
-  if (plan.points.length < 2) return none;
-  if (ks.includes(null)) return { ...none, problems: ['Both ends must be on a road that can be widened (a highway, arterial or collector, not a local street)'] };
-  const [kA, kB] = ks;
+  if (points.length < 2) return { problems: [] };
+  const [cA, cB] = points.slice(0, 2).map(near);
+  if (!cA.length || !cB.length) return { problems: [`Both ends must be on ${what}`] };
+  // Both ends on one road where they can be (a point at a corner is near the cross street too).
+  let pair = [cA[0][0], cB[0][0]];
+  let bestD = Infinity;
+  for (const [ka, da] of cA) for (const [kb, db] of cB) if (E.name[ka] && E.name[ka] === E.name[kb] && da + db < bestD) { bestD = da + db; pair = [ka, kb]; }
+  const [kA, kB] = pair;
   const nameIdx = E.name[kA];
   const name = baseNow.names[nameIdx] || '';
-  if (!name || E.name[kB] !== nameIdx) return { ...none, problems: ['Both ends must be on the same named road'] };
+  if (!name || E.name[kB] !== nameIdx) return { problems: ['Both ends must be on the same named road'] };
   // Block by block along the road (either way along a one-way piece: its other carriageway is taken in below).
   const dist = new Map();
   const via = new Map();
@@ -280,34 +280,54 @@ export function evaluateWiden(plan, opened = []) {
       if (c < (dist.get(m) ?? Infinity)) { dist.set(m, c); via.set(m, k); heap.push([c, m]); }
     }
   }
-  if (end === null) return { ...none, name, problems: [`${name} does not run on unbroken between the two ends`] };
+  if (end === null) return { name, problems: [`${name} does not run on unbroken between the two ends`] };
   const path = [];
   for (let n = end; via.has(n); n = E.a[via.get(n)] === n ? E.b[via.get(n)] : E.a[via.get(n)]) path.unshift(via.get(n));
   const main = [kA, ...path.filter((k) => k !== kA && k !== kB), ...(kA !== kB ? [kB] : [])];
-  // Its line, block after block.
+  // Its line, block after block (and which way each block is driven going along it).
   let node = main.length > 1 ? (E.a[main[0]] === E.a[main[1]] || E.a[main[0]] === E.b[main[1]] ? E.b[main[0]] : E.a[main[0]]) : E.a[main[0]];
   const ll = [];
+  const fwd = [];
   for (const k of main) {
+    fwd.push(E.a[k] === node ? 1 : 0);
     const pts = E.a[k] === node ? lines[k] : lines[k].slice().reverse();
     ll.push(...(ll.length ? pts.slice(1) : pts));
     node = E.a[k] === node ? E.b[k] : E.a[k];
   }
   // A divided road: the other carriageway's one-way blocks beside it, running the other way.
-  const edges = new Set(main);
-  for (const k of main) {
-    if (!E.oneway[k]) continue;
+  const other = new Map();
+  main.forEach((k, i) => {
+    if (!E.oneway[k]) return;
     const p = lines[k];
     const mid = p[Math.floor(p.length / 2)];
     const ux = (p.at(-1)[0] - p[0][0]) * KX;
     const uy = (p.at(-1)[1] - p[0][1]) * KY;
     for (const [a, b, , , , , k2] of around(baseNow.segs, mid[0], mid[1])) {
-      if (edges.has(k2) || E.name[k2] !== nameIdx || !E.oneway[k2] || !ok(k2)) continue;
+      if (main.includes(k2) || other.has(k2) || E.name[k2] !== nameIdx || !E.oneway[k2] || !ok(k2)) continue;
       const vx = (b[0] - a[0]) * KX;
       const vy = (b[1] - a[1]) * KY;
       const dot = (ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) || 1);
-      if (dot < -0.8 && ll.some((q) => metres(q, a) < 60)) edges.add(k2);
+      if (dot < -0.8 && ll.some((q) => metres(q, a) < 60)) other.set(k2, fwd[i] ? 0 : 1);
     }
-  }
+  });
+  return { main, fwd, other, ll, name, kA, problems: [] };
+}
+
+// A widening (M7 stage 1 part 2): a plan of kind 'street', type 'widen', whose two points pick the ends of a stretch of
+// one road (any class but local). The stretch runs block by block along that road between them, and on a divided
+// road takes in the other carriageway too. opened: widenings already open ({opened: {edges}}), for the lanes now.
+// {ll (the stretch's line), joins (none), edges, name, cls, lengthKm, laneKm, lanes (most each way now), cost, days,
+// problems, joined}.
+export function evaluateWiden(plan, opened = []) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], name: '', cls: null, lengthKm: 0, laneKm: 0,
+    lanes: 0, cost: 0, days: 0, problems: [], joined: 0 };
+  if (!baseNow) return none;
+  const { E, classes } = baseNow;
+  const st = roadStretch(plan.points, (k) => WIDEN[classes[E.cls[k]]] !== undefined,
+    'a road that can be widened (a highway, arterial or collector, not a local street)');
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  const { main, ll, name, kA } = st;
+  const edges = new Set([...main, ...st.other.keys()]);
   // Lanes now (the city's and widenings open), what it costs.
   const extra = new Map();
   for (const q of opened) for (const k of q.opened?.edges ?? []) extra.set(k, (extra.get(k) ?? 0) + 1);
@@ -461,11 +481,110 @@ export function waysLine(ways) {
   return out;
 }
 
+// Bus lanes, transit-only streets and signal priority (M7 stage 2): plans of kind 'street', types 'buslane',
+// 'transit' and 'priority', whose two points pick a stretch of one road as a widening's do (any street but highways).
+// A bus lane runs both ways or one (plan.way: 'both', 'with' from the first point to the second, 'against'), in the
+// curb traffic lane (cars lose it) or the parking lane (plan.lane: 'curb' | 'parking'), all day or in the weekday rush
+// hours (plan.hours: 'all' | 'rush'). Paint and signs: built overnight.
+export const LANE_WORK = {
+  buslane: { perKm: 1e6, days: 1 }, // a km of lane one way
+  transit: { perKm: 2e6, days: 2 }, // a km of street (signs, turn bans, curbs at the ends)
+  priority: { perSignal: 50e3, days: 1 }, // transit detectors and new signal timing
+};
+const LANE_CLASSES = new Set(['primary', 'secondary', 'tertiary', 'unclassified', 'residential']);
+const laneRoad = (k) => LANE_CLASSES.has(baseNow.classes[baseNow.E.cls[k]]);
+const LANE_ROAD_TEXT = 'a street (not a highway)';
+
+// {ll, joins, edges (the stretch's blocks, both carriageways), ways ([edge, 1 along a->b | 0 against] the lane takes),
+// name, lengthKm, laneKm, cost, days, problems, joined, skipped (blocks left out and why)}. opened: bus lanes open.
+export function evaluateBusLane(plan, opened = []) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], ways: [], name: '', lengthKm: 0, laneKm: 0,
+    cost: 0, days: 0, problems: [], joined: 0, skipped: [] };
+  if (!baseNow) return none;
+  const { E } = baseNow;
+  const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  // Each way along each block: [edge, 1 along a->b, 1 from the first point to the second].
+  const all = [];
+  st.main.forEach((k, i) => {
+    if (E.oneway[k]) all.push([k, 1, st.fwd[i]]);
+    else all.push([k, st.fwd[i], 1], [k, 1 - st.fwd[i], 0]);
+  });
+  for (const [k, w] of st.other) all.push([k, 1, w]);
+  const way = plan.way ?? 'both';
+  const have = new Set();
+  for (const q of opened) for (const [k, f] of q.opened?.ways ?? []) have.add(2 * k + (f ? 0 : 1));
+  const ways = [];
+  const skip = { lane: 0, park: 0, have: 0 };
+  let m = 0;
+  for (const [k, f, w] of all) {
+    if (way !== 'both' && w !== (way === 'with' ? 1 : 0)) continue;
+    const h = E.busHrs?.[k] ?? 0;
+    const real = f ? h & 15 : (h >> 4) & 15;
+    if (have.has(2 * k + (f ? 0 : 1)) || real === 15) { skip.have++; continue; }
+    if (plan.lane === 'parking') {
+      const curb = E.curb?.[k] ?? 10;
+      if (!(f ? curb & 3 : (curb >> 2) & 3)) { skip.park++; continue; }
+    } else if (((f ? E.lanesF?.[k] : E.lanesB?.[k]) || E.lanes[k]) < 2) { skip.lane++; continue; }
+    ways.push([k, f]);
+    m += E.len[k];
+  }
+  const skipped = [skip.lane && `${skip.lane} with one lane that way (a parking lane or a transit-only street can be used there)`,
+    skip.park && `${skip.park} with no parking on that side`, skip.have && `${skip.have} with a bus lane already`].filter(Boolean);
+  const lengthKm = st.main.reduce((t, k) => t + E.len[k], 0) / 1000;
+  const laneKm = m / 1000;
+  return { ll: st.ll, joins: st.ll.map(() => null), edges: [...st.main, ...st.other.keys()], ways, name: st.name, lengthKm, laneKm,
+    cost: laneKm * LANE_WORK.buslane.perKm, days: LANE_WORK.buslane.days,
+    problems: ways.length ? [] : [`No block here can take a bus lane${skipped.length ? `: ${skipped.join(', ')}` : ''}`], joined: 2, skipped };
+}
+
+// A transit-only street: cars may cross it, and drive a block of it only to reach a place on it; buses and streetcars
+// run free of traffic both ways all day.
+export function evaluateTransitOnly(plan) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], name: '', lengthKm: 0, cost: 0, days: 0,
+    problems: [], joined: 0 };
+  if (!baseNow) return none;
+  const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  const lengthKm = st.main.reduce((t, k) => t + baseNow.E.len[k], 0) / 1000;
+  return { ll: st.ll, joins: st.ll.map(() => null), edges: [...st.main, ...st.other.keys()], name: st.name, lengthKm,
+    cost: lengthKm * LANE_WORK.transit.perKm, days: LANE_WORK.transit.days, problems: [], joined: 2 };
+}
+
+// Signal priority along a stretch: its signals (those within 30 m of the road, one per junction) wait buses and
+// streetcars on it half as long; the crossing roads' traffic waits a little longer (transit.js carPriority).
+export function evaluatePriority(plan) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], name: '', lengthKm: 0, signals: 0, cost: 0,
+    days: 0, problems: [], joined: 0 };
+  if (!baseNow || !sigNodes) return none;
+  const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  const found = [];
+  for (let i = 1; i < st.ll.length; i++) {
+    const [a, b] = [st.ll[i - 1], st.ll[i]];
+    const n = Math.max(1, Math.ceil(metres(a, b) / 25));
+    for (let j = 0; j <= n; j++) {
+      const p = [a[0] + ((b[0] - a[0]) * j) / n, a[1] + ((b[1] - a[1]) * j) / n];
+      for (const q of around(sigNodes, p[0], p[1])) if (metres(p, q) < 30 && !found.some((x) => metres(x, q) < 45)) found.push(q);
+    }
+  }
+  const lengthKm = st.main.reduce((t, k) => t + baseNow.E.len[k], 0) / 1000;
+  return { ll: st.ll, joins: st.ll.map(() => null), edges: [...st.main, ...st.other.keys()], name: st.name, lengthKm, signals: found.length,
+    cost: found.length * LANE_WORK.priority.perSignal, days: LANE_WORK.priority.days,
+    problems: found.length ? [] : [`There are no traffic signals on ${st.name} between the two ends`], joined: 2 };
+}
+
+// Kinds that pick a stretch of one road with two points.
+export const STRETCH_TYPES = new Set(['widen', 'buslane', 'transit', 'priority']);
+
 // Any street plan: a widening, or a street (opened: your plans open, of both sorts).
-export const NOT_STREETS = new Set(['widen', 'grade']); // plans of kind 'street' that build no street
+export const NOT_STREETS = new Set(['widen', 'grade', 'buslane', 'transit', 'priority']); // plans of kind 'street' that build no street
 export const evaluateStreetPlan = (plan, opened = []) => (plan.type === 'widen' ? evaluateWiden(plan, opened.filter((q) => q.type === 'widen'))
   : plan.type === 'grade' ? evaluateGrade(plan, opened.filter((q) => q.type === 'grade'))
-    : evaluateStreet(plan, opened.filter((q) => !NOT_STREETS.has(q.type))));
+    : plan.type === 'buslane' ? evaluateBusLane(plan, opened.filter((q) => q.type === 'buslane'))
+      : plan.type === 'transit' ? evaluateTransitOnly(plan)
+        : plan.type === 'priority' ? evaluatePriority(plan)
+          : evaluateStreet(plan, opened.filter((q) => !NOT_STREETS.has(q.type))));
 
 // A street is built in one phase.
 export const streetPhases = (plan, ev) => [{ p: 0, from: plan.name || `New street ${plan.ref}`, to: '', cost: ev.cost, days: ev.days,
@@ -486,6 +605,8 @@ export function streetSites(ev) {
 export const streetsForSim = (opened) => [...opened].sort((a, b) => a.opened.seq - b.opened.seq)
   .map((p) => (p.type === 'widen' ? { id: p.id, type: 'widen', edges: p.opened.edges }
     : p.type === 'grade' ? { id: p.id, type: 'grade', lon: p.points[0][0], lat: p.points[0][1], through: p.opened.through }
+    : p.type === 'buslane' ? { id: p.id, type: 'buslane', ways: p.opened.ways, lane: p.lane ?? 'curb', hours: p.hours ?? 'all' }
+    : p.type === 'transit' || p.type === 'priority' ? { id: p.id, type: p.type, edges: p.opened.edges }
     : { id: p.id, type: p.type, name: p.name || `New street ${p.ref}`, pts: p.points, joins: p.opened.joins }));
 
 // Segments of your opened streets, for development lots to face: [[lon0, lat0, lon1, lat1, cls]].

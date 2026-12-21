@@ -28,6 +28,7 @@ export const FAMILIES = {
   link: { label: 'Street link', unit: 1, deadline: 8, sustain: 1 },
   // Traffic relief (M7 stage 1 part 2): per vehicle-hour of delay cut on the stretch each weekday evening peak.
   traffic: { label: 'Traffic relief', unit: 60000, deadline: 8, sustain: 3 },
+  transitway: { label: 'Transit priority', unit: 5e6, deadline: 6, sustain: 3 }, // per bus-minute cut along the stretch
 };
 export const LINK = { endM: 100, placeM: 150, detour: 1.3, margin: 1.25 }; // join within endM of an end; pass within placeM of a place
 
@@ -130,6 +131,10 @@ export const TUNING = {
   // Traffic relief: a stretch losing at least minLost vehicle-hours an evening peak, minDelay minutes over free flow;
   // the target cuts `cut` of its delay.
   traffic: { minLost: 300, minDelay: 2, cut: 0.25 },
+  // Bus lanes against keeping a road moving (a conflicting pair, M7 stage 2): on a jammed street (not a highway) where
+  // a bus is held up at least minDelay minutes, the community wants half that cut (cut), drivers want the drive no
+  // more than `slack` slower than now, paid as if keeping `keepShare` of its delay off.
+  lanes: { minDelay: 1, cut: 0.5, slack: 0.1, keepShare: 0.05 },
   gateway: {
     minCars: 20000, cut: 0.05,
     sides: [ // the first whose test a crossing passes
@@ -164,6 +169,14 @@ export const STANDING = {
   subsidy: [0.8, 1.2], // the City's subsidy per trip × this, from City standing 0 to 100
   // Fare changes (SPEC §8.1): per 10% rise in the fare index; cuts earn back a third of that, at most 3 a change.
   fareRise: { community: -4, city: -2 },
+  // Street space for transit (M7 stage 2), on opening: per km of lane (one way) or of street, each issuer's change, and
+  // the most one project moves it. A parking lane costs drivers less (they keep their lanes); signal priority nothing.
+  lanes: {
+    buslane: { drivers: -1, community: 0.5 },
+    parking: { drivers: -0.4, community: 0.3 },
+    transit: { drivers: -3, community: 1 },
+    max: 8,
+  },
   slotsPer: 3, // one more contract slot for each this many completed…
   maxSlots: 6, // …up to this
 };

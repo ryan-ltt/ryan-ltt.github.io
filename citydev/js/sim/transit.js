@@ -329,18 +329,48 @@ export function attachRoads(net, roads) {
   finalize(net);
 }
 
-// Minutes to the end of each of a road's edges for a vehicle of `mode` (ratio: slowdown per street edge, or null
-// for free flow).
-function roadClock(net, road, mode, ratio) {
-  const { len, kmh } = net.streets;
+// Which way a road runs along each of its edges (1: along a->b), found once.
+function roadFwd(net, road) {
+  if (road.fwd) return road.fwd;
+  const { a, b } = net.streets;
+  const { edges } = road;
+  const fwd = new Uint8Array(edges.length).fill(1);
+  if (a) {
+    for (let i = 0; i < edges.length; i++) {
+      const k = edges[i];
+      if (i + 1 < edges.length) {
+        const k2 = edges[i + 1];
+        fwd[i] = b[k] === a[k2] || b[k] === b[k2] ? 1 : 0;
+      } else if (i > 0) {
+        const k0 = edges[i - 1];
+        fwd[i] = a[k] === a[k0] || a[k] === b[k0] ? 1 : 0;
+      }
+    }
+  }
+  road.fwd = fwd;
+  return fwd;
+}
+
+// The slowdown on a road's edge i for a vehicle going along the road (back: the other way): rr is net.transitRatio's
+// {F, B} (per street edge, each way, 1 where a bus lane frees it), or null for free flow.
+function edgeRatio(rr, road, i, back) {
+  if (!rr) return 1;
+  return ((road.fwd[i] === 1) !== back ? rr.F : rr.B)[road.edges[i]];
+}
+
+// Minutes to the end of each of a road's edges for a vehicle of `mode` going along it (back: the other way; minutes
+// still counted from the road's start). rr: see edgeRatio.
+function roadClock(net, road, mode, rr, back = false) {
+  const { kmh } = net.streets;
   const max = MODE[mode].road.maxKmh;
   const T = new Float64Array(road.edges.length);
+  roadFwd(net, road);
   let t = 0;
   let prev = 0;
   for (let i = 0; i < road.edges.length; i++) {
     const e = road.edges[i];
     const v = Math.min(max, (kmh[e] || DEFAULT_KMH) * ROAD_CRUISE);
-    t += ((road.ends[i] - prev) / 1000 / v) * 60 * (ratio ? ratio[e] : 1);
+    t += ((road.ends[i] - prev) / 1000 / v) * 60 * edgeRatio(rr, road, i, back);
     prev = road.ends[i];
     T[i] = t;
   }
@@ -366,11 +396,11 @@ function clockAt(road, T, x) {
 }
 
 // Arrival and departure minutes at each stop of a direction on its road.
-function roadTimes(net, sv, dir, ratio) {
+function roadTimes(net, sv, dir, rr) {
   roadSignals(net, sv.road);
   const mode = net.lines[sv.line].mode;
   const m = MODE[mode];
-  const T = roadClock(net, sv.road, mode, ratio);
+  const T = roadClock(net, sv.road, mode, rr, dir.roadAt.length > 1 && dir.roadAt[0] > dir.roadAt[dir.roadAt.length - 1]);
   const arrive = [0];
   const depart = [0];
   for (let k = 1; k < dir.stops.length; k++) {
@@ -387,8 +417,8 @@ function roadTimes(net, sv, dir, ratio) {
 export function roadRunMinutes(net, mode, road, kind, period) {
   const r = roadOf(road);
   roadSignals(net, r);
-  const rr = net.roadRatio?.(kind, SERVICE_TO_ROAD[period]);
-  const T = roadClock(net, r, mode, rr?.ratio ?? null);
+  const rr = net.transitRatio?.(kind, SERVICE_TO_ROAD[period], mode) ?? null;
+  const T = roadClock(net, r, mode, rr);
   const m = MODE[mode];
   const n = r.stopAt.length;
   return Math.abs(clockAt(r, T, r.stopAt[n - 1]) - clockAt(r, T, r.stopAt[0])) + (n - 1) * m.road.accelMin + Math.max(0, n - 2) * m.dwellMin;
@@ -401,21 +431,21 @@ function freeProfiles(net, sv) {
 }
 
 // A direction's timetable for vehicles leaving in this kind of day and service period: {arrive, depart}
-// (minutes from leaving the first stop). On streets, from the period's congested road times (net.roadRatio,
+// (minutes from leaving the first stop). On streets, from the period's congested road times (net.transitRatio,
 // set by the worker; cached until those change); otherwise the fixed one.
 export function profileOf(net, v, d, kind, period) {
   const sv = net.services[v];
   const dir = sv.dirs[d];
-  if (!sv.road || !net.streets || !net.roadRatio) return dir;
+  if (!sv.road || !net.streets || !net.transitRatio) return dir;
   const line = net.lines[sv.line];
   const rp = SERVICE_TO_ROAD[period];
-  const rr = ownWay(line) ? null : net.roadRatio(kind, rp);
+  const rr = ownWay(line) ? null : net.transitRatio(kind, rp, line.mode);
   const key = `${kind}:${rp}`;
   const epoch = rr?.epoch ?? 0;
   if (!dir.prof) dir.prof = new Map();
   const hit = dir.prof.get(key);
   if (hit && hit.epoch === epoch) return hit;
-  const p = { epoch, ...roadTimes(net, sv, dir, rr?.ratio ?? null) };
+  const p = { epoch, ...roadTimes(net, sv, dir, rr) };
   dir.prof.set(key, p);
   return p;
 }
@@ -575,6 +605,97 @@ function signalMean(P, c, ph) {
   return (red * red) / (2 * C) / 60;
 }
 
+// The same for traffic at a junction with signal priority (P.tsp, carPriority): the green the buses and streetcars
+// on the priority road call for is taken from the crossing road, so its traffic waits longer and the priority road's less.
+function signalMeanTsp(P, c, ph) {
+  const t = P.tsp?.get(c);
+  if (!t) return signalMean(P, c, ph);
+  const C = P.C[c];
+  const g = (ph ? P.gMin[c] : P.gMaj[c]) + (ph === t.ph ? t.d : -t.d);
+  return ((C - g) ** 2) / (2 * C) / 60;
+}
+
+// Signal priority (M7 stage 2, player's choice 2026-12-21): along a stretch you give it, buses and streetcars wait
+// half as long at each signal (an early or held green as they come). priority: [{edges}] → P.priority: Map cluster ->
+// Set of the stretch's edges at it.
+export const PRIORITY_WAIT = 0.5;
+const PRIORITY_EXT_SEC = 10; // green moved to the priority road per bus or streetcar calling for it
+export function applyPriority(P, streets, priority) {
+  P.priority = new Map();
+  P.tsp = new Map();
+  const E = streets.edges;
+  const add = (c, k) => {
+    if (c === undefined) return;
+    if (!P.priority.has(c)) P.priority.set(c, new Set());
+    P.priority.get(c).add(k);
+  };
+  for (const s of priority) {
+    for (const k of s.edges ?? []) {
+      if (k >= E.a.length) continue;
+      for (const [, c] of P.edgeSig.get(k) ?? []) add(c, k);
+      add(P.nodeSig.get(E.a[k]), k);
+      add(P.nodeSig.get(E.b[k]), k);
+    }
+  }
+}
+const hasPriority = (P, c, k) => !!P.priority?.get(c)?.has(k);
+
+// Minutes a bus takes along a stretch of road (ways: city edge × 2 + 1 going against a->b, in order) at a period's
+// transit slowdowns (rr: the worker's transitRatio, null for empty roads), with the signals' average waits (halved
+// where it has priority). [now, on empty roads].
+export function busStretchMinutes(net, rr, ways) {
+  const { len, kmh, a, b } = net.streets;
+  const P = net.signals;
+  const max = MODE.bus.road.maxKmh;
+  let now = 0;
+  let free = 0;
+  for (const w of ways) {
+    const k = w >> 1;
+    const fwd = (w & 1) === 0;
+    const run = (len[k] / 1000 / Math.min(max, (kmh[k] || DEFAULT_KMH) * ROAD_CRUISE)) * 60;
+    let sig = 0;
+    if (P) {
+      const wait = (c) => (freeAt(P, c, k) ? 0 : hasPriority(P, c, k) ? signalMean(P, c, phaseOf(P, c, k)) * PRIORITY_WAIT : signalMeanTsp(P, c, phaseOf(P, c, k)));
+      for (const [, c] of P.edgeSig.get(k) ?? []) sig += wait(c);
+      const c = P.nodeSig.get(fwd ? b[k] : a[k]);
+      if (c !== undefined) sig += wait(c);
+    }
+    now += run * (rr ? (fwd ? rr.F : rr.B)[k] : 1) + sig;
+    free += run + sig;
+  }
+  return [now, free];
+}
+
+// What signal priority costs other traffic, junction by junction: each bus or streetcar on the priority road moves
+// PRIORITY_EXT_SEC of green to it when it comes (calls a cycle: weekday daytime trips through the junction), up to
+// leaving the crossing road 10 s. Sets P.tsp: Map cluster -> {ph (the priority road's green), d (seconds moved)}.
+export function carPriority(net) {
+  const P = net.signals;
+  if (!P?.priority) return;
+  P.tsp = new Map();
+  if (!P.priority.size) return;
+  const calls = new Map(); // cluster -> transit vehicles an hour through it on the priority road
+  net.services.forEach((sv, v) => {
+    if (!sv.road || sv.retired) return;
+    let tph = 0;
+    for (let h = 7; h < 19; h++) { const hw = headway(net, v, 'weekday', h); if (hw !== Infinity) tph += 60 / hw; }
+    tph = (tph / 12) * sv.dirs.length;
+    if (!tph) return;
+    const seen = new Set();
+    for (const k of sv.road.edges) {
+      for (const [c, ks] of P.priority) if (!seen.has(c) && ks.has(k)) { seen.add(c); calls.set(c, (calls.get(c) ?? 0) + tph); }
+    }
+  });
+  for (const [c, ks] of P.priority) {
+    const n = calls.get(c);
+    if (!n) continue;
+    const ph = phaseOf(P, c, ks.values().next().value);
+    const other = ph ? P.gMaj[c] : P.gMin[c];
+    const d = Math.max(0, Math.min(PRIORITY_EXT_SEC * Math.min(1, (n * P.C[c]) / 3600), other - 10));
+    if (d > 0) P.tsp.set(c, { ph, d });
+  }
+}
+
 // Grade separations (M7 stage 1 part 2): a junction whose through road passes over or under it. grades: [{lon, lat,
 // through (a street name)}]. The through road's edges at the junction are kept on the plan (P.grades), and its traffic
 // (cars, buses, streetcars) no longer meets that junction's signal; the crossing road still does.
@@ -614,7 +735,7 @@ export function signalDelays(R, P) {
     const meet = (c, k, at) => {
       if (at < 35 || met.has(c) || freeAt(P, c, k)) return;
       met.add(c);
-      wait += signalMean(P, c, phaseOf(P, c, k));
+      wait += signalMeanTsp(P, c, phaseOf(P, c, k));
     };
     for (const k of R.arcEdges[a]) {
       const ab = E.a[k] === cur;
@@ -655,26 +776,32 @@ export function roadSignals(net, road) {
         if (freeAt(P, c, k)) continue; // (over or under it)
         const f = Math.min(1, at / (E.len[k] || 1));
         const ph = phaseOf(P, c, k);
-        out.push([start + (ends[i] - start) * (ab ? f : 1 - f), c, ph, ph]);
+        out.push([start + (ends[i] - start) * (ab ? f : 1 - f), c, ph, ph, hasPriority(P, c, k)]);
       }
       if (i + 1 < edges.length) {
         const c = P.nodeSig.get(endNode);
-        if (c !== undefined && !(freeAt(P, c, k) && freeAt(P, c, edges[i + 1]))) out.push([ends[i], c, phaseOf(P, c, k), phaseOf(P, c, edges[i + 1])]);
+        if (c !== undefined && !(freeAt(P, c, k) && freeAt(P, c, edges[i + 1]))) {
+          out.push([ends[i], c, phaseOf(P, c, k), phaseOf(P, c, edges[i + 1]), hasPriority(P, c, k) || hasPriority(P, c, edges[i + 1])]);
+        }
       }
     }
     out.sort((a, b) => a[0] - b[0]);
   }
   const keep = out.filter((s, i) => !i || s[1] !== out[i - 1][1]);
   const sig = { m: Float64Array.from(keep, (s) => s[0]), c: Int32Array.from(keep, (s) => s[1]),
-    ph: Uint8Array.from(keep, (s) => s[2]), phB: Uint8Array.from(keep, (s) => s[3]), cum: new Float64Array(keep.length + 1) };
-  keep.forEach((s, i) => { sig.cum[i + 1] = sig.cum[i] + (signalMean(P, s[1], s[2]) + signalMean(P, s[1], s[3])) / 2; });
+    ph: Uint8Array.from(keep, (s) => s[2]), phB: Uint8Array.from(keep, (s) => s[3]), pri: Uint8Array.from(keep, (s) => (s[4] ? 1 : 0)),
+    cum: new Float64Array(keep.length + 1) };
+  // (at a signal with priority: half the plain wait; at one where another road has it, the crossing road's longer one)
+  const mean = (s, ph) => (s[4] ? signalMean(P, s[1], ph) * PRIORITY_WAIT : signalMeanTsp(P, s[1], ph));
+  keep.forEach((s, i) => { sig.cum[i + 1] = sig.cum[i] + (mean(s, s[2]) + mean(s, s[3])) / 2; });
   road.sig = sig;
   return sig;
 }
 
-// Minutes driving a road from metres a to b (a < b), at the given slowdown per street edge.
-function driveMin(net, road, mode, ratio, a, b) {
-  const { len, kmh } = net.streets;
+// Minutes driving a road from metres a to b (a < b), going along it (back: the other way). rr: see edgeRatio.
+function driveMin(net, road, mode, rr, a, b, back = false) {
+  const { kmh } = net.streets;
+  roadFwd(net, road);
   const max = MODE[mode].road.maxKmh;
   const { edges, ends } = road;
   let lo = 0;
@@ -686,7 +813,7 @@ function driveMin(net, road, mode, ratio, a, b) {
     if (s >= b) break;
     const e = edges[i];
     const over = Math.min(b, ends[i]) - Math.max(a, s);
-    if (over > 0) t += (over / 1000 / Math.min(max, (kmh[e] || DEFAULT_KMH) * ROAD_CRUISE)) * 60 * (ratio ? ratio[e] : 1);
+    if (over > 0) t += (over / 1000 / Math.min(max, (kmh[e] || DEFAULT_KMH) * ROAD_CRUISE)) * 60 * edgeRatio(rr, road, i, back);
   }
   return t;
 }
@@ -863,8 +990,7 @@ function legModel(net, sv, leg, p0, p1, t, v0, noise, incident, stopEnd, endCap,
     inc: null, incAt: -1, sig: null, fwd: true, SIG: net.signals };
   if (fixed >= 0) return M;
   const rr = ownWay(line) ? null
-    : net.roadRatio?.(kindOf(t), SERVICE_TO_ROAD[servicePeriodOf(Math.floor(t / 60) % 24)]);
-  const ratio = rr?.ratio ?? null;
+    : net.transitRatio?.(kindOf(t), SERVICE_TO_ROAD[servicePeriodOf(Math.floor(t / 60) % 24)], line.mode) ?? null;
   const sgn = Math.sign(p1 - p0) || 1;
   const items = [];
   for (const l of leg.lights) {
@@ -880,7 +1006,7 @@ function legModel(net, sv, leg, p0, p1, t, v0, noise, incident, stopEnd, endCap,
     const d = pts[i + 1] - pts[i];
     const ra = roadOfPath(leg, p0 + sgn * pts[i]);
     const rb = roadOfPath(leg, p0 + sgn * pts[i + 1]);
-    const min = driveMin(net, sv.road, line.mode, ratio, Math.min(ra, rb), Math.max(ra, rb)) * noise;
+    const min = driveMin(net, sv.road, line.mode, rr, Math.min(ra, rb), Math.max(ra, rb), leg.r1 < leg.r0) * noise;
     caps.push(d > 1e-6 && min > 0 ? Math.min(top, d / min) : top);
   }
   const incAt = what.indexOf(-2);
@@ -889,7 +1015,8 @@ function legModel(net, sv, leg, p0, p1, t, v0, noise, incident, stopEnd, endCap,
 }
 
 // Minutes a vehicle reaching light i of a leg (legModel; what[i] a signal) at game minute x waits there (0 on green).
-const lightWait = (M, i, x) => signalWait(M.SIG, M.sig.c[M.what[i]], M.fwd ? M.sig.ph[M.what[i]] : M.sig.phB[M.what[i]], x);
+const lightWait = (M, i, x) => signalWait(M.SIG, M.sig.c[M.what[i]], M.fwd ? M.sig.ph[M.what[i]] : M.sig.phB[M.what[i]], x)
+  * (M.sig.pri[M.what[i]] ? PRIORITY_WAIT : 1);
 
 // The incident on a leg for a vehicle at metres s at game minute t: minutes it still has to stand there (Infinity:
 // it is still ahead, and it will stand there inc.min once there), or 0 (past, or none).

@@ -83,6 +83,9 @@ export function edgeCoords(g, k) {
 // streets in order, [{id, type, name, pts: [[lon, lat]], joins: [node | "S3:2" | null]}]. The result marks the
 // streets outside the city and the city streets split by a junction of yours (`skip`) for the roads, where yours
 // start (`playerFrom`), and the city street each edge is (a piece of) (`origin`, -1 for yours).
+// Plans of kind 'street' that build no street of their own.
+const NOT_BUILT = new Set(['widen', 'grade', 'buslane', 'transit', 'priority']);
+
 export function withPlayerStreets(base, list) {
   const B = base.edges;
   const nB = B.a.length;
@@ -142,7 +145,7 @@ export function withPlayerStreets(base, list) {
     return node;
   };
   for (const s of list) {
-    if (s.type === 'widen' || s.type === 'grade') continue; // (widenings above; grade separations: the signals')
+    if (NOT_BUILT.has(s.type)) continue; // (widenings above; grade separations, bus lanes and priority: the signals' and lanes')
     const K = STREET_KINDS[s.type] ?? STREET_KINDS.local;
     const cls = base.classes.indexOf(K.cls);
     const name = nameOf(s.name);
