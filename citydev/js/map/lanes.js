@@ -6,12 +6,13 @@
 // Where a street's layout changes partway along, the two layouts blend into each other. Junctions are drawn whole: the road surface between the streets' mouths, curb corners rounded, sidewalks around
 // the corners, and crosswalks where there are signals (signals.json, mid-block crossings too). Streetcar and LRT track
 // at street level (streettrack.json) is drawn rail by rail on its bed, with platforms at the stops that have them.
-// Streets you build are drawn from their kind (playerstreets.js).
+// Streets you build are drawn from their kind (playerstreets.js); roads you widened, with their new lanes.
 //
 // Widths and offsets are metres, turned into pixels by zoom (MapLibre draws 512-pixel tiles), so the lanes keep their
 // real size as the map zooms. Offsets are to the right of a street's a→b direction, where its forward lanes run.
 
 import { setTrackLines } from './layers.js';
+import { widenedLanes, widenEdge } from '../sim/playerstreets.js';
 import { edgeSection, section, VERGE_M, WALK_M } from './section.js';
 
 export const LANES_MIN_Z = 16;
@@ -79,9 +80,20 @@ export function addLaneLayers(map, before) {
 
 // The city's streets, indexed by cell once loaded.
 let data = null;
+let raw = null;
+let widened = new Map(); // city edge → lanes each way it gained (widenings open)
 function load() {
-  data ??= Promise.all(['streets', 'signals', 'streettrack'].map((n) => fetch(`data/toronto/${n}.json`).then((r) => r.json())))
-    .then(([s, signalsData, trackData]) => {
+  raw ??= Promise.all(['streets', 'signals', 'streettrack'].map((n) => fetch(`data/toronto/${n}.json`).then((r) => r.json())));
+  data ??= raw.then(([s0, signalsData, trackData]) => {
+    // (widened roads: their lane fields with the new lanes, the junctions shaped around them)
+    const s = widened.size ? { ...s0, edges: { ...s0.edges } } : s0;
+    if (widened.size) {
+      for (const f of ['lanes', 'cap', 'lanesF', 'lanesB']) s.edges[f] = Array.from(s0.edges[f]);
+      for (const [k, extra] of widened) {
+        const row = widenEdge(s0.edges, k, extra);
+        if (row) for (const [f, v] of Object.entries(row)) s.edges[f][k] = v;
+      }
+    }
     const E = s.edges;
     const lines = new Array(E.a.length);
     const cells = new Map();
@@ -560,6 +572,7 @@ const KIND_SECTION = { // streets you build
   local: { f: 1, b: 1, busF: 0, busB: 0, centre: 0, walk: 3, curb: 10, bike: 0 },
   collector: { f: 1, b: 1, busF: 0, busB: 0, centre: 1, walk: 3, curb: 10, bike: 0 },
   arterial: { f: 2, b: 2, busF: 0, busB: 0, centre: 0, walk: 3, curb: 5, bike: 0 },
+  ramp: { f: 1, b: 0, busF: 0, busB: 0, centre: 0, walk: 0, curb: 0, bike: 0 },
 };
 
 let own = []; // [{ll, type}] your open streets
@@ -654,6 +667,15 @@ export async function drawLanes(map) {
   for (const s of own) add(s.ll, KIND_SECTION[s.type] ?? KIND_SECTION.local, [TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M]);
   map.getSource('lanes')?.setData({ type: 'FeatureCollection', features });
   pending = null;
+}
+
+// Roads you widened ([{edges, type: 'widen'}]): drawn again with their lanes (and junctions) if they changed.
+export function setWidened(map, list) {
+  const next = widenedLanes(list);
+  if (JSON.stringify([...next]) === JSON.stringify([...widened])) return;
+  widened = next;
+  data = null;
+  drawLanes(map);
 }
 
 // Your open streets, drawn from their kind.

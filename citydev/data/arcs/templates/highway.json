@@ -1,0 +1,116 @@
+{
+  "template": "highway",
+  "find": "highway",
+  "title": "{road}: more lanes",
+  "lead": "drivers",
+  "home": "home",
+  "cast": {
+    "place": "{place}",
+    "ward": "{place}",
+    "freight": "Lakeshore Freight Council"
+  },
+  "first": "widen",
+  "steps": {
+    "widen": {
+      "title": "Widen {road}",
+      "contracts": [
+        {
+          "family": "traffic",
+          "stretch": "$stretch",
+          "widen": true,
+          "cut": 0.4,
+          "title": "Widen {road} {dir}"
+        }
+      ],
+      "next": {
+        "strong": "refill",
+        "met": "refill",
+        "poor": "refill"
+      }
+    },
+    "refill": {
+      "title": "The new lanes fill",
+      "contracts": [
+        {
+          "family": "traffic",
+          "stretch": "$stretch",
+          "cut": 0.25,
+          "title": "{road} {dir} jammed again"
+        }
+      ],
+      "next": {
+        "strong": "transit",
+        "met": "transit",
+        "poor": "transit"
+      }
+    },
+    "transit": {
+      "title": "Another way to {dest}",
+      "contracts": [
+        {
+          "family": "commute",
+          "from": "home",
+          "to": "dest",
+          "title": "{place} to {dest} without the car"
+        }
+      ],
+      "next": {
+        "strong": null,
+        "met": null,
+        "poor": null
+      }
+    }
+  },
+  "finale": {
+    "landmark": "{road}",
+    "standing": {
+      "drivers": 10
+    },
+    "strongStanding": {
+      "drivers": 15,
+      "community": 5
+    }
+  },
+  "messages": {
+    "start": {
+      "who": "freight",
+      "text": "Our trucks sit still on {road} every evening, {from} to {to}. Another lane each way would fix it."
+    },
+    "widen.start": {
+      "who": "freight",
+      "text": "Widen {road} {dir} from {from} to {to}. The money's there if the lanes are."
+    },
+    "widen.strong": {
+      "who": "freight",
+      "text": "Moving at rush hour. First time in years."
+    },
+    "widen.poor": {
+      "who": "freight",
+      "text": "Still crawling. We'll take our case to the Province."
+    },
+    "refill.start": {
+      "who": "councillor",
+      "text": "Give it a year, they said. A year later {road} is as slow as before, just wider. More people drive now that it was quick."
+    },
+    "refill.strong": {
+      "who": "freight",
+      "text": "It's holding. Whatever you did, keep it."
+    },
+    "refill.poor": {
+      "who": "councillor",
+      "text": "Wider and just as slow. Lanes alone weren't the answer."
+    },
+    "transit.start": {
+      "who": "councillor",
+      "text": "Most of the cars on {road} come from {place} and go to {dest}. Give those people a train or a bus that beats the drive."
+    },
+    "transit.strong": {
+      "who": "councillor",
+      "text": "Half my neighbours take transit to {dest} now. {road} moves because they're not on it."
+    },
+    "finale": {
+      "who": "freight",
+      "text": "{road} works for the trucks again, and it's not just because of the lanes."
+    }
+  }
+}

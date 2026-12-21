@@ -561,7 +561,7 @@ export class Contracts {
     }
     // Developments' people: [id, trips, by transit] (worker), in real people.
     const devs = new Map((m.devs ?? []).map(([id, all, transit]) => [id, { all: all * k, transit: transit * k }]));
-    return { pairs, destAll, destTransit, lines: this.lineLeft ?? {}, devs, stranded, gates: gatesOf(m), civicAll, civicGreen, workModes };
+    return { pairs, destAll, destTransit, lines: this.lineLeft ?? {}, devs, stranded, gates: gatesOf(m), civicAll, civicGreen, workModes, roads: m.roads ?? null };
   }
 
   // A weekend day's trips: trips into each zone (not home), all and by transit, and the day's season.
@@ -590,6 +590,7 @@ export class Contracts {
     if (c.family === 'share') return d.destAll[c.area] ? d.destTransit[c.area] / d.destAll[c.area] : 0;
     if (c.family === 'relief') return d.lines[c.line]?.leftBehind ?? 0;
     if (c.family === 'gateway') return c.gates.reduce((a, g) => a + (d.gates?.get(g)?.[0] ?? 0), 0);
+    if (c.family === 'traffic') return d.roads?.watch?.[c.key] ?? null; // (the day's evening-peak drive, minutes)
     if (c.family === 'weekend') return c.zones.reduce((a, z) => a + d.transit[z], 0);
     if (c.family === 'connect' || c.family === 'civic') { // a park and school: its visits not by car or lift
       const t = d.devs?.get(c.dev);
@@ -659,11 +660,16 @@ export class Contracts {
       const vals = days.map((d) => this.measureDay(c, d)).filter((v) => v !== null);
       return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : c.now ?? null;
     }
+    if (c.family === 'traffic') { // the days it was measured (an offer is measured from the day after it came)
+      const vals = days.map((d) => this.measureDay(c, d)).filter((v) => v !== null);
+      return vals.length ? vals.reduce((x, y) => x + y, 0) / vals.length : c.now ?? null;
+    }
     if (!days.length) return c.now ?? (!this.seenDay && this.baseline ? this.measureDay(c, this.baseline) : null);
     return days.reduce((a, d) => a + this.measureDay(c, d), 0) / days.length;
   }
 
-  meets(c, v) { return v !== null && (c.lower ? v <= c.target : v >= c.target); }
+  // (a road project's traffic relief: only once the widening it names is open)
+  meets(c, v) { return v !== null && (c.lower ? v <= c.target : v >= c.target) && (!c.widen || !!this.widened?.(c)); }
 
   // ---------------- the weekly check (end of Saturday)
 
@@ -880,7 +886,7 @@ export class Contracts {
 
   // Move the target so its distance from the start is × f (and the gap with it).
   moveTarget(c, f) {
-    const step = { coverage: 1, share: 0.01, commute: c.rail ? 50 : 20, relief: 100, connect: 0.05, civic: 0.05, partner: 0.05, gateway: 100, weekend: 100, jobs: 1000 }[c.family];
+    const step = { coverage: 1, share: 0.01, commute: c.rail ? 50 : 20, relief: 100, connect: 0.05, civic: 0.05, partner: 0.05, gateway: 100, weekend: 100, jobs: 1000, traffic: 0.5 }[c.family];
     c.target = Math.round((c.start + (c.target - c.start) * f) / step) * step;
     if (c.family === 'share' || c.family === 'connect' || c.family === 'civic' || c.family === 'partner') c.target = Math.round(c.target * 100) / 100;
     c.gap *= f;
@@ -907,7 +913,7 @@ export class Contracts {
     const makers = { coverage: () => this.offerCoverage(), commute: () => this.offerCommute(latest),
       share: () => this.offerShare(latest), relief: () => this.offerRelief(latest), rail: () => this.offerRail(latest),
       connect: () => this.offerConnect(latest), partner: () => this.offerPartner(),
-      gateway: () => this.offerGateway(latest), weekend: () => this.offerWeekend(), jobs: () => this.offerJobs() };
+      gateway: () => this.offerGateway(latest), weekend: () => this.offerWeekend(), jobs: () => this.offerJobs(), traffic: () => this.offerTraffic(latest) };
     let tries = 0;
     while (this.board.length < TUNING.boardSize && tries++ < 20) {
       const fams = Object.keys(makers).filter((f) => count(f) < most(f));
@@ -966,7 +972,7 @@ export class Contracts {
   }
 
   setPay(c, total) {
-    total = Math.min(c.rail ? RAIL.maxPay : TUNING.maxPay, Math.max(TUNING.minPay, round(total, 1e5)));
+    total = Math.min(c.rail || c.widen ? RAIL.maxPay : TUNING.maxPay, Math.max(TUNING.minPay, round(total, 1e5))); // (a road project pays for building it)
     const S = TUNING.split;
     c.pay = { total, advance: round(total * S.advance, 1e5), onTarget: round(total * S.onTarget, 1e5),
       perSeason: round((total * S.sustain) / c.sustain, 1e5) };
@@ -1290,6 +1296,28 @@ export class Contracts {
     return out;
   }
 
+  // Traffic relief (SPEC §7.4, M7 stage 1 part 2): a stretch of road that stays jammed in the evening peak, from
+  // Drivers & freight (the Province for highways): cut its drive by `cut`, by any means (transit that pulls drivers
+  // off, a widening, a grade separation). Judged on the stretch's weekday evening-peak drive, minutes (the worker
+  // measures the stretches of offers and contracts: 'trafficWatch'). Paid per vehicle-hour of delay cut a peak.
+  offerTraffic(d) {
+    const T = TUNING.traffic;
+    return (d.roads?.stretches ?? []).filter((s) => s.lost >= T.minLost && s.mins - s.free >= T.minDelay).map((s) => {
+      const target = Math.floor((s.mins - (s.mins - s.free) * T.cut) * 2) / 2;
+      const highway = /Highway|Expressway|Parkway|Gardiner|Allen Road|^4\d\d\b/.test(s.name);
+      const gap = s.lost * ((s.mins - target) / Math.max(0.1, s.mins - s.free));
+      return { key: `traffic:${s.ways[0]}:${s.ways.at(-1)}`, family: 'traffic', issuer: 'drivers', highway,
+        road: s.name, dir: s.dir, from: s.from, to: s.to, ways: s.ways, km: s.km, free: s.free, at: s.at, lower: true,
+        title: `Traffic relief: ${s.name} ${s.dir}`, start: s.mins, now: s.mins, target, gap, weight: gap,
+        difficulty: Math.min(5, 2 + Math.round(s.km / 2)) };
+    });
+  }
+
+  // The stretches the worker measures: traffic relief offers and contracts.
+  trafficWatch() {
+    return [...this.board, ...this.held].filter((c) => c.family === 'traffic').map((c) => ({ id: c.key, ways: c.ways }));
+  }
+
   // Weekend places (destinations.json): a park, beach, mall, stadium or attraction, with the zones within reach of it.
   weekendPlaces() {
     const T = TUNING.weekend;
@@ -1597,6 +1625,8 @@ export class Contracts {
     if (c.family === 'event') return `${Math.round(c.target * 100)}% of the fans' trips to and from ${c.venue} by transit on ${c.when} (about ${fmt(c.fans)} fans, ${EVENTS.hours} hours)`;
     if (c.family === 'jobs') return `${fmt(c.target)} residents within ${c.maxMin} min of the jobs in ${c.title.replace(/^Reach the jobs in /, '')} (${fmt(c.jobs)} jobs) by transit or on foot on a weekday morning, door to door. Checked each Monday`;
     if (c.family === 'gateway') return `At most ${fmt(c.target)} people a weekday driving into the city across ${c.side} (${c.gates.length} crossings, by car or lift)`;
+    if (c.family === 'traffic' && c.widen) return `A road project: ${c.road} widened ${c.dir}${c.from && c.to ? ` between ${c.from} and ${c.to}` : ''} (Build → Street → Widen a road), open, and then the weekday evening-peak drive along it (${c.km} km) down to ${c.target.toFixed(1)} min (${c.free.toFixed(1)} min on empty roads)`;
+    if (c.family === 'traffic') return `The weekday evening-peak drive along ${c.road} ${c.dir}${c.from && c.to ? ` from ${c.from} to ${c.to}` : ''} (${c.km} km) down to ${c.target.toFixed(1)} min (${c.free.toFixed(1)} min on empty roads). Any way counts: transit that takes drivers off it, a widening, a grade separation`;
     if (c.family === 'weekend') return `${fmt(c.target)} transit trips a day to ${c.place} on weekends${c.season === undefined ? '' : ` in ${['spring', 'summer', 'fall', 'winter'][c.season]}`} (Saturday and Sunday averaged)`;
     if (c.family === 'connect') {
       const s = c.site;
@@ -1614,6 +1644,7 @@ export class Contracts {
   valueText(c, v) {
     if (v === null || v === undefined) return '—';
     if (c.family === 'coverage') return `${Math.round(v)}%`;
+    if (c.family === 'traffic') return `${v.toFixed(1)} min`;
     if (c.family === 'link') return `${Math.round(v * c.places.length)} of ${c.places.length} places`;
     if (c.family === 'share' || c.family === 'connect' || c.family === 'civic' || c.family === 'partner' || c.family === 'event') return `${Math.round(v * 100)}%`;
     return fmt(v);

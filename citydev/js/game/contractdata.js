@@ -26,6 +26,8 @@ export const FAMILIES = {
   // A street link (M7 stage 1): streets of yours joining the city's that reach the places named; paid the typical
   // cost of building it (gap: a collector along the places, LINK) × the issuer's weight, so a well-drawn street pays.
   link: { label: 'Street link', unit: 1, deadline: 8, sustain: 1 },
+  // Traffic relief (M7 stage 1 part 2): per vehicle-hour of delay cut on the stretch each weekday evening peak.
+  traffic: { label: 'Traffic relief', unit: 60000, deadline: 8, sustain: 3 },
 };
 export const LINK = { endM: 100, placeM: 150, detour: 1.3, margin: 1.25 }; // join within endM of an end; pass within placeM of a place
 
@@ -125,6 +127,9 @@ export const TUNING = {
   relief: { minLeft: 3000, keep: 0.5, days: 5 },
   // Gateways (M6 stage 6): road crossings by side of the city; a side with this many people driving in a weekday
   // gets offers to cut that by `cut`.
+  // Traffic relief: a stretch losing at least minLost vehicle-hours an evening peak, minDelay minutes over free flow;
+  // the target cuts `cut` of its delay.
+  traffic: { minLost: 300, minDelay: 2, cut: 0.25 },
   gateway: {
     minCars: 20000, cut: 0.05,
     sides: [ // the first whose test a crossing passes

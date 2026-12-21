@@ -4,6 +4,9 @@
 // drive at LOCAL_KMH from each zone's centre to its nearest junctions. Nodes with exactly two neighbours are
 // merged away, leaving ≈6.5k junctions, so one search from a zone takes a fraction of a millisecond.
 //
+// Cars also wait at signals (R.sig, transit.js signalDelays): added to each arc's time in the searches, not to its
+// learned running time, so the slowdowns (and buses and streetcars, which wait at signals their own way) are as before.
+//
 // Congestion is learned per kind of day (weekday, Saturday, Sunday) and period. A skim job for one period: from
 // every zone, one shortest-path search on the period's learned times gives that zone's row of car times, and
 // loads the car trips made in the same period last time onto the path tree. The loads (per hour, with a peak
@@ -186,13 +189,157 @@ export function buildRoads(streets, city, gateways) {
   }));
 
   return {
-    J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges, arcNode0: Int32Array.from(arcNode0), E, origin: streets.origin ?? null,
+    J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges, arcNode0: Int32Array.from(arcNode0), E, names: streets.names, origin: streets.origin ?? null, kx, ky, nodes: streets.nodes,
     t0: Float32Array.from(arcT0), cap: Float32Array.from(arcCap), cap0: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
     jx: Float64Array.from(jx), jy: Float64Array.from(jy), arcTo: Int32Array.from(arcTo),
     simEdges: Int32Array.from([...edgeArcs.keys()]).sort(),
     dist: new Float64Array(J), pred: new Int32Array(J), settled: new Int32Array(J), nodeFlow: new Float64Array(J),
     best: new Int32Array(Z), heap: new Heap(4 * A),
   };
+}
+
+// A period's driving on the roads as drivers know them (a skim's volume over the times it used): vehicle-km,
+// vehicle-hours, the same at free flow, and the vehicle-hours lost to delay by street name. For Statistics.
+function arcInfo(R) {
+  if (R.arcKm) return;
+  R.arcKm = Float32Array.from(R.arcEdges, (edges) => edges.reduce((t, k) => t + R.E.len[k], 0) / 1000);
+  R.arcName = Int32Array.from(R.arcEdges, (edges) => R.E.name[edges[0]] ?? -1);
+}
+
+// A stretch of road one way, as "ways": each edge (the city's edge, for a piece of one split by a street of yours)
+// × 2, + 1 if driven from its b end. Stretches are named by these, so they outlast the roads being built again.
+function wayInfo(R) {
+  if (R.wayArcs) return;
+  arcInfo(R);
+  const { E } = R;
+  R.wayArcs = new Map(); // way -> [[arc, share of the arc's length]]
+  R.arcWays = R.arcEdges.map((edges, a) => {
+    let cur = R.arcNode0[a];
+    return edges.map((k) => {
+      const back = E.a[k] !== cur;
+      cur = back ? E.a[k] : E.b[k];
+      const o = R.origin?.[k] >= 0 ? R.origin[k] : k;
+      const w = o * 2 + (back ? 1 : 0);
+      if (!R.wayArcs.has(w)) R.wayArcs.set(w, []);
+      R.wayArcs.get(w).push([a, E.len[k] / 1000 / (R.arcKm[a] || 1)]);
+      return w;
+    });
+  });
+  R.outArcs = Array.from({ length: R.J }, () => []);
+  R.inArcs = Array.from({ length: R.J }, () => []);
+  R.jNode = new Int32Array(R.J).fill(-1);
+  for (let a = 0; a < R.A; a++) {
+    R.outArcs[R.arcFrom[a]].push(a);
+    R.inArcs[R.arcTo[a]].push(a);
+    R.jNode[R.arcFrom[a]] = R.arcNode0[a];
+  }
+}
+
+// A stretch's drive, minutes, on the roads as drivers know them (ratio: learned over free-flow, by arc; with the
+// signals' waits): [now, at free flow]. Ways the roads no longer drive count nothing.
+export function stretchMinutes(R, ratio, ways) {
+  wayInfo(R);
+  let now = 0;
+  let free = 0;
+  for (const w of ways) {
+    for (const [a, f] of R.wayArcs.get(w) ?? []) {
+      now += f * (R.t0[a] * ratio[a] + (R.sig?.[a] ?? 0));
+      free += f * R.t0[a];
+    }
+  }
+  return [now, free];
+}
+
+// The period's worst stretches (traffic relief offers, M7 stage 1 part 2): from the arc losing the most
+// vehicle-hours on each road, on along the same road the same way while it stays slow (×1.2), up to 5 km.
+// [{name, dir, from, to, ways, km, mins, free, lost (vehicle-hours a period), at: [lon, lat] of its middle}].
+export function worstStretches(R, ratio, volume, n = 6) {
+  wayInfo(R);
+  const { E } = R;
+  const lost = new Float64Array(R.A);
+  for (let a = 0; a < R.A; a++) lost[a] = (volume[a] * R.t0[a] * (ratio[a] - 1)) / 60;
+  const seeds = [...lost.keys()].filter((a) => lost[a] > 0 && ratio[a] >= 1.3 && R.arcName[a] >= 0 && R.names?.[R.arcName[a]]).sort((x, y) => lost[y] - lost[x]);
+  const used = new Set();
+  const out = [];
+  const dirOf = (a) => [R.jx[R.arcTo[a]] - R.jx[R.arcFrom[a]], R.jy[R.arcTo[a]] - R.jy[R.arcFrom[a]]];
+  const next = (a, list, end) => { // the arc on from a (or before it) along the same road, the straightest
+    const [ux, uy] = dirOf(a);
+    let best = -1;
+    let bd = 0.3;
+    for (const b of list) {
+      if (b === a || R.arcName[b] !== R.arcName[a] || ratio[b] < 1.2 || (end ? R.arcTo[b] === R.arcFrom[a] : R.arcFrom[b] === R.arcTo[a])) continue;
+      const [vx, vy] = dirOf(b);
+      const d = (ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) || 1);
+      if (d > bd) { bd = d; best = b; }
+    }
+    return best;
+  };
+  for (const a0 of seeds) {
+    if (out.length >= n) break;
+    const name = R.names[R.arcName[a0]];
+    const [ux, uy] = dirOf(a0);
+    const dir = ['eastbound', 'northbound', 'westbound', 'southbound'][Math.round(Math.atan2(uy, ux) / (Math.PI / 2) + 4) % 4];
+    if (used.has(`${name}|${dir}`)) continue;
+    const arcs = [a0];
+    let km = R.arcKm[a0];
+    for (let a = a0, b; km < 5 && (b = next(a, R.outArcs[R.arcTo[a]], false)) >= 0 && !arcs.includes(b); a = b) { arcs.push(b); km += R.arcKm[b]; }
+    for (let a = a0, b; km < 5 && (b = next(a, R.inArcs[R.arcFrom[a]], true)) >= 0 && !arcs.includes(b); a = b) { arcs.unshift(b); km += R.arcKm[b]; }
+    if (km < 0.8) continue;
+    used.add(`${name}|${dir}`);
+    // Its ends by the streets that cross there (the biggest other road at the junction; on a highway, whose
+    // junctions are ramps, the nearest street within 800 m).
+    const cross = (node) => {
+      if (!R.nodeEdges) {
+        R.nodeEdges = new Map();
+        for (let k = 0; k < E.a.length; k++) for (const v of [E.a[k], E.b[k]]) { if (!R.nodeEdges.has(v)) R.nodeEdges.set(v, []); R.nodeEdges.get(v).push(k); }
+      }
+      const ok = (k) => E.name[k] !== R.arcName[a0] && E.cls[k] > 0 && E.cls[k] < 8 && R.names[E.name[k]] && !/Ramp|Collector|Express|^Highway/.test(R.names[E.name[k]]);
+      const ks = (R.nodeEdges.get(node) ?? []).filter(ok).sort((x, y) => E.cls[x] - E.cls[y]);
+      if (ks.length) return R.names[E.name[ks[0]]];
+      const x0 = R.nodes[2 * node];
+      const y0 = R.nodes[2 * node + 1];
+      let best = null;
+      let bd = (800 / R.ky) * 1e5;
+      for (let k = 0; k < E.a.length; k++) {
+        if (E.cls[k] > 4 || !ok(k)) continue;
+        const d = Math.hypot(((R.nodes[2 * E.a[k]] - x0) * R.kx) / R.ky, R.nodes[2 * E.a[k] + 1] - y0);
+        if (d < bd) { bd = d; best = k; }
+      }
+      return best === null ? null : R.names[E.name[best]];
+    };
+    const endNode = R.jNode[R.arcTo[arcs.at(-1)]];
+    const ways = arcs.flatMap((a) => R.arcWays[a]);
+    const [mins, free] = stretchMinutes(R, ratio, ways);
+    const mid = arcs[Math.floor(arcs.length / 2)];
+    out.push({ name, dir, from: cross(R.arcNode0[arcs[0]]), to: endNode >= 0 ? cross(endNode) : null, ways, km: Math.round(km * 10) / 10,
+      mins: Math.round(mins * 10) / 10, free: Math.round(free * 10) / 10, lost: Math.round(arcs.reduce((t, a) => t + lost[a], 0)),
+      at: [R.jx[R.arcFrom[mid]] / R.kx, R.jy[R.arcFrom[mid]] / R.ky].map((x) => +x.toFixed(5)) });
+  }
+  return out;
+}
+
+export function roadFigures(R, ratio, volume) {
+  arcInfo(R);
+  let vkm = 0;
+  let vh = 0;
+  let vh0 = 0;
+  const lost = new Map(); // name -> [vehicle-hours lost, worst slowdown]
+  for (let a = 0; a < R.A; a++) {
+    const v = volume[a];
+    if (!v) continue;
+    const h0 = (v * R.t0[a]) / 60;
+    const h = h0 * ratio[a] + (v * (R.sig?.[a] ?? 0)) / 60; // (time at red lights counts as lost)
+    vkm += v * R.arcKm[a];
+    vh += h;
+    vh0 += h0;
+    const n = R.arcName[a];
+    if (n < 0 || !R.names?.[n] || h - h0 < 1e-6) continue;
+    const x = lost.get(n) ?? [0, 1];
+    x[0] += h - h0;
+    x[1] = Math.max(x[1], ratio[a]);
+    lost.set(n, x);
+  }
+  return { vkm, vh, vh0, lost };
 }
 
 // Car trips made in a period, zone (or gateway) pair -> vehicles.
@@ -260,7 +407,7 @@ export function* skimJob(R, times, flows, period) {
   const skim = new Uint8Array(Z * Z);
   const volume = new Float64Array(R.A);
   const w = new Float32Array(order.length);
-  for (let e = 0; e < order.length; e++) w[e] = times[order[e]];
+  for (let e = 0; e < order.length; e++) w[e] = times[order[e]] + (R.sig?.[order[e]] ?? 0); // (and the signals' waits)
   for (let o = 0; o < Z; o++) {
     dist.fill(Infinity);
     pred.fill(-1);

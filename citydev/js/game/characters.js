@@ -37,6 +37,7 @@ export function speaker(def, who, home) {
     return make(firm, 'Developer', 'developers');
   }
   if (who === 'executive') return make(personName(`exec:${def.id}`), cast.employer ?? `Employer, ${place}`, 'employers');
+  if (who === 'freight') return make(personName(`freight:${def.id}`), `Spokesperson, ${cast.freight ?? 'a truckers\' association'}`, 'drivers');
   if (who === 'chair') return make(personName(`chair:${def.id}`), `Chair, ${cast.residents ?? `${place} residents' association`}`, 'community');
   return make(def.title, '', def.lead);
 }

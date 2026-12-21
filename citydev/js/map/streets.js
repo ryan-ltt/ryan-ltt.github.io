@@ -3,9 +3,9 @@
 // Work in progress is hatched with the other projects (railplans.js works layers).
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
-const W = { local: [12, 1, 14, 2.4, 16, 6, 19, 16], collector: [11, 1, 14, 3, 16, 7.5, 19, 19], arterial: [10, 1, 14, 3.6, 16, 9, 19, 22] };
+const W = { local: [12, 1, 14, 2.4, 16, 6, 19, 16], collector: [11, 1, 14, 3, 16, 7.5, 19, 19], arterial: [10, 1, 14, 3.6, 16, 9, 19, 22], ramp: [11, 1, 14, 2.4, 16, 5, 19, 12] };
 const width = (extra = 0) => ['interpolate', ['exponential', 1.5], ['zoom'],
-  ...W.local.map((v, i) => (i % 2 ? ['match', ['get', 'type'], 'collector', W.collector[i] + extra, 'arterial', W.arterial[i] + extra, v + extra] : v))];
+  ...W.local.map((v, i) => (i % 2 ? ['match', ['get', 'type'], 'collector', W.collector[i] + extra, 'arterial', W.arterial[i] + extra, 'ramp', W.ramp[i] + extra, v + extra] : v))];
 export const STREET_LAYER = 'player-streets';
 const LANES_FROM = 16; // closer in, open streets are drawn lane by lane (lanes.js)
 export const STREET_DRAFT_LINE = 'street-draft-line';
@@ -53,12 +53,13 @@ export function setStreets(map, items) {
     features: items.filter((s) => s.ll.length >= 2).map((s) => line(s.ll, { id: s.id, type: s.type, state: s.state, selected: !!s.selected })) });
 }
 
-// The street being drawn: its line (red with a problem) and its points (filled where they join a junction).
-export function setStreetDraft(map, ev) {
+// The street being drawn: its line (red with a problem) and its points (filled where they join a junction). marks:
+// points to draw instead (a widening's two ends, a grade separation's junction), filled.
+export function setStreetDraft(map, ev, marks = null) {
   const features = [];
   if (ev) {
     if (ev.ll.length >= 2) features.push(line(ev.ll, { bad: ev.problems.length > 0 }));
-    ev.ll.forEach((p, i) => features.push({ type: 'Feature', properties: { joined: ev.joins[i] !== null, i },
+    (marks ?? ev.ll).forEach((p, i) => features.push({ type: 'Feature', properties: { joined: marks ? true : ev.joins[i] !== null, i },
       geometry: { type: 'Point', coordinates: p } }));
   }
   map.getSource('street-draft')?.setData({ type: 'FeatureCollection', features });

@@ -53,10 +53,11 @@ import { buildPopulation, CATEGORIES, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
 import { accessJob, accessJobSteps } from './access.js';
 import { develop, makeGrowth, underLot } from './growth.js';
+import { applyGrades, freeAt, roadSignals, signalDelays } from './transit.js';
 import { attachRoads, buildNetwork, computePaths, DETOUR, headway, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, setPlayerLines, stopsNear, Trains, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { chooseTrip, destCost, KNOBS, MODES, setHubStops, setUpTravel, transitFrom } from './travel.js';
-import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, remapTimes, roadsKey, skimJob } from './roads.js';
+import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, stretchMinutes, worstStretches } from './roads.js';
 import { edgeCoords, withPlayerStreets } from './playerstreets.js';
 import { mulberry32 } from './rng.js';
 import { buildBusGraph, withOutside, placeName, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
@@ -352,6 +353,8 @@ async function boot() {
   // Streetcars and buses run at the congested road speed of the streets they use.
   net.streets = { len: busStreets.edges.len, kmh: busStreets.edges.kmh };
   net.signals = signalPlan(busStreets, signals, city.kx, city.ky);
+  applyGrades(net.signals, busStreets, playerStreets.filter((s) => s.type === 'grade'));
+  roads.sig = signalDelays(roads, net.signals);
   net.roadRatio = roadRatio;
   attachRoads(net, streetRoads());
   transitOcc = transitAt(minute);
@@ -606,7 +609,47 @@ function finishRoadJob(now) {
   if (runJob(roadJob, occurrence.end - 5, now)) {
     setLearned(roadJob.occ.key, roadJob.result.learned);
     roadJob.learnedKept = true;
+    noteRoads(roadJob.occ, roadJob.result);
   }
+}
+
+// The day's driving for Statistics, a period at a time (each period's figures as its job finds them, before it runs:
+// the night's are in by 19:00), sent with the day's trips.
+const roadDays = new Map(); // day -> {vkm, vh, vh0, lost: Map name -> [vehicle-hours, worst slowdown], pm}
+let watched = []; // stretches traffic relief contracts are judged on ('trafficWatch'): [{id, ways}]
+function noteRoads(occ, result) {
+  const day = Math.floor(occ.start / DAY_MIN);
+  const f = roadFigures(roads, result.ratio, result.volume);
+  if (!f.vkm) return; // (no trips driven in this period yet: just loaded)
+  const d = roadDays.get(day) ?? { vkm: 0, vh: 0, vh0: 0, lost: new Map(), periods: new Set() };
+  if (d.periods.has(occ.period)) return; // (made again after a street opened: keep the first)
+  d.periods.add(occ.period);
+  // The evening peak on a weekday: the worst stretches (for offers) and the watched ones' drive, minutes.
+  if (occ.period === 2 && occ.kind === 'weekday') {
+    d.pm = { stretches: worstStretches(roads, result.ratio, result.volume),
+      watch: Object.fromEntries(watched.map((w) => [w.id, Math.round(stretchMinutes(roads, result.ratio, w.ways)[0] * 10) / 10])) };
+  }
+  d.vkm += f.vkm;
+  d.vh += f.vh;
+  d.vh0 += f.vh0;
+  for (const [n, [h, r]] of f.lost) {
+    const x = d.lost.get(n) ?? [0, 1];
+    x[0] += h;
+    x[1] = Math.max(x[1], r);
+    d.lost.set(n, x);
+  }
+  roadDays.set(day, d);
+  for (const k of roadDays.keys()) if (k < day - 2) roadDays.delete(k);
+}
+
+// A day's road figures: vehicle-km and hours, hours at free flow, and the 6 streets losing the most to delay
+// [name, vehicle-hours lost, worst slowdown ×]; null if not all four periods were seen.
+function roadDay(day) {
+  const d = roadDays.get(day);
+  if (!d || d.periods.size < 4) return null;
+  const jam = [...d.lost].sort((a, b) => b[1][0] - a[1][0]).slice(0, 6)
+    .map(([n, [h, r]]) => [roads.names[n], Math.round(h), Math.round(r * 10) / 10]);
+  return { vkm: Math.round(d.vkm), vh: Math.round(d.vh), vh0: Math.round(d.vh0), jam, ...(d.pm ?? {}) };
 }
 
 function useRoadJob() {
@@ -631,8 +674,12 @@ function rebuildStreets() {
   busGraph = buildBusGraph(full, city.kx, city.ky);
   net.streets = { len: full.edges.len, kmh: full.edges.kmh };
   net.signals = signalPlan(full, signalsData, city.kx, city.ky);
+  applyGrades(net.signals, full, playerStreets.filter((s) => s.type === 'grade'));
+  postMessage({ type: 'signals', signals: signalsForMap(net.signals) });
+  for (const sv of net.services) if (sv.road) { delete sv.road.sig; roadSignals(net, sv.road); } // (the signals they wait at, again)
   const old = roads;
   roads = buildRoads(playerStreets.length ? full : streetsData, city, gatewaysData);
+  roads.sig = signalDelays(roads, net.signals);
   applyWorks(roads, works, city.kx, city.ky);
   for (const [key, t] of [...learned]) setLearned(key, remapTimes(old, t, roads));
   ratioCache.clear();
@@ -1649,6 +1696,7 @@ function signalsForMap(P) {
       const k = leg[0].k;
       const own = leg.map((p) => onEdge.get(p.k)).find((x) => x !== undefined);
       const cl = own ?? c;
+      if (leg.every((p) => freeAt(P, cl, p.k))) continue; // (a road over or under the junction: no light)
       const turn = ((((Math.atan2(uy, ux) - P.majB[cl]) % Math.PI) + Math.PI) % Math.PI);
       const ph = P.ped[cl] || (P.majName[cl] && E.name[k] === P.majName[cl]) || Math.min(turn, Math.PI - turn) < Math.PI / 4 ? 0 : 1; // (as phaseOf)
       put(cx, cy, ux, uy, Math.min(30, Math.max(6, radius + 2)), side + 0.5, ph, cl);
@@ -1747,7 +1795,7 @@ function postTrips(day) {
   gateIn = null;
   const events = [...eventTrips].map(([d, [all, transit]]) => [d, all, transit]);
   for (const d of eventTrips.keys()) if (d < day - 1) eventTrips.delete(d);
-  postMessage({ type: 'trips', day, kind: kindOf(day * DAY_MIN), k: K, ...t, devs, gates, events },
+  postMessage({ type: 'trips', day, kind: kindOf(day * DAY_MIN), k: K, ...t, devs, gates, events, roads: roadDay(day) },
     [t.from.buffer, t.to.buffer, t.mode.buffer, t.purpose.buffer, t.hour.buffer, t.min.buffer]);
 }
 
@@ -1760,6 +1808,7 @@ function presence() {
 onmessage = (e) => {
   const m = e.data;
   if (m.type === 'clock') clockSet(m.minute);
+  if (m.type === 'trafficWatch') watched = m.list;
   if (m.type === 'streets') {
     const changed = JSON.stringify(m.list) !== JSON.stringify(playerStreets);
     playerStreets = m.list;

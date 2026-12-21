@@ -575,6 +575,60 @@ function signalMean(P, c, ph) {
   return (red * red) / (2 * C) / 60;
 }
 
+// Grade separations (M7 stage 1 part 2): a junction whose through road passes over or under it. grades: [{lon, lat,
+// through (a street name)}]. The through road's edges at the junction are kept on the plan (P.grades), and its traffic
+// (cars, buses, streetcars) no longer meets that junction's signal; the crossing road still does.
+const GRADE_M = 60;
+export function applyGrades(P, streets, grades) {
+  P.grades = [];
+  const E = streets.edges;
+  const N = streets.nodes;
+  for (const g of grades) {
+    const x = g.lon * P.kx;
+    const y = g.lat * P.ky;
+    const name = streets.names.indexOf(g.through);
+    if (name < 0) continue;
+    const edges = new Set();
+    for (let k = 0; k < E.a.length; k++) {
+      if (E.name[k] !== name) continue;
+      const near = (n) => Math.hypot((N[2 * n] / 1e5) * P.kx - x, (N[2 * n + 1] / 1e5) * P.ky - y) < GRADE_M;
+      if (near(E.a[k]) || near(E.b[k])) edges.add(k);
+    }
+    if (edges.size) P.grades.push({ x, y, edges });
+  }
+}
+// Whether traffic coming along edge k passes signal cluster c on a grade separation.
+export const freeAt = (P, c, k) => !!P.grades?.some((g) => g.edges.has(k) && Math.hypot(P.x[c] - g.x, P.y[c] - g.y) < GRADE_M);
+
+// Cars wait at signals too (M7 stage 1 part 2, player's choice 2026-12-21): per arc of the roads (roads.js), the
+// average wait at each signal it meets, minutes, by the green of the road it comes in on. Each signal counts once
+// an arc, and not within 35 m after the junction it leaves (that one's approaches belong to the arc ending there).
+export function signalDelays(R, P) {
+  const out = new Float32Array(R.A);
+  const { E } = P;
+  for (let a = 0; a < R.A; a++) {
+    let cur = R.arcNode0[a];
+    let m = 0;
+    let wait = 0;
+    const met = new Set();
+    const meet = (c, k, at) => {
+      if (at < 35 || met.has(c) || freeAt(P, c, k)) return;
+      met.add(c);
+      wait += signalMean(P, c, phaseOf(P, c, k));
+    };
+    for (const k of R.arcEdges[a]) {
+      const ab = E.a[k] === cur;
+      for (const [at, c] of P.edgeSig.get(k) ?? []) meet(c, k, m + (ab ? at : E.len[k] - at));
+      m += E.len[k];
+      cur = ab ? E.b[k] : E.a[k];
+      const c = P.nodeSig.get(cur);
+      if (c !== undefined) meet(c, k, m);
+    }
+    out[a] = wait;
+  }
+  return out;
+}
+
 // The signals along a road, found once: {m (metres along, ascending), c (cluster), ph and phB (the green
 // waited for going forwards and backwards), cum (expected minutes of waiting before each)}. Two signals of one
 // intersection in a row count once. Empty when the city has no signal data.
@@ -598,13 +652,14 @@ export function roadSignals(net, road) {
       }
       const ab = endNode === E.b[k];
       for (const [at, c] of P.edgeSig.get(k) ?? []) {
+        if (freeAt(P, c, k)) continue; // (over or under it)
         const f = Math.min(1, at / (E.len[k] || 1));
         const ph = phaseOf(P, c, k);
         out.push([start + (ends[i] - start) * (ab ? f : 1 - f), c, ph, ph]);
       }
       if (i + 1 < edges.length) {
         const c = P.nodeSig.get(endNode);
-        if (c !== undefined) out.push([ends[i], c, phaseOf(P, c, k), phaseOf(P, c, edges[i + 1])]);
+        if (c !== undefined && !(freeAt(P, c, k) && freeAt(P, c, edges[i + 1]))) out.push([ends[i], c, phaseOf(P, c, k), phaseOf(P, c, edges[i + 1])]);
       }
     }
     out.sort((a, b) => a[0] - b[0]);

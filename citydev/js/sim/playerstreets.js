@@ -19,7 +19,42 @@ export const STREET_KINDS = {
     note: 'A through street, a lane each way and turn lanes: buses run well on it and drivers use it to cross the area.' },
   arterial: { label: 'Arterial', cls: 'secondary', lanes: 2, kmh: 50, cap: 1400, perKm: 45e6, daysPerKm: 8,
     note: 'Two lanes each way with signals: carries traffic across the city, and the buses that run with it.' },
+  // (M7 stage 1 part 2) one-way, from its first point to its last; it may join a highway partway along.
+  ramp: { label: 'Ramp', cls: 'motorway', lanes: 1, kmh: 60, cap: 1500, perKm: 40e6, daysPerKm: 60, oneway: 1,
+    note: 'A one-way lane on or off a highway, drawn from where its traffic comes from: it may join the highway partway along, running the same way as the highway’s traffic there, and bridges any street it passes over.' },
 };
+
+// Widening (M7 stage 1 part 2): a stretch of a city road (any class but local) gets a lane more each way (one way on
+// a one-way carriageway; a divided road's two carriageways both), its capacity up by a lane's share. Cost per lane-km
+// added and days per km of the stretch, by the road's class; at most MAX_LANES each way.
+export const WIDEN = {
+  motorway: { perLaneKm: 20e6, daysPerKm: 12 }, // (a 5 km highway: about 2.3 years of 28 days)
+  trunk: { perLaneKm: 15e6, daysPerKm: 10 },
+  primary: { perLaneKm: 10e6, daysPerKm: 8 },
+  secondary: { perLaneKm: 8e6, daysPerKm: 6 },
+  tertiary: { perLaneKm: 6e6, daysPerKm: 5 },
+};
+export const MAX_LANES = 6;
+
+// The lanes a widened city edge gains, by edge: widenings [{edges}] in any order (each adds one where it can).
+export function widenedLanes(list) {
+  const out = new Map();
+  for (const s of list) if (s.type === 'widen') for (const k of s.edges ?? []) out.set(k, (out.get(k) ?? 0) + 1);
+  return out;
+}
+
+// A city edge's fields with `extra` lanes each way (E: streets.json's edges, as arrays or typed arrays).
+export function widenEdge(E, k, extra) {
+  const lanes = Math.min(MAX_LANES, E.lanes[k] + extra);
+  const add = lanes - E.lanes[k];
+  if (add <= 0) return null;
+  const row = { lanes, cap: Math.round((E.cap[k] * lanes) / Math.max(1, E.lanes[k])) };
+  if (E.lanesF) {
+    row.lanesF = E.lanesF[k] + add;
+    row.lanesB = E.lanesB[k] ? E.lanesB[k] + add : 0;
+  }
+  return row;
+}
 
 const KX = 111320 * Math.cos((43.7 * Math.PI) / 180);
 const KY = 111132;
@@ -59,6 +94,11 @@ export function withPlayerStreets(base, list) {
   }
   const nodes = base.nodes.slice();
   const edges = Object.fromEntries(Object.keys(B).map((f) => [f, Array.from(B[f])]));
+  // Widenings first: the pieces of a city street that a junction of yours splits keep its lanes.
+  for (const [k, extra] of widenedLanes(list)) {
+    const row = k < cityEdges ? widenEdge(B, k, extra) : null;
+    if (row) for (const [f, v] of Object.entries(row)) edges[f][k] = v;
+  }
   const geom = base.geom.slice();
   const names = base.names.slice();
   const nameAt = new Map(names.map((n, i) => [n, i]));
@@ -102,13 +142,14 @@ export function withPlayerStreets(base, list) {
     return node;
   };
   for (const s of list) {
+    if (s.type === 'widen' || s.type === 'grade') continue; // (widenings above; grade separations: the signals')
     const K = STREET_KINDS[s.type] ?? STREET_KINDS.local;
     const cls = base.classes.indexOf(K.cls);
     const name = nameOf(s.name);
     const link = (a, b) => { // a street of yours between two nodes (unless they are one)
       if (a === b) return;
       const len = Math.hypot((nodes[2 * b] - nodes[2 * a]) / 1e5 * KX, (nodes[2 * b + 1] - nodes[2 * a + 1]) / 1e5 * KY);
-      const row = { a, b, len: Math.max(1, Math.round(len)), cls, lanes: K.lanes, kmh: K.kmh, cap: K.cap, oneway: 0, name, bike: 0 };
+      const row = { a, b, len: Math.max(1, Math.round(len)), cls, lanes: K.lanes, kmh: K.kmh, cap: K.cap, oneway: K.oneway ?? 0, name, bike: 0 };
       for (const f of Object.keys(edges)) edges[f].push(row[f] ?? 0);
       geom.push([]);
       origin.push(-1);

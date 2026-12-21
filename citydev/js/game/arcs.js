@@ -15,7 +15,7 @@
 import { dateOf } from '../sim/calendar.js';
 import { speaker } from './characters.js';
 import { ARCS, DEVS, FAMILIES, holdOf, LINK, RAIL, TUNING } from './contractdata.js';
-import { STREET_KINDS } from '../sim/playerstreets.js';
+import { STREET_KINDS, WIDEN } from '../sim/playerstreets.js';
 import { RAIL_MODES } from './railplan.js';
 
 const KEY = 'citydev.arcs.v1';
@@ -158,6 +158,23 @@ const FIND = {
     const place = C.nb[best.n].name;
     return { key: `nb:${best.n}`, areas: { home: [place], dest: [C.nb[dest].name] }, vars: { place, nb: place, dest: C.nb[dest].name, site: A.at(best.core) } };
   },
+};
+// A highway that stays jammed in the evening peak (M7 stage 1 part 2): its worst stretch, not one an arc has had;
+// home is the neighbourhood its traffic comes from (at the stretch's start), dest where most of that one commutes.
+FIND.highway = (A, d, used, places) => {
+  const C = A.C;
+  const s = (d.roads?.stretches ?? []).filter((x) => /Highway|Expressway|Parkway|Gardiner|Allen Road/.test(x.name)
+    && !places.has(`road:${x.name}|${x.dir}`) && x.lost >= TUNING.traffic.minLost).sort((a, b) => b.lost - a.lost)[0];
+  if (!s) return null;
+  const z = C.developments.zoneOf(s.at[0], s.at[1]);
+  if (z < 0) return null;
+  const n = A.nbOf(z);
+  if (used.has(n)) return null;
+  const dest = A.flowOf([n], d);
+  if (dest === null) return null;
+  const place = C.nb[n].name;
+  return { key: `road:${s.name}|${s.dir}`, areas: { home: [place], dest: [C.nb[dest].name] },
+    vars: { place, road: s.name, dir: s.dir, from: s.from ?? 'its start', to: s.to ?? 'its end', dest: C.nb[dest].name, stretch: s } };
 };
 const RANK = { poor: 0, met: 1, strong: 2 };
 
@@ -527,6 +544,23 @@ export class Arcs {
       return { c: { family: 'jobs', issuer: 'employers', centre: key, zone: ce.zone, core: ce.core, jobs: ce.jobs, maxMin,
         title: `Reach the jobs in ${ce.name}` }, start: now, target: FN.ceil(now + Math.max(TUNING.jobs.minGain, now * TUNING.jobs.gain), 10000),
         vars: { jobs: ce.jobs }, difficulty: 3 };
+    }
+    if (t.family === 'traffic' && t.stretch) { // the arc's stretch of road, as it drives now (measured, else as found)
+      const s = t.stretch;
+      const held = [...C.held, ...C.board].find((c) => c.family === 'traffic' && c.ways[0] === s.ways[0] && c.ways.at(-1) === s.ways.at(-1));
+      const now = d.roads?.watch?.[held?.key] ?? d.roads?.stretches?.find((x) => x.ways[0] === s.ways[0] && x.ways.at(-1) === s.ways.at(-1))?.mins ?? s.mins;
+      const delay = Math.max(0.1, now - s.free);
+      const target = Math.floor((now - delay * (t.cut ?? TUNING.traffic.cut)) * 2) / 2;
+      const lost = d.roads?.stretches?.find((x) => x.ways[0] === s.ways[0])?.lost ?? s.lost;
+      // A road project pays what such a widening typically costs (a lane more each way along it, with a margin), on
+      // top of the delay it cuts; its deadline allows for building it.
+      const W = WIDEN.motorway;
+      const build = t.widen ? s.km * 2 * W.perLaneKm * LINK.margin : 0;
+      const weeks = t.widen ? Math.ceil((4 + s.km * W.daysPerKm) / 7) + FAMILIES.traffic.deadline : undefined;
+      return { c: { family: 'traffic', issuer: t.issuer ?? 'drivers', road: s.name, dir: s.dir, from: s.from, to: s.to, ways: s.ways, km: s.km,
+        free: s.free, at: s.at, widen: !!t.widen, build, title: `Traffic relief: ${s.name} ${s.dir}` },
+        start: now, target, lower: true, gapOf: (tg) => (lost * (now - tg)) / delay + build / FAMILIES.traffic.unit, vars: { free: s.free, lost },
+        deadline: weeks, difficulty: t.widen ? 4 : 3 };
     }
     if (t.family === 'gateway') { // people driving in across a side of the city
       const side = C.sides.find((x) => x.name.toLowerCase().includes(t.side.toLowerCase())); // "Mississauga" names "the Mississauga boundary"

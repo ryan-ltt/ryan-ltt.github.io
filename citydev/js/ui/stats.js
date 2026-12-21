@@ -1,5 +1,6 @@
 // The Statistics tab (player's ask 2026-12-19): the city's travel day by day (game/stats.js records), against Day 1,
-// the city as inherited (monday.json stats). Three pages: Ridership, Network, City. Each number is the latest
+// the city as inherited (monday.json stats). Four pages: Ridership, Network, City, Roads (M7 stage 1: driving on the
+// simulated roads; Day 1 has none, so its numbers are against the first weekday measured). Each number is the latest
 // weekday's (weekends travel differently, so they are compared with nothing); each chart runs over every day played,
 // weekends shaded, with Day 1 as a dashed line where it compares. Hover a chart for a day's value.
 import { BOARD_MODES } from '../game/stats.js';
@@ -76,10 +77,10 @@ function lineChart(days, series, { base = null, fmtY = big, minZero = true } = {
 }
 
 // A headline: the number, its change on Day 1 and on a week before, and a chart.
-function headline(title, now, { base, week, fmtV = big, points = false, note = '', chart = '' }) {
+function headline(title, now, { base, week, fmtV = big, points = false, note = '', chart = '', baseLabel = 'Day 1' }) {
   return `<div class="st-card"><div class="st-title">${esc(title)}</div>
     <div class="st-big">${now == null ? '—' : fmtV(now)}</div>
-    <div class="st-deltas">${delta(now, base, { points })}${delta(now, week, { points, label: 'a week before' })}</div>
+    <div class="st-deltas">${delta(now, base, { points, label: baseLabel })}${delta(now, week, { points, label: 'a week before' })}</div>
     ${note ? `<p class="st-note">${note}</p>` : ''}${chart}</div>`;
 }
 
@@ -126,7 +127,7 @@ function byHour(now, base) {
     <svg class="st-axes" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${ticks}</svg><div class="st-tip" hidden></div></div></div>`;
 }
 
-// v: {log (StatsLog), base (Day 1's record or null), sub ('ridership' | 'network' | 'city'), name(line id) → text}
+// v: {log (StatsLog), base (Day 1's record or null), sub ('ridership' | 'network' | 'city' | 'roads'), name(line id) → text}
 export function renderStats(el, v) {
   const days = v.log.days;
   const base = v.base;
@@ -171,6 +172,31 @@ export function renderStats(el, v) {
       note: 'Times someone waiting was passed by a full vehicle.',
       chart: lineChart(days.filter((d) => d.left != null), [{ label: 'Left behind', value: (d) => d.left }], { base: base?.left }) });
     if (now?.worst?.length) html += `<div class="st-card"><div class="st-title">Most crowded lines</div>${table(now.worst.map(([id, l]) => [v.name(id), l, null]), { heads: ['', 'Left behind'] })}</div>`;
+  } else if (v.sub === 'roads') {
+    const rd = days.filter((d) => d.roads);
+    const latest = [...rd].reverse().find((d) => d.kind === 'weekday') ?? null;
+    const first = rd.find((d) => d.kind === 'weekday' && d !== latest) ?? null;
+    const wk = latest && rd.find((d) => d.day === latest.day - 7);
+    const lost = (d) => d.roads.vh - d.roads.vh0;
+    const lostShare = (d) => (d.roads.vh0 ? d.roads.vh / d.roads.vh0 - 1 : 0);
+    const speed = (d) => (d.roads.vh ? d.roads.vkm / d.roads.vh : null);
+    const label = first ? dayLabel(first.day) : 'the first day';
+    if (!latest) html += '<p class="st-when">Road figures come after the first full weekday played since this was added (Day 1 has none).</p>';
+    html += headline('Time lost to traffic a day', latest ? lost(latest) : null, { base: first && lost(first), week: wk && lost(wk), baseLabel: label,
+      fmtV: (x) => `${big(x)} h`,
+      note: latest ? `Vehicle-hours drivers spent beyond free flow on the simulated roads: their driving took ${pct(lostShare(latest))} longer than on empty roads.` : 'Vehicle-hours drivers spend beyond free flow on the simulated roads.',
+      chart: lineChart(rd, [{ label: 'Hours lost', value: lost }], { fmtY: (x) => `${big(x)} h` }) });
+    html += headline('Average driving speed', latest ? speed(latest) : null, { base: first && speed(first), week: wk && speed(wk), baseLabel: label,
+      fmtV: (x) => `${x.toFixed(1)} km/h`, note: 'On the simulated roads (arterials and highways), across the day.',
+      chart: lineChart(rd, [{ label: 'Speed', value: speed }], { fmtY: (x) => `${Math.round(x)} km/h`, minZero: false }) });
+    html += headline('Driving a day', latest ? latest.roads.vkm : null, { base: first?.roads.vkm, week: wk?.roads.vkm, baseLabel: label,
+      fmtV: (x) => `${big(x)} km`, note: 'Vehicle-km driven on the simulated roads (not local streets, trucks or through traffic).',
+      chart: lineChart(rd, [{ label: 'Vehicle-km', value: (d) => d.roads.vkm }], { fmtY: (x) => `${big(x)} km` }) });
+    if (latest?.roads.jam.length) {
+      html += `<div class="st-card"><div class="st-title">Most jammed roads</div>${table(latest.roads.jam.map(([n, h]) => [n, h, null]),
+        { heads: ['', 'Hours lost'], fmtV: (x) => `${big(x)} h` })}
+        <p class="st-note">${latest.roads.jam.map(([n, , r]) => `${esc(n)} at worst ${r}× its free-flow time`).join('; ')}.</p></div>`;
+    }
   } else {
     html += headline('Residents', now?.residents ?? null, { base: base?.residents, week: week?.residents,
       note: now ? `${big(now.devRes ?? 0)} live in new developments (${fmt(now.homes ?? 0)} homes built), and ${big(now.devJobs ?? 0)} work in them. ${fmt(now.displaced ?? 0)} residents and ${fmt(now.displacedJobs ?? 0)} jobs were displaced by building.` : '',

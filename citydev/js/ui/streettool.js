@@ -1,20 +1,44 @@
 // The street tool (SPEC §6.7, M7 stage 1): draw a street as a plan, then build it from its panel like a rail line.
 // Click the map to add a point (a point within 30 m of a junction joins it); drag a point to move it, right-click
 // to remove it, click the street to add a point there. A street must join another at one end at least, and crossing a
-// street needs a point where they meet (a junction).
+// street needs a point where they meet (a junction). Widen (M7 stage 1 part 2): two points on one road pick the stretch
+// that gets a lane more each way. Ramp: one-way from its first point; one point where a highway crosses a road, then
+// Diamond or Parclo, lays out a whole interchange's ramps as plans. Grade separation: one point at a signalled
+// junction, and the road to take over or under it.
 
-import { evaluateStreet, STREET_KINDS, SNAP_M } from '../game/streets.js';
+import { evaluateStreetPlan, GRADE, interchangeRamps, MAX_LANES, STREET_KINDS, SNAP_M, WIDEN } from '../game/streets.js';
 import { setStreetDraft, STREET_DRAFT_LINE } from '../map/streets.js';
 import { money } from '../game/finance.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const HISTORY = 50;
 const days = (d) => `${Math.round(d)} days`;
-export const streetName = (p) => p.name || `New street ${p.ref}`;
+export const streetName = (p) => p.name || (p.type === 'widen' ? `Widening ${p.ref}` : p.type === 'grade' ? `Grade separation ${p.ref}` : `New street ${p.ref}`);
+const WIDEN_KIND = { label: 'Widen a road', note: 'A lane more each way along the stretch (one more on each carriageway of a divided road): more cars an hour get through, so drivers there are held up less. Lanes close near the work while it is built.' };
+const GRADE_KIND = { label: 'Grade separation', note: 'The through road goes under the junction (or over it): its cars, buses and streetcars no longer stop at the signal there; the crossing road keeps its signal. Lanes close near the work while it is built.' };
+const kindOf = (t) => (t === 'widen' ? WIDEN_KIND : t === 'grade' ? GRADE_KIND : STREET_KINDS[t]);
+const CLASS_LABEL = { motorway: 'highway', trunk: 'expressway', primary: 'major arterial', secondary: 'arterial', tertiary: 'collector' };
 export const streetChip = () => '<span class="chip street-chip" aria-hidden="true"></span>';
 
 // What a street plan costs, as rows.
 export function streetRows(p, ev) {
+  if (p.type === 'grade') {
+    return [
+      ['Junction', ev.roads.length ? ev.roads.map(esc).join(' and ') : '—'],
+      ['Through road', ev.through ? `${esc(ev.through)} (over or under ${ev.cross.map(esc).join(' and ')})` : '—'],
+      ['Cost', `<b>${money(ev.cost)}</b>`],
+      ['Build time', `about ${days(ev.days)}`],
+    ];
+  }
+  if (p.type === 'widen') {
+    return [
+      ['Road', ev.name ? `${esc(ev.name)} (${CLASS_LABEL[ev.cls] ?? 'road'})` : '—'],
+      ['Stretch', `${ev.lengthKm.toFixed(2)} km`],
+      ['Lanes each way', ev.lanes ? `${ev.lanes} → ${Math.min(MAX_LANES, ev.lanes + 1)}` : '—'],
+      ['Cost', `<b>${money(ev.cost)}</b> (${ev.laneKm.toFixed(2)} lane-km${ev.cls ? `, ${money(WIDEN[ev.cls].perLaneKm)} a lane-km` : ''})`],
+      ['Build time', `about ${days(ev.days)}`],
+    ];
+  }
   const K = STREET_KINDS[p.type];
   return [
     ['Kind', K.label],
@@ -26,7 +50,8 @@ export function streetRows(p, ev) {
 }
 
 export class StreetEditor {
-  // hooks: {opened() → your open streets (plans), onSave(plan), onDelete(id), onClose(), team(cost, days) → html}
+  // hooks: {opened() → your open streets (plans), onSave(plan), onDelete(id), onClose(), team(cost, days) → html,
+  //   onInterchange([{name, points}]): ramps laid out at once}
   constructor(map, palette, hooks) {
     Object.assign(this, { map, palette, hooks });
     this.draft = null;
@@ -71,8 +96,9 @@ export class StreetEditor {
   }
 
   update() {
-    this.ev = evaluateStreet(this.draft, this.hooks.opened());
-    setStreetDraft(this.map, this.ev);
+    this.ev = evaluateStreetPlan(this.draft, this.hooks.opened());
+    const d = this.draft;
+    setStreetDraft(this.map, this.ev, d.type === 'widen' ? d.points : d.type === 'grade' ? (this.ev.at ? [this.ev.at] : []) : null);
     this.refresh();
   }
 
@@ -87,7 +113,7 @@ export class StreetEditor {
       mk.on('dragstart', () => this.snapshot());
       mk.on('drag', () => { const p = mk.getLngLat(); d.points[i] = [+p.lng.toFixed(6), +p.lat.toFixed(6)]; this.update(); });
       // Let go near a junction: the point moves onto it.
-      mk.on('dragend', () => { mk.setLngLat(this.ev.ll[i]); });
+      mk.on('dragend', () => { if (d.type === 'grade') { if (this.ev.at) mk.setLngLat(this.ev.at); } else if (d.type !== 'widen') mk.setLngLat(this.ev.ll[i]); });
       el.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -108,7 +134,9 @@ export class StreetEditor {
     // On the street: a point between the two it falls between; else one more at the end.
     const box = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
     const onLine = d.points.length >= 2 && this.map.queryRenderedFeatures(box, { layers: [STREET_DRAFT_LINE] }).length;
-    if (onLine) {
+    if (d.type === 'widen') d.points = d.points.length >= 2 ? [d.points[0], p] : [...d.points, p]; // (a third click moves the far end)
+    else if (d.type === 'grade') { d.points = [p]; delete d.through; }
+    else if (onLine) {
       let best = 0;
       let bd = Infinity;
       for (let i = 1; i < d.points.length; i++) {
@@ -129,19 +157,22 @@ export class StreetEditor {
     pal.innerHTML = `
       <div class="pal-row">
         <input class="route-name" value="${esc(d.name)}" placeholder="${esc(streetName(d))}" aria-label="Street name">
-        <div class="seg plain" role="group" aria-label="Kind of street">${Object.entries(STREET_KINDS).map(([k, K]) =>
+        <div class="seg plain" role="group" aria-label="Kind of street">${[...Object.entries(STREET_KINDS), ['widen', WIDEN_KIND], ['grade', GRADE_KIND]].map(([k, K]) =>
           `<button data-type="${k}"${d.type === k ? ' class="on"' : ''}>${K.label}</button>`).join('')}</div>
         <button class="pal-btn" data-act="details" aria-expanded="false">Details</button>
       </div>
       <div class="pal-row">
         <div class="pal-stats" data-stats></div>
         <div class="actions">
+          <button data-act="diamond" hidden title="The ramps of a diamond interchange here">Diamond</button>
+          <button data-act="parclo" hidden title="The ramps of a parclo interchange (loop on-ramps) here">Parclo</button>
           ${this.isNew ? '' : '<button data-act="delete" class="danger">Delete</button>'}
           <button data-act="undo" title="Undo (Ctrl+Z)">Undo</button>
           <button data-act="cancel">Cancel</button>
           <button data-act="save" class="primary">Save plan</button>
         </div>
       </div>
+      <div class="pal-row" data-through hidden></div>
       <div class="pal-hint"><span class="error" data-error hidden></span><span data-hint>Click the map to lay the street.
         A point within ${SNAP_M} m of a junction joins it (filled). Drag a point to move it, right-click to remove it,
         click the street to add one there.</span></div>
@@ -153,7 +184,10 @@ export class StreetEditor {
     q('.route-name').onkeydown = (e) => e.stopPropagation();
     pal.querySelectorAll('[data-type]').forEach((b) => {
       b.onclick = () => {
+        const was = d.type;
         d.type = b.dataset.type;
+        const group = (t) => (t === 'widen' || t === 'grade' ? t : 'street');
+        if (group(was) !== group(d.type)) { this.snapshot(); d.points = d.type === 'widen' ? d.points.slice(0, 2) : d.type === 'grade' ? d.points.slice(0, 1) : []; this.renderMarkers(); }
         pal.querySelectorAll('[data-type]').forEach((x) => x.classList.toggle('on', x === b));
         this.update();
       };
@@ -164,7 +198,8 @@ export class StreetEditor {
     };
     pal.querySelectorAll('[data-act]').forEach((b) => {
       b.onclick = () => ({ save: () => this.save(), cancel: () => this.cancel(), undo: () => this.undo(),
-        delete: () => this.remove(), details: () => details(q('[data-details]').hidden) })[b.dataset.act]();
+        delete: () => this.remove(), details: () => details(q('[data-details]').hidden),
+        diamond: () => this.interchange('diamond'), parclo: () => this.interchange('parclo') })[b.dataset.act]();
     });
   }
 
@@ -174,22 +209,53 @@ export class StreetEditor {
     const ev = this.ev;
     const q = (sel) => this.palette.querySelector(sel);
     q('.route-name').placeholder = streetName(d);
-    q('[data-stats]').innerHTML = ev.ll.length >= 2
-      ? `<b>${ev.lengthKm.toFixed(2)} km</b> · <b>${money(ev.cost)}</b> · about <b>${days(ev.days)}</b> to build${this.hooks.team?.(ev.cost, ev.days) ?? ''}`
-      : 'Click the map to start the street.';
+    const widen = d.type === 'widen';
+    const oneClick = d.type === 'ramp' && this.isNew && d.points.length === 1;
+    q('[data-act="diamond"]').hidden = !oneClick;
+    q('[data-act="parclo"]').hidden = !oneClick;
+    // A grade separation: which road goes through.
+    const thr = q('[data-through]');
+    thr.hidden = !(d.type === 'grade' && ev.roads?.length >= 2);
+    if (!thr.hidden) {
+      thr.innerHTML = `<span class="soft">Through road:</span> <div class="seg plain" role="group" aria-label="Through road">${ev.roads.map((r) =>
+        `<button data-road="${esc(r)}"${r === ev.through ? ' class="on"' : ''}>${esc(r)}</button>`).join('')}</div>`;
+      thr.querySelectorAll('[data-road]').forEach((b) => { b.onclick = () => { d.through = b.dataset.road; this.update(); }; });
+    }
+    q('[data-hint]').textContent = d.type === 'grade' ? 'Click a junction with traffic signals, then choose the road that goes under it (or over): its traffic no longer stops there.'
+      : d.type === 'ramp' ? `Lay the ramp from where its traffic comes from to where it goes: it may join a highway partway along (within ${SNAP_M} m), running the way the highway's traffic does. Or click once where a highway crosses a road and choose Diamond or Parclo for a whole interchange.`
+      : widen ? `Click two points on one road (within ${SNAP_M} m of it): the stretch between them gets a lane more each way. A third click moves the far end; drag a point to move it.`
+      : `Click the map to lay the street. A point within ${SNAP_M} m of a junction joins it (filled). Drag a point to move it, right-click to remove it, click the street to add one there.`;
+    q('[data-stats]').innerHTML = d.type === 'grade' ? (ev.through ? `<b>${esc(ev.through)}</b> through · <b>${money(ev.cost)}</b> · about <b>${days(ev.days)}</b> to build${this.hooks.team?.(ev.cost, ev.days) ?? ''}` : 'Click a signalled junction.')
+      : ev.ll.length >= 2 && (!widen || ev.edges.length)
+      ? `${widen ? `<b>${esc(ev.name)}</b> · ` : ''}<b>${ev.lengthKm.toFixed(2)} km</b> · <b>${money(ev.cost)}</b> · about <b>${days(ev.days)}</b> to build${this.hooks.team?.(ev.cost, ev.days) ?? ''}`
+      : widen ? 'Click a road where the stretch starts.' : 'Click the map to start the street.';
     q('[data-rows]').innerHTML = ev.ll.length >= 2 ? streetRows(d, ev).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('') : '';
-    q('[data-note]').textContent = STREET_KINDS[d.type].note;
+    q('[data-note]').textContent = kindOf(d.type).note;
     const err = q('[data-error]');
-    const problems = ev.ll.length >= 2 ? ev.problems : [];
+    const problems = ev.ll.length >= 2 || d.type === 'grade' ? ev.problems : [];
     err.hidden = !problems.length;
     err.textContent = problems.join(' · ');
-    q('[data-act="save"]').disabled = ev.ll.length < 2;
+    q('[data-act="save"]').disabled = d.type === 'grade' ? !ev.through : ev.ll.length < 2 || (widen && !ev.edges.length);
     q('[data-act="undo"]').disabled = !this.history.length;
+  }
+
+  // A whole interchange where the one point is: its ramps saved as plans (the error shown instead, if none).
+  interchange(style) {
+    const out = interchangeRamps(this.draft.points[0], style);
+    if (out.error) {
+      const err = this.palette.querySelector('[data-error]');
+      err.hidden = false;
+      err.textContent = out.error;
+      return;
+    }
+    this.close();
+    this.hooks.onInterchange(out);
   }
 
   save() {
     const d = this.draft;
-    d.points = this.ev.ll.map((p) => [+p[0].toFixed(6), +p[1].toFixed(6)]); // snapped onto their junctions
+    if (d.type === 'grade') { d.points = [this.ev.at.map((x) => +x.toFixed(6))]; d.through = this.ev.through; } // (on the junction)
+    else if (d.type !== 'widen') d.points = this.ev.ll.map((p) => [+p[0].toFixed(6), +p[1].toFixed(6)]); // snapped onto their junctions
     this.close();
     this.hooks.onSave(d);
   }
@@ -222,9 +288,9 @@ export function showStreet(panel, p, ev, { onEdit, onClose, onRename }) {
   panel.innerHTML = `
     <button class="close back">Back</button>
     <h2>${streetChip()} <input class="name-edit" value="${esc(streetName(p))}" aria-label="Street name"></h2>
-    <div class="kind">${STREET_KINDS[p.type].label} · ${open ? 'open' : 'plan, not built'}</div>
+    <div class="kind">${kindOf(p.type).label.replace('Widen a road', 'Widening')} · ${open ? 'open' : 'plan, not built'}</div>
     <dl>${streetRows(p, ev).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
-    <div class="note">${esc(STREET_KINDS[p.type].note)}${open ? ' Draw a bus route along it in Build → Bus route.' : ''}</div>
+    <div class="note">${esc(kindOf(p.type).note)}${open && !['widen', 'grade'].includes(p.type) ? ' Draw a bus route along it in Build → Bus route.' : ''}</div>
     ${!open && ev.problems.length ? `<div class="note warn">To fix before building: ${esc(ev.problems.join('; '))}.</div>` : ''}
     <div class="actions">${open ? '' : '<button data-act="edit" class="primary">Edit plan</button>'}</div>`;
   panel.hidden = false;

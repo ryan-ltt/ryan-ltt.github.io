@@ -38,9 +38,9 @@ import { addPlanLayers, PLAN_LAYER, PLAN_STATIONS, setPlans } from './map/railpl
 import { evaluatePlan, GRADE_LABEL, GRADES, lineEnds, planContext, planEnds, planName, RailPlans, reversePlan } from './game/railplan.js';
 import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.js';
 import { showStreet, StreetEditor, streetChip, streetName } from './ui/streettool.js';
-import { baseReady, evaluateStreet, linkReached, loadBaseStreets, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
+import { baseReady, evaluateStreetPlan, NOT_STREETS, linkReached, waysLine, loadBaseStreets, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
 import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
-import { addLaneLayers, drawLanes, setOwnLanes } from './map/lanes.js';
+import { addLaneLayers, drawLanes, setOwnLanes, setWidened } from './map/lanes.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
@@ -1128,23 +1128,26 @@ async function boot() {
   const railPlans = () => plans.plans.filter((p) => p.kind !== 'change' && p.kind !== 'street');
   // ---------------- streets you build (SPEC §6.7, M7 stage 1): plans of kind 'street', built as projects
   const streetPlans = () => plans.plans.filter((p) => p.kind === 'street');
-  const openStreets = () => streetPlans().filter((p) => p.opened);
-  // An open street keeps the joins it opened with; a plan joins the streets open now.
+  const openedPlans = () => streetPlans().filter((p) => p.opened); // streets and widenings
+  const openStreets = () => openedPlans().filter((p) => !NOT_STREETS.has(p.type));
+  // An open street keeps the joins it opened with (a widening, its stretch); a plan joins the streets open now.
   const streetEval = (p) => {
-    const ev = evaluateStreet(p, openStreets().filter((q) => !p.opened || q.opened.seq < p.opened.seq));
-    return p.opened ? { ...ev, joins: p.opened.joins, problems: [] } : ev;
+    const ev = evaluateStreetPlan(p, openedPlans().filter((q) => !p.opened || q.opened.seq < p.opened.seq));
+    return p.opened ? { ...ev, joins: p.opened.joins ?? ev.joins, edges: p.opened.edges ?? ev.edges, problems: [] } : ev;
   };
   // (editing: the plan being edited, drawn by the editor instead)
   const drawStreets = (selectedId = null, editing = null) => {
-    const list = streetPlans().filter((p) => p.id !== editing && !(p.project && !p.project.built)).map((p) => ({
-      id: p.id, type: p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId }));
+    // (an open widening is drawn as the road's lanes, not as a street of its own)
+    const list = streetPlans().filter((p) => p.id !== editing && !(p.project && !p.project.built) && !(p.opened && NOT_STREETS.has(p.type))).map((p) => ({
+      id: p.id, type: NOT_STREETS.has(p.type) ? 'arterial' : p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId }));
     setStreets(map, list);
+    setWidened(map, openedPlans().filter((p) => p.type === 'widen').map((p) => ({ edges: p.opened.edges, type: 'widen' })));
     setOwnLanes(map, list.filter((s) => s.state === 'open'));
   };
   // The worker's street graph, the lots' streets, and the traffic overlay's geometry follow your open streets.
   const sendStreets = () => {
     const open = openStreets();
-    sim?.postMessage({ type: 'streets', list: streetsForSim(open) });
+    sim?.postMessage({ type: 'streets', list: streetsForSim(openedPlans()) });
     setPlayerStreets(streetSegments(open));
   };
   const drawPlans = (opts = {}) => {
@@ -1181,8 +1184,18 @@ async function boot() {
     onClose: () => clear(),
   });
   const streetEditor = new StreetEditor(map, document.getElementById('palette'), {
-    opened: () => openStreets(),
+    opened: () => openedPlans(),
     team: (cost, days) => teamText(cost, days, 0),
+    onInterchange: (ramps) => {
+      const ids = ramps.map((r) => {
+        const id = plans.nextId('S');
+        plans.upsert({ id, kind: 'street', ref: id.slice(1), name: r.name, type: 'ramp', points: r.points });
+        return id;
+      });
+      listPlans();
+      selectPlan(ids[0]);
+      contracts.note(`${ramps.length} ramps laid out as plans: open each to adjust it, then build it.`);
+    },
     onSave: (plan) => {
       plans.upsert(plan);
       planEvals.delete(plan.id);
@@ -2041,12 +2054,14 @@ async function boot() {
           const open = () => {
             planEvals.delete(p.id);
             const ev = evalOf(p);
-            p.opened = { seq: Math.max(0, ...openStreets().map((q) => q.opened.seq)) + 1, joins: ev.joins };
+            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'widen' ? { edges: ev.edges } : p.type === 'grade' ? { through: ev.through } : { joins: ev.joins }) };
             plans.save();
             for (const q of streetPlans()) planEvals.delete(q.id);
             sendStreets();
             drawPlans();
-            contracts.note(`${titleOf(p)} is open: buses can run on it (draw a route along it in Build → Bus route).`, null, 0, { tone: 'good' });
+            contracts.note(p.type === 'widen' ? `${titleOf(p)} is finished: ${ev.name} has a lane more each way there.`
+              : p.type === 'grade' ? `${titleOf(p)} is finished: ${ev.through} runs under ${ev.cross.join(' and ')} without stopping.`
+              : `${titleOf(p)} is open: buses can run on it (draw a route along it in Build → Bus route).`, null, 0, { tone: 'good' });
             contracts.onChange?.();
           };
           if (baseReady()) open(); else loadBaseStreets().then(open);
@@ -2139,7 +2154,7 @@ async function boot() {
       devJobs: Math.round(open.reduce((a, d) => a + d.occupancy * d.jobs, 0)),
       homes: open.reduce((a, d) => a + d.homes, 0),
       displaced: developments.list.reduce((a, d) => a + (d.displaced?.res ?? 0), 0),
-      displacedJobs: developments.list.reduce((a, d) => a + (d.displaced?.jobs ?? 0), 0) });
+      displacedJobs: developments.list.reduce((a, d) => a + (d.displaced?.jobs ?? 0), 0), roads: m.roads ?? null });
     drawStats();
   };
   const setTab = (name) => {
@@ -2414,8 +2429,21 @@ async function boot() {
   const [gatewaysJson, destinations, arcDefs, arcTemplates, outside] = await Promise.all([loadJSON('data/toronto/gateways.json'),
     loadJSON('data/toronto/destinations.json'), loadArcs(loadJSON), loadTemplates(loadJSON), loadJSON('data/toronto/outside.json')]);
   const hubs = outside.hubs; // bus hubs past the boundary (the worker routes buses to them on outside.json's roads)
-  contracts = new Contracts({ zones, rail, network, finance, landValue, developments, gateways: gatewaysJson.gateways, destinations, onChange: () => { drawContracts(); showMoney(); } });
+  // The stretches traffic relief offers and contracts are measured on, for the worker (when they change).
+  let watchKey = null;
+  const watchTraffic = (force = false) => {
+    if (!contracts) return;
+    const list = contracts.trafficWatch();
+    const key = JSON.stringify(list);
+    if (key === watchKey && !force) return;
+    watchKey = key;
+    sim?.postMessage({ type: 'trafficWatch', list });
+  };
+  contracts = new Contracts({ zones, rail, network, finance, landValue, developments, gateways: gatewaysJson.gateways, destinations, onChange: () => { drawContracts(); showMoney(); watchTraffic(); } });
   contracts.streetLink = (c) => linkReached(c.places, openStreets()); // street-link contracts (M7)
+  // A road project's widening: one of yours open on its stretch (the same road).
+  contracts.widened = (c) => { const ks = new Set(c.ways.map((w) => w >> 1)); return openedPlans().some((p) => p.type === 'widen' && p.opened.edges.some((k) => ks.has(k))); };
+  watchTraffic(true);
   parkingReady.then((pk) => { contracts.parking = pk; }); // developers build on big parking lots
   contracts.nearRail = railNear; // …never beside rail track
   // Arcs (stage 7): neighbourhood stories, moved on at each weekly check.
@@ -2780,6 +2808,13 @@ async function boot() {
       showContractAreas(map, areas, null, []);
       pinned = { areas, link: null, hubs: [] };
       for (const p of c.places) b.extend([p.lon, p.lat]);
+    } else if (c.family === 'traffic') { // its stretch, from end to end, and the zones along it
+      const line = waysLine(c.ways);
+      const areas = [[[...new Set(line.filter((_, i) => i % 4 === 0).map(([lon, lat]) => developments.zoneOf(lon, lat)).filter((z) => z >= 0))], 'area']];
+      const link = line.length >= 2 ? line : null; // (drawn along the road)
+      showContractAreas(map, areas, link, []);
+      pinned = { areas, link, hubs: [] };
+      for (const p of line.length ? line : [c.at]) b.extend(p);
     } else if (c.family === 'relief') {
       if (linesById[c.line]) { highlightLine(map, c.line); linesById[c.line].paths.forEach((p) => p.forEach((x) => b.extend(x))); }
       else if (network.get(c.line)) { setBusRoutes(map, network.routes, { selected: c.line }); network.get(c.line).dirs.forEach((d) => d.path.forEach((x) => b.extend(x))); }
@@ -2999,6 +3034,7 @@ async function boot() {
   const savedMinute = Number(localStorage.getItem(CLOCK_KEY)) || null;
   sim.postMessage({ type: 'clock', minute: savedMinute });
   sendStreets(); // (the worker waits for your streets before it builds the street graph)
+  watchTraffic(true); // (the stretches traffic relief is measured on)
   // Opened partway through a day, its trips count only from now: contracts don't judge it.
   if (savedMinute && savedMinute % DAY_MIN > START_MINUTE) contracts.cutShort = Math.floor(savedMinute / DAY_MIN);
   const saveClock = () => { if (clockMinute !== null) localStorage.setItem(CLOCK_KEY, String(Math.floor(clockMinute))); };
@@ -3189,6 +3225,8 @@ async function boot() {
       movers?.setNetwork(m);
     } else if (m.type === 'trafficEdges') {
       traffic?.reset(m.edges, m.playerFrom, m.playerGeom);
+    } else if (m.type === 'signals') {
+      movers?.setSignals(m.signals);
     } else if (m.type === 'traffic') {
       traffic?.update(m.ratios);
       const kind = { weekday: 'weekday', saturday: 'Saturday', sunday: 'Sunday' }[m.kind] ?? m.kind;
