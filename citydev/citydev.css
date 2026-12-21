@@ -480,7 +480,7 @@ kbd {
   font: inherit; font-weight: 700; padding: 5px 12px; border-radius: 999px; cursor: pointer;
   border: 1px solid var(--border); background: transparent; color: inherit;
 }
-.pal-btn[aria-expanded="true"] { background: var(--selected); border-color: var(--border-strong); }
+.pal-btn[aria-expanded="true"], .pal-btn[aria-pressed="true"] { background: var(--selected); border-color: var(--border-strong); }
 .popover {
   position: absolute; bottom: calc(100% + 8px); right: 0; width: 380px; max-width: 100%;
   padding: 10px 12px; background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow);

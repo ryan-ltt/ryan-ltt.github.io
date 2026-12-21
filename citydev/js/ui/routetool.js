@@ -6,11 +6,13 @@
 // it, click the route to put a new point there, or drag the route itself onto another street (a new point where it
 // is let go: a via point, not a stop; feedback after M6). Stops are suggested at stations, streetcar stops and cross
 // streets, in pairs across a divided road; click a stop to remove it (both platforms), or a small dot (a
-// junction, from zoom 13.5) to add one. The worker applies the player's stop changes each time it routes.
+// junction, from zoom 13.5) to add one. With Place stops on, a click on the route puts a stop there, partway along a
+// street if you like (busroutes.js midStop). The worker applies the player's stop changes each time it routes.
 // Nothing changes in the city until the route is saved.
 
 import { DRAFT_CHOICES, DRAFT_PATH, DRAFT_STOPS, setDraft } from '../map/busmap.js';
 import { HEADWAYS, KINDS, PALETTE, routeName, routeStats, VEHICLES } from '../game/network.js';
+import { midKey } from '../sim/busroutes.js';
 import { PADDING, SERVICE_PERIODS } from '../sim/transit.js';
 import { chip, RELIABILITY } from './panels.js';
 import { money } from '../game/finance.js';
@@ -50,6 +52,7 @@ export class RouteEditor {
     this.good = route.waypoints.slice();
     this.error = '';
     this.history = [];
+    this.placing = false; // Place stops: clicks on the route add stops, not points
     this.map.getCanvas().style.cursor = 'crosshair';
     this.onDown = (e) => this.down(e);
     this.map.on('mousedown', this.onDown);
@@ -164,7 +167,7 @@ export class RouteEditor {
   // Pressing on the route: dragging it pulls a new point along (the map doesn't pan), let go where it should pass.
   down(e) {
     const d = this.draft;
-    if (!d || e.originalEvent.button !== 0 || d.wpAt.length !== d.waypoints.length) return;
+    if (!d || this.placing || e.originalEvent.button !== 0 || d.wpAt.length !== d.waypoints.length) return;
     // A press on a point drags that point (its marker), never a new one: both at once added a stray point, and
     // redrawing the markers as the route let go removed the dragged one before MapLibre's own mouse-up reached it
     // ("this._map is undefined").
@@ -222,6 +225,13 @@ export class RouteEditor {
     }
     const d = this.draft;
     const p = [e.lngLat.lng, e.lngLat.lat];
+    if (this.placing) { // a stop where the route was clicked (the worker puts it on each direction's path)
+      if (!pick(DRAFT_PATH)) return;
+      this.snapshot();
+      this.added.add(midKey(...p));
+      this.request();
+      return;
+    }
     this.snapshot();
     if (pick(DRAFT_PATH) && d.wpAt.length === d.waypoints.length) d.waypoints.splice(this.insertAt(e.point), 0, p); // between the two it falls between
     else d.waypoints.push(p);
@@ -250,6 +260,7 @@ export class RouteEditor {
         <div class="swatches" role="group" aria-label="Colour">${PALETTE.map((c) => `<button data-colour="${c}" style="background:${c}"${c === d.colour ? ' class="on"' : ''} aria-label="Colour ${c}"></button>`).join('')}</div>
         <div class="seg" role="group" aria-label="Vehicle">${Object.entries(VEHICLES).map(([k, v]) =>
           `<button data-vehicle="${k}"${d.vehicle === k ? ' class="on"' : ''}>${v.label}<span>${v.capacity}</span></button>`).join('')}</div>
+        <button class="pal-btn" data-act="stops" aria-pressed="false">Place stops</button>
         <button class="pal-btn" data-act="timetable" aria-expanded="false">Timetable</button>
       </div>
       <div class="pal-row">
@@ -262,9 +273,9 @@ export class RouteEditor {
           <button data-act="save" class="primary">Save route</button>
         </div>
       </div>
-      <div class="pal-hint"><span class="error" data-error hidden></span>Click the map to add points; the route follows
+      <div class="pal-hint"><span class="error" data-error hidden></span><span data-hint>Click the map to add points; the route follows
         the streets. Drag a point to move it, right-click to remove it, click the route to add one there or drag the route onto another street. Click a stop
-        to remove it; zoom in for dots where one can be added.</div>
+        to remove it; zoom in for dots where one can be added.</span></div>
       <div class="popover" data-timetable hidden>
         <div class="section">Every how many minutes</div>
         <table class="timetable"><tr><th></th>${KINDS.map(([, label]) => `<th>${label}</th>`).join('')}</tr>${periods.join('')}</table>
@@ -300,13 +311,22 @@ export class RouteEditor {
       d.padding = b.dataset.pad;
       this.refresh();
     };
+    const placing = (on) => {
+      this.placing = on;
+      const b = q('[data-act="stops"]');
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+      q('[data-hint]').innerHTML = on ? 'Click anywhere on the route to put a stop there (a platform each way). Click a stop to remove it. Turn Place stops off to change the route.' : `Click the map to add points; the route follows
+        the streets. Drag a point to move it, right-click to remove it, click the route to add one there or drag the route onto another street. Click a stop
+        to remove it; zoom in for dots where one can be added.`;
+    };
     const timetable = (open) => {
       q('[data-timetable]').hidden = !open;
       q('[data-act="timetable"]').setAttribute('aria-expanded', String(open));
     };
     pal.querySelectorAll('[data-act]').forEach((b) => {
       b.onclick = () => ({ save: () => this.save(), cancel: () => this.cancel(), undo: () => this.undo(),
-        delete: () => this.remove(), timetable: () => timetable(q('[data-timetable]').hidden) })[b.dataset.act]();
+        delete: () => this.remove(), timetable: () => timetable(q('[data-timetable]').hidden), stops: () => placing(!this.placing) })[b.dataset.act]();
     });
   }
 

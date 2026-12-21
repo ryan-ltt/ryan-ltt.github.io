@@ -31,6 +31,7 @@ const STOP_WINDOW = [300, 550]; // metres after the last stop where the next one
 const STATION_NEAR_M = 150; // a station this close to the route gets a stop
 const STREETCAR_STOP_NEAR_M = 40;
 const PAIR_M = 80; // the inbound platform of a stop is at most this far away (across a divided road)
+const MID_M = 40; // a stop you place partway along (Stops mode) goes on a direction's path this close to where you clicked
 const GRID_M = 250;
 
 // The city's streets with the main roads past the boundary to hubs (outside.json, feedback after M6) added after
@@ -409,6 +410,39 @@ function fillStops(G, route, anchorsIn) {
   return stops;
 }
 
+// A stop you placed partway along a street (the route tool's Stops mode): its key is 'M' and the point clicked, lon_lat
+// × 1e5. Each direction's platform is the nearest point on its path, within `within` metres. A street stop named for
+// the nearest cross street ("Dufferin Street near Bloor Street West"); or null.
+export const midKey = (lon, lat) => `M${Math.round(lon * 1e5)}_${Math.round(lat * 1e5)}`;
+const midPoint = (key) => key.slice(1).split('_').map((x) => Number(x) / 1e5);
+function midStop(G, route, J, key, within) {
+  const [lon, lat] = midPoint(key);
+  const P = route.path;
+  let best = null;
+  let bestD = within;
+  let m = 0;
+  for (let i = 1; i < P.length; i++) {
+    const [ax, ay] = P[i - 1];
+    const dx = (P[i][0] - ax) * G.kx;
+    const dy = (P[i][1] - ay) * G.ky;
+    const L = Math.hypot(dx, dy);
+    const px = (lon - ax) * G.kx;
+    const py = (lat - ay) * G.ky;
+    const t = L ? Math.max(0, Math.min(1, (px * dx + py * dy) / (L * L))) : 0;
+    const d = Math.hypot(px - t * dx, py - t * dy);
+    if (d < bestD) { bestD = d; best = { lon: ax + (P[i][0] - ax) * t, lat: ay + (P[i][1] - ay) * t, m: m + t * L, i }; }
+    m += L;
+  }
+  if (!best) return null;
+  const along = nameOf(G, route.nodes.find((s) => s.i >= best.i)?.edge ?? -1);
+  let near = -1;
+  for (const k of J) if (near < 0 || Math.abs(route.nodes[k].m - best.m) < Math.abs(route.nodes[near].m - best.m)) near = k;
+  const at = near >= 0 ? stopAt(G, route, near) : null;
+  const cross = at?.named ? at.name.split(' at ').pop() : '';
+  const name = along && cross && cross !== along ? `${along} near ${cross}` : along || at?.name || 'Bus stop';
+  return { id: key, key, name, lon: best.lon, lat: best.lat, m: Math.round(best.m) };
+}
+
 // The inbound platform for an outbound stop s: same id if inbound passes it, else the nearest inbound junction
 // within PAIR_M; or null.
 function pairOf(G, back, s, backJ) {
@@ -426,7 +460,7 @@ function pairOf(G, back, s, backJ) {
   return { ...p, name: s.name };
 }
 
-// The stops of both directions, with the player's changes (keys removed, junction ids added):
+// The stops of both directions, with the player's changes (keys removed, junction ids and midKeys added):
 // {out: [stop], back: [stop], choices: [{id, name, lon, lat}], count}. A stop: {id, key, name, lon, lat, m}.
 export function routeStops(G, r, railStops, removed = [], added = []) {
   const { out, back } = r;
@@ -434,9 +468,13 @@ export function routeStops(G, r, railStops, removed = [], added = []) {
   const add = new Set(added);
   const outJ = junctions(G, out);
   const backJ = junctions(G, back);
-  // Outbound: suggestions, plus junctions the player added.
+  // Your stops partway along: outbound where it passes the point, its inbound platform nearby (or inbound's alone).
+  const mids = [...add].filter((k) => k.startsWith('M'));
+  const midOut = mids.map((k) => midStop(G, out, outJ, k, MID_M)).filter(Boolean);
+  // Outbound: suggestions, plus your stops and the junctions you added (the suggestions stay where they were).
   const outStops = fillStops(G, out, railOn(G, out, railStops)).map((s) => ({ ...s, key: s.id }));
   const have = new Set(outStops.map((s) => s.id));
+  const midBack = [];
   for (const k of outJ) {
     const s = stopAt(G, out, k);
     if (add.has(s.id) && !have.has(s.id)) { outStops.push({ ...s, key: s.id }); have.add(s.id); }
@@ -447,9 +485,21 @@ export function routeStops(G, r, railStops, removed = [], added = []) {
     const p = pairOf(G, back, s, backJ);
     if (p && !anchors.has(p.id)) anchors.set(p.id, { ...p, key: s.key });
   }
+  for (const s of midOut) {
+    const p = midStop(G, back, backJ, s.key, PAIR_M);
+    // (the same id where it is the same place, a two-way street; its own across a divided road)
+    if (p) midBack.push({ ...p, id: Math.hypot((p.lon - s.lon) * G.kx, (p.lat - s.lat) * G.ky) < 3 ? s.id : midKey(p.lon, p.lat) });
+  }
+  for (const k of mids) {
+    if (midOut.some((s) => s.key === k)) continue;
+    const p = midStop(G, back, backJ, k, MID_M);
+    if (p) midBack.push(p);
+  }
+  for (const s of midOut) { outStops.push(s); have.add(s.id); }
   for (const s of railOn(G, back, railStops)) if (!anchors.has(s.id)) anchors.set(s.id, { ...s, key: s.id });
   const backStops = fillStops(G, back, [...anchors.values()]).map((s) => ({ ...s, key: s.key ?? s.id }));
   const haveBack = new Set(backStops.map((s) => s.id));
+  for (const s of midBack) if (!haveBack.has(s.id)) { backStops.push(s); haveBack.add(s.id); }
   for (const k of backJ) {
     const s = stopAt(G, back, k);
     if (add.has(s.id) && !haveBack.has(s.id) && !have.has(s.id)) { backStops.push({ ...s, key: s.id }); haveBack.add(s.id); }
