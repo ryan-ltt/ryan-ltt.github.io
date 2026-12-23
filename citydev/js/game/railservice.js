@@ -44,7 +44,7 @@ export const cumOf = (path) => {
   }
   return cum;
 };
-const atM = (path, cum, m) => {
+export const atM = (path, cum, m) => {
   let i = 0;
   while (i < path.length - 2 && cum[i + 1] < m) i++;
   const f = Math.max(0, Math.min(1, (m - cum[i]) / (cum[i + 1] - cum[i] || 1)));

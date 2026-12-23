@@ -59,7 +59,7 @@ import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStand
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, DISPLACE, RAIL } from './game/contractdata.js';
 import { infillWeek } from './game/infill.js';
-import { asBuiltTrack, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
+import { asBuiltTrack, atM, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
 import { K as PER_AGENT } from './sim/population.js';
@@ -139,13 +139,32 @@ async function boot() {
     loadJSON('data/toronto/zones.json'),
     loadJSON('data/toronto/track.json'), // the track under the subway and LRT lines (SPEC §12.3 stage 1b)
   ]);
+  const cityRing = boundary.geometry.coordinates[0][0];
+  const inCity = (lon, lat) => {
+    let inside = false;
+    for (let i = 0, j = cityRing.length - 1; i < cityRing.length; j = i++) {
+      const [x1, y1] = cityRing[i];
+      const [x2, y2] = cityRing[j];
+      if ((y1 > lat) !== (y2 > lat) && lon < ((x2 - x1) * (lat - y1)) / (y2 - y1) + x1) inside = !inside;
+    }
+    return inside;
+  };
   // GO lines and UP Express (feedback after M6): a surface stretch between each two of their stations in the city, so
-  // Build → Change can add infill stations to them like any line's.
+  // Build → Change can add infill stations to them like any line's; and one from the last of them to the city limits
+  // (player's report, 2026-12-23: no Finch station on GO Barrie), its far end the line's stop outside.
   const cityStation = new Set(rail.stations.filter((s) => s.inCity !== false).map((s) => s.id));
   for (const l of rail.lines.filter((x) => x.mode === 'regional')) {
-    const sts = l.services[0].stops;
+    const { stops: sts, path } = l.services[0];
+    const cum = cumOf(path);
+    const limit = (m, dir, end) => { // the metre where the line leaves the city, going from a station
+      let x = m;
+      while ((end - x) * dir > 0 && inCity(...atM(path, cum, x + 20 * dir))) x += 20 * dir;
+      return x;
+    };
     track.lines[l.id] = sts.slice(1).map(([to, m1], k) => [sts[k][0], sts[k][1], to, m1])
-      .filter(([from, , to]) => cityStation.has(from) && cityStation.has(to))
+      .filter(([from, , to]) => cityStation.has(from) || cityStation.has(to))
+      .map(([from, m0, to, m1]) => [from, cityStation.has(from) ? m0 : limit(m1, -1, m0), to, cityStation.has(to) ? m1 : limit(m0, 1, m1)])
+      .filter(([from, m0, to, m1]) => (cityStation.has(from) && cityStation.has(to)) || m1 - m0 > 1000) // (room for a station)
       .map(([from, m0, to, m1]) => ({ from, to, m0, m1, grades: [[m0, m1, 'surface']], tracks: 2 }));
   }
   // Rail track development lots keep off (player's report 2026-12-19): GO and UP Express, and the subway and LRT
@@ -282,16 +301,6 @@ async function boot() {
     hidePanel(panel);
   };
   // Minutes of a GO line's longest run inside the city (at 50 km/h with its stops), for the cost of your trains.
-  const cityRing = boundary.geometry.coordinates[0][0];
-  const inCity = (lon, lat) => {
-    let inside = false;
-    for (let i = 0, j = cityRing.length - 1; i < cityRing.length; j = i++) {
-      const [x1, y1] = cityRing[i];
-      const [x2, y2] = cityRing[j];
-      if ((y1 > lat) !== (y2 > lat) && lon < ((x2 - x1) * (lat - y1)) / (y2 - y1) + x1) inside = !inside;
-    }
-    return inside;
-  };
   const cityMinOf = (line) => Math.max(...line.services.map((s) => s.path.reduce((km, p, i) => (i && inCity(...p) && inCity(...s.path[i - 1])
     ? km + Math.hypot((p[0] - s.path[i - 1][0]) * 80470, (p[1] - s.path[i - 1][1]) * 111130) / 1000 : km), 0))) / 50 * 60;
   // A line's or route's panel: where its riders were left behind on the last weekday, after Today.
@@ -1717,7 +1726,7 @@ async function boot() {
     return stretchCache.get(id);
   };
   const stretchesFor = (id) => wholeOf(id)?.stretches ?? pieceStretches(id);
-  const stationName = (id) => stationsById[id]?.name ?? planCtx.stations.find((s) => s.id === id)?.name
+  const stationName = (id) => (String(id).includes(':out') ? 'city limits' : null) ?? stationsById[id]?.name ?? planCtx.stations.find((s) => s.id === id)?.name
     ?? Object.values(railService.lines).flatMap((st) => st.added).find((a) => a.id === id)?.name ?? id; // (an infill station on a GO line)
   // A city line as it runs now (an LRT converted to subway is a subway).
   const lineFor = (id) => (linesById[id] ? { ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode } : wholeOf(id)?.line ?? ownLine(id)?.line);

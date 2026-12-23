@@ -1,6 +1,6 @@
 // Changes to a line in service (SPEC §12.3 stage 1c): select stretches of a subway or LRT line and plan one
 // change to them, costed and timed like new track, with the closures it would cause. A GO line (feedback after
-// M6) takes only infill stations, between its stations in the city (main.js gives it surface stretches); Metrolinx
+// M6) takes only infill stations, inside the city (main.js gives it surface stretches, to the city limits); Metrolinx
 // then stops every train there.
 //
 // A change plan: {id, kind: 'change', line, parts, replacement}. Its parts (player's ask, 2026-12-19: re-grade a
@@ -78,6 +78,7 @@ export function runsOf(sel) {
 }
 
 const uniq = (xs) => [...new Set(xs)];
+const outside = (id) => String(id).includes(':out'); // a GO line's stop past the city limits: its stretch ends at the limits
 
 // A plan's part of a kind, or undefined.
 export const partOf = (plan, type) => plan.parts.find((x) => x.type === type);
@@ -168,7 +169,7 @@ function evaluatePart(c, line, stretches, ctx) {
       if (u > u0 && x.first) inner.push({ id: s.from, grade: x.grade });
     }
   }
-  res.stationsIn = uniq(all);
+  res.stationsIn = uniq(all).filter((id) => !outside(id));
   for (const u of sel) res.km += len(units[u]);
   const add = (label, cost) => { if (cost > 0) { res.items.push([label, cost]); res.cost += cost; } };
   const box = (id) => { const p = byId[id]; if (p) res.boxes.push([p.lon, p.lat]); };
@@ -239,7 +240,7 @@ function evaluatePart(c, line, stretches, ctx) {
       res.boxes.push([s.lon, s.lat]);
       days = Math.max(days, SETUP_DAYS + M.daysPerStation[g] * 2);
       const near = stretches[k];
-      if (Math.min(s.m - near.m0, near.m1 - s.m) < M.spacing / 2) res.problems.push(`${s.name} is too close to the next station`);
+      if (Math.min(outside(near.from) ? Infinity : s.m - near.m0, outside(near.to) ? Infinity : near.m1 - s.m) < M.spacing / 2) res.problems.push(`${s.name} is too close to the next station`);
     }
     if (c.lengthen) {
       const st = res.stationsIn.filter((id) => !c.close.includes(id));

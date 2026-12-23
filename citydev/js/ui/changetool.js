@@ -257,11 +257,11 @@ export class ChangeEditor {
     const pe = ev.parts[d.parts.indexOf(this.part())];
     const q = (sel) => this.palette.querySelector(sel);
     q('[data-hint]').textContent = this.line.mode === 'regional'
-      ? 'Click a station to close it. To add one, select stretches between stations in the city, then click the selected track (1 km or more from the next).'
+      ? 'To add a station, select a stretch, then click it again (1 km or more from the next). Click a station to close it.'
       : this.line.own ? 'Click a station to close it. To add one, select stretches, then click the selected track.' : HINTS[this.type];
     const n = ev.stationsIn.length;
     q('[data-stats]').innerHTML = !ev.nothing
-      ? `${esc(changeTitle({ ...d, sel: ev.sel }, this.stretches, this.hooks.stationName))}${ev.sel.length ? ` · <b>${ev.km.toFixed(1)} km</b> · ${n} stations` : ''}${ev.nothing ? ''
+      ? `${esc(changeTitle({ ...d, sel: ev.sel }, this.stretches, this.hooks.stationName))}${ev.sel.length ? ` · <b>${ev.km.toFixed(1)} km</b> · ${n} station${n === 1 ? '' : 's'}` : ''}${ev.nothing ? ''
         : ` · <b>${money(ev.cost)}</b> · about <b>${years(ev.days)}</b>${this.hooks.team?.(ev.cost, ev.days,
           tunnels(d) ? 1 : 0) ?? ''}`}`
       : 'Click the line to select stretches.';
