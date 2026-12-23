@@ -239,6 +239,24 @@
     <div id="map-legend" class="legend-part"></div>
   </div>
 
-  <script type="module" src="js/main.js"></script>
+  <script type="module">
+    // Every code file is checked with the site before any of it runs (an unchanged one answers in a few bytes): a browser can keep
+    // old copies, above all of the simulation's files, and old beside new breaks the game. Here, so it is as new as the page.
+    const seen = new Set();
+    const check = async (url) => {
+      if (seen.has(url)) return;
+      seen.add(url);
+      const text = await fetch(url, { cache: 'no-cache' }).then((r) => r.text()).catch(() => ''); // (offline: the copies kept)
+      await Promise.all([...text.matchAll(/(?:from |import |import\(|new URL\()'(\.{1,2}\/[^']+\.js)'/g)].map((m) => check(new URL(m[1], url).href)));
+    };
+    const css = async (cache) => fetch('citydev.css', { cache }).then((r) => r.text()).catch(() => '');
+    const style = async () => {
+      const kept = await css('force-cache');
+      const now = await css('no-cache');
+      if (now && now !== kept) document.querySelector('link[href="citydev.css"]').replaceWith(Object.assign(document.createElement('style'), { textContent: now }));
+    };
+    await Promise.all([style(), check(new URL('js/main.js', location.href).href)]);
+    import('./js/main.js');
+  </script>
 </body>
 </html>

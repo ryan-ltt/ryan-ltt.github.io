@@ -2754,8 +2754,7 @@ async function boot() {
     const site = await newest(urls, { method: 'HEAD', cache: 'no-store' });
     versionEl.innerHTML = !loadedAt ? '<p class="note">The site doesn\'t say when its files changed.</p>'
       : `<p class="note">Game files from <b>${when(loadedAt)}</b>. ${site > loadedAt
-        ? `<span class="warn">The site has newer ones, from ${when(site)}: reload with Ctrl+Shift+R. If this stays, reload with the
-          browser's developer tools open and “Disable cache” ticked (Network tab).</span>` : 'Up to date with the site.'}
+        ? `<span class="warn">The site has newer ones, from ${when(site)}: reload the page.</span>` : 'Up to date with the site.'}
         <button class="link-btn" data-version="check">Check again</button></p>`;
   };
   versionEl.onclick = (e) => { if (e.target.closest('[data-version]')) drawVersion(); };
