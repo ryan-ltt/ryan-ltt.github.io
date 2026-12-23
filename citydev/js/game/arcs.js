@@ -10,6 +10,7 @@
 // - poor: failed, abandoned, or the offer left to expire. A step's grade is its worst contract's.
 // An unanswered first offer makes the arc dormant (it can start again after ARCS.dormantChecks). A step whose
 // contracts can't be made yet (no crowding to relieve, no site) waits, and after ARCS.waitChecks counts as met.
+// A step whose commutes are already as good as it could ask (the player built the line first) is met at once.
 // `next[grade]` null is the finale. Saved in the browser (`citydev.arcs.v1`).
 
 import { dateOf } from '../sim/calendar.js';
@@ -398,10 +399,18 @@ export class Arcs {
     const s = this.state[id];
     const step = def.steps[s.step];
     s.history.push({ step: s.step, title: step.title, grade: null, contracts: [] });
+    if (this.already(id)) { this.grade(id, 'met'); return; }
     for (const [issuer, d] of Object.entries(step.standing ?? {})) this.C.adjust(issuer, d, `${def.title}: ${step.title}`, { arc: id });
     this.say(id, `${s.step}.start`);
     s.wait = 0;
     this.issue(id);
+  }
+
+  // Is all the step asks for there already? Only a step of commutes, each with too little left to gain.
+  already(id) {
+    const { latest } = this.C;
+    return !!latest && this.defs.get(id).steps[this.state[id].step].contracts.every((t) => t.family === 'commute'
+      && this.candidate(t, this.areas.get(id), latest, id)?.already);
   }
 
   // Make the step's contracts; if none can be made yet, wait (and past ARCS.waitChecks, count the step as met).
@@ -416,7 +425,7 @@ export class Arcs {
       this.C.onChange?.();
       return;
     }
-    if (++s.wait > ARCS.waitChecks) { delete s.wait; this.grade(id, 'met'); }
+    if (++s.wait > ARCS.waitChecks || this.already(id)) { delete s.wait; this.grade(id, 'met'); }
   }
 
   // A contract (or a pair) from a template, on the board or (a mandate) held at once. null if it can't be made.
@@ -441,9 +450,10 @@ export class Arcs {
       return c ? [c] : null;
     }
     const cand = this.candidate(t, A, d, id);
-    if (!cand) return null;
+    if (!cand || cand.already) return null;
     const vars = { now: cand.start ?? 0, start: cand.start ?? 0, ...cand.vars };
     let target = t.target !== undefined ? formula(t.target, vars) : cand.target;
+    if (cand.most) target = Math.min(target, cand.most);
     if (cand.share) target = Math.round(target * 100) / 100;
     const gap = cand.gapOf ? cand.gapOf(target) : Math.abs(target - cand.start) * (cand.per ?? 1);
     if (!(gap > 0) || (cand.start !== null && (cand.lower ? target >= cand.start : target <= cand.start))) return null;
@@ -499,9 +509,17 @@ export class Arcs {
       return { c: { family: 'relief', line: t.line, issuer: 'city', title: `Relieve ${line?.name ?? t.line}` }, start: now,
         target: FN.round(now * TUNING.relief.keep, 100), lower: true, vars: {}, difficulty: Math.min(5, 1 + Math.round(now / 8000)) };
     }
-    // A commute target's gain: the family's usual (a share of the flow, at least its minimum), but at most 60% of
-    // those not yet on transit (an arc's flows can be small).
-    const gain = (min, share, all, now) => Math.max(20, Math.min(Math.max(min, share * all), 0.6 * (all - now)));
+    // A commute from its fields and the day's commuters: its target the family's usual gain (a share of the flow, at
+    // least its minimum), but at most 60% of those not yet on transit (an arc's flows can be small), and never past
+    // contracts.mostOf. All on the usual weekday (the last five), as it is judged. already: too little left to gain.
+    const commute = (c, all, T, step, difficulty) => {
+      const usual = C.usualCommuters(c) ?? all;
+      const now = C.measure(c) ?? C.measureDay(c, d);
+      const most = C.mostOf(c, usual);
+      const gain = Math.max(20, Math.min(Math.max(T.minGap, T.share * usual), 0.6 * (usual - now)));
+      return { c: { ...c, commuters: usual }, start: now, target: FN.round(now + gain, step), most,
+        already: most - now < Math.max(20, 0.05 * usual), vars: { commuters: usual, ...people(c.fromSet) }, difficulty };
+    };
     if (t.family === 'commute') {
       const fromSet = A[t.from];
       const toSet = A[t.to];
@@ -521,13 +539,9 @@ export class Arcs {
         c.issuer = 'metrolinx';
         c.title = `Rapid transit: ${C.nb[fromSet[0]].name} to ${C.nb[toSet[0]].name}`;
         c.typical = typical(0, kmBetween(fromSet, toSet) * R.costPerKm);
-        const now = C.measureDay(c, d);
-        return { c: { ...c, commuters: all }, start: now, target: FN.round(now + gain(R.minGap, R.share, all, now), 50),
-          vars: { commuters: all, ...people(fromSet) }, difficulty: 4 };
+        return commute(c, all, R, 50, 4);
       }
-      const now = C.measureDay(c, d);
-      return { c: { ...c, commuters: all }, start: now, target: FN.round(now + gain(TUNING.commute.minGap, TUNING.commute.share, all, now), 20),
-        vars: { commuters: all, ...people(fromSet) }, difficulty: 3 };
+      return commute(c, all, TUNING.commute, 20, 3);
     }
     if (t.family === 'jobs') { // residents within reach of the area's jobs; its reach is measured from the next Monday
       const key = `arc:${id}:${t.area}${t.near ? ':near' : ''}`;
@@ -716,7 +730,7 @@ export class Arcs {
   closed(c) {
     const span = c.target - c.start;
     const vals = (c.history ?? []).slice(-holdOf(c)).filter((v) => v !== null);
-    if (!span || !vals.length) return 1;
+    if (!span || !vals.length || (!c.lower && span < 0)) return 1; // (a commute's target that came down past its start)
     return (vals.reduce((a, b) => a + b, 0) / vals.length - c.start) / span;
   }
 

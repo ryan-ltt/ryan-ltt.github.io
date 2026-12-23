@@ -93,6 +93,7 @@ export const RAIL = {
     minCarShare: 0.3,
     share: 0.25, // the target adds this share of the commuters not yet within the limit (at least minGap)
     minGap: 500,
+    most: 0.8, // a target never asks for more than this share of the usual commuters
     unit: 90000, // per extra commuter on transit
     costPerKm: 350e6, // a typical solution, for the grant
   },
@@ -125,7 +126,7 @@ export const TUNING = {
   minPay: 4e6,
   maxPay: 90e6,
   coverage: { walkM: 400, maxHeadway: 10, minResidents: 8000, below: 55 }, // %; frequent = every 10 min or better
-  commute: { minPeople: 400, minCarShare: 0.35, minKm: 3, amFrom: 5, amTo: 9, share: 0.2, minGap: 100 },
+  commute: { minPeople: 400, minCarShare: 0.35, minKm: 3, amFrom: 5, amTo: 9, share: 0.2, minGap: 100, most: 0.85 },
   share: { minTrips: 20000, below: 0.35 },
   // (a line's usual weekday: the median of the last `days` weekdays, as one day swings a lot with bunching)
   relief: { minLeft: 3000, keep: 0.5, days: 5 },

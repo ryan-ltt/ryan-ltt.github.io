@@ -637,6 +637,11 @@ export class Contracts {
     return n.length ? n.reduce((a, b) => a + b, 0) / n.length : null;
   }
 
+  // The most a commute's target may ask for: a share of the people who usually make the trip.
+  mostOf(c, usual = this.usualCommuters(c)) {
+    return usual === null ? Infinity : Math.floor((usual * (c.rail ? RAIL : TUNING).commute.most) / 10) * 10;
+  }
+
   // The contract's value now: coverage from the network; the rest the average of the last five weekdays, or the
   // last value kept (c.now). null before anything was measured.
   measure(c, days = this.recentDays()) {
@@ -761,6 +766,12 @@ export class Contracts {
         : (c.family === 'connect' || c.family === 'civic') && this.developments.get(c.dev)?.state !== 'open' ? null
         : this.measureDay(c, day);
       if (v === null || v === undefined) continue;
+      // Fewer people make a commute's trip than when it was set: its target comes down with them (and back up, at
+      // most to what was asked), so it can always be met.
+      if (c.family === 'commute') {
+        c.asked ??= c.target;
+        c.target = Math.min(c.asked, this.mostOf(c));
+      }
       c.now = v;
       c.history = [...(c.history ?? []), v].slice(-12);
       const held = c.history.slice(-holdOf(c));
@@ -1098,7 +1109,7 @@ export class Contracts {
       // A share of those not yet within the limit (riding already, but too slowly, or not riding).
       const gap = Math.max(T.minGap, round(T.share * (all - now), 20));
       const target = round(now + gap, 20);
-      if (target > all * 0.85) continue;
+      if (target > all * T.most) continue;
       out.push({ ...c, now, key: `commute:${from}:${to}`, issuer: 'employers', title: `${A.name} to ${B.name}`,
         start: now, target, gap, commuters: all, weight: p.car,
         difficulty: Math.min(5, 1 + Math.round(((target - now) / all) * 6 + km / 15)) });
@@ -1519,7 +1530,7 @@ export class Contracts {
         // A share of those not yet within the limit (riding already, but too slowly, or not riding).
         const gap = Math.max(T.minGap, round(T.share * (usual - now), 50));
         const target = round(now + gap, 50);
-        if (target > usual * 0.8) continue;
+        if (target > usual * T.most) continue;
         out.push({ ...c, now, key: `rail:commute:${o}:${hub}`, issuer: 'metrolinx',
           title: `Rapid transit: around ${this.nb[o].name} to ${this.nb[hub].name}`, start: now, target, gap, commuters: usual,
           weight: car, typical: km * T.costPerKm, difficulty: Math.min(5, 3 + Math.round(km / 15)) });
@@ -1682,6 +1693,7 @@ export class Contracts {
   progress(c, v) {
     if (v === null) return 0;
     const span = c.target - c.start;
+    if (!c.lower && span < 0) return Math.min(1, v / c.target); // (a commute's target that came down past its start)
     return span ? Math.max(0, Math.min(1, (v - c.start) / span)) : 1;
   }
 }
