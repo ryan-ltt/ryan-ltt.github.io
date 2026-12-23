@@ -3,14 +3,14 @@
 import { loadBasemapStyle, firstSymbolLayer } from './map/basemap.js';
 import { setTheme, themed, themeMap, themeStyle } from './map/theme.js';
 import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, railGeoJSON, STATION_LAYERS } from './map/layers.js';
-import { addZones, DENSITY_MODES, densityInfo, refreshZones, selectZone, setDensity, setLandValue, setPresence, setStranded, zoneAt } from './map/zones.js';
+import { addZones, DENSITY_MODES, densityInfo, refreshZones, selectZone, setDensity, setLandValue, setParkingPrice, setPresence, setStranded, zoneAt } from './map/zones.js';
 import { DEV, Developments, stageText, USES } from './game/developments.js';
 import { LAND, LandValue } from './game/landvalue.js';
 import { Movers } from './map/movers.js';
 import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
-  updateStopLive, esc, showBuilding, showDesign, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
+  updateStopLive, esc, lotUseText, showArea, showBuilding, showDesign, showParkRide, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
 import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
@@ -43,7 +43,14 @@ import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
 import { BikeShare } from './game/bikeshare.js';
 import { addDockLayers, DOCK_BANDS, DOCK_FULL, DOCK_LAYER } from './map/bikeshare.js';
 import { BikeTool } from './ui/biketool.js';
-import { addLaneLayers, drawLanes, setOwnLanes, setStreetChanges } from './map/lanes.js';
+import { entering, PRICING, Pricing } from './game/pricing.js';
+import { ParkingSupply } from './game/parkingsupply.js';
+import { addAreaLayers, AREA_LAYER } from './map/areas.js';
+import { AreaTool, priceText } from './ui/areatool.js';
+import { ParkTool, PARKTOOL } from './ui/parktool.js';
+import { CHARGE_HOURS, inRing } from './sim/roads.js';
+import { KNOBS as TRIP_KNOBS, parkingPressure } from './sim/travel.js';
+import { addLaneLayers, curbs, drawLanes, setOwnLanes, setStreetChanges } from './map/lanes.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
@@ -210,6 +217,7 @@ async function boot() {
   addStreetLayers(map, 'bus-routes-casing');
   addContractLayers(map);
   addDockLayers(map, 'station-markers'); // (over the people)
+  addAreaLayers(map, 'station-markers');
   const network = new Network(); // the player's bus routes, autosaved
   const finance = new Finance(rail, (id) => network.get(id)); // cash and the bus fleet, autosaved
   // Land value (SPEC §6.4, M6 stage 1): each zone's worth follows its transit access, measured weekly by the worker.
@@ -231,9 +239,13 @@ async function boot() {
   window.citydev.developments = developments;
   // Surface parking lots (sites for developments; drivers lose them in M7), loaded in the background.
   let parking = null;
+  let supply = null; // car parking by zone (M7 stage 6; syncParking below)
+  const startJobs = Float64Array.from(zones.jobsTotal);
   const parkingReady = loadJSON('data/toronto/parking.json').then((j) => {
     parking = new Parking(j);
+    supply = new ParkingSupply(zones, parking, startJobs);
     window.citydev.parking = parking;
+    window.citydev.parkingSupply = supply;
     return parking;
   });
 
@@ -563,13 +575,14 @@ async function boot() {
     showZone(panel, zones, i, zoneName(i), cityTotals, clear);
     devSection(i);
     landSection(i);
+    parkingSection(i);
   };
   // The zone panel's Developments section: each one's state and how full it is.
   const devSection = (i) => {
     const here = developments.list.filter((d) => d.zone === i);
     if (!here.length) return;
     const el = document.createElement('div');
-    const what = (d) => [d.seats && `${d.seats.toLocaleString('en-CA')} pupils`, d.homes && `${d.homes.toLocaleString('en-CA')} homes`, d.jobs && `${d.jobs.toLocaleString('en-CA')} jobs`].filter(Boolean).join(', ');
+    const what = (d) => [d.spaces && `${d.spaces.toLocaleString('en-CA')} spaces`, d.seats && `${d.seats.toLocaleString('en-CA')} pupils`, d.homes && `${d.homes.toLocaleString('en-CA')} homes`, d.jobs && `${d.jobs.toLocaleString('en-CA')} jobs`].filter(Boolean).join(', ');
     const state = (d) => stageText(d).replace(/^\w/, (c) => c.toLowerCase());
     el.innerHTML = `<div class="section">Developments</div><dl>${here.map((d) => `<dt><a href="#" data-dev="${d.id}">${esc(d.name)}</a></dt>
       <dd>${USES[d.use].label}: ${what(d)} · ${state(d)}</dd>`).join('')}</dl>
@@ -621,6 +634,7 @@ async function boot() {
     clear();
     selected = id;
     pickDev(map, id);
+    if (d.use === 'parking') { openLot(d); return; }
     showDevelopment(panel, d, {
       useLabel: USES[d.use].label, formLabel: FORMS[d.brief.form]?.label ?? 'Your own design', stage: stageText(d),
       contract: d.infill ? 'Infill: no contract' : d.partner?.public ? 'None: your own' : d.source ?? 'None (placed for testing)', money,
@@ -1030,6 +1044,178 @@ async function boot() {
   };
 
 
+  // ---------------- car parking, pricing and park-and-ride (M7 stage 6)
+  const n0 = (x) => Math.round(x).toLocaleString('en-CA');
+  const HEX_M2 = (Math.sqrt(3) / 2) * zones.hex.acrossM ** 2;
+  const LAND_SHARE = 0.35; // of what a zone is worth, its land's part
+  const landPrice = (z, m2) => Math.round((((landValue.v?.[z] ?? landValue.worth?.[z] ?? 2e8) * LAND_SHARE * m2) / HEX_M2) / 1e5) * 1e5;
+  const lotM2 = (d) => (d.massing.lot.x1 - d.massing.lot.x0) * (d.massing.lot.y1 - d.massing.lot.y0);
+  // The levy a zone's drivers pay, dollars a day.
+  const levyIn = (z) => Math.max(0, ...pricing.list.filter((a) => a.type === 'levy' && inRing([zones.lon[z], zones.lat[z]], a.ring)).map((a) => a.price));
+  // The spaces left in each zone, after a lot is built on, a street changed or jobs moved in: sent to the worker, and drawn.
+  let parkTimer = 0;
+  const syncParking = () => {
+    clearTimeout(parkTimer);
+    parkTimer = setTimeout(async () => {
+      await parkingReady;
+      const c = await curbs();
+      const lost = developments.list.filter((d) => d.lot && d.state !== 'announced').map((d) => [d.lon, d.lat, d.lot.spaces]);
+      sim?.postMessage({ type: 'parking', supply: supply.update(c, lost) });
+      drawParkingPrice();
+    }, 300);
+  };
+  const parkPrice = (z) => parkingPressure(zones.jobsTotal[z], supply?.share?.[z]) * TRIP_KNOBS.parkingWork + levyIn(z);
+  const drawParkingPrice = () => { if (density === 'parkPrice') setParkingPrice(map, zones.lon.map((_, z) => parkPrice(z))); };
+  let zoneParkEl = null;
+  const parkingSection = (i) => {
+    if (!supply?.share) return;
+    const levy = levyIn(i);
+    const p = parkingPressure(zones.jobsTotal[i], supply.share[i]);
+    const ch = Math.round((supply.share[i] - 1) * 100);
+    const usd = (x) => (x < 0.5 ? 'free' : `$${Math.round(x)}`);
+    const el = document.createElement('div');
+    el.innerHTML = `<div class="section">Car parking</div><dl>
+      <dt>In surface lots</dt><dd>${n0(supply.lots[i])}</dd>
+      <dt>On the street</dt><dd>${n0(supply.street[i])}</dd>
+      <dt>Private, for its jobs</dt><dd>${n0(supply.priv[i])} <small>estimated</small></dd>
+      <dt>Spaces here and next to it</dt><dd>${n0(supply.now[i])}${ch ? ` <small class="${ch > 0 ? 'pos' : 'neg'}">${ch > 0 ? '+' : '−'}${Math.abs(ch)}% since you took over</small>` : ''}</dd>
+      <dt>Parking for a work day</dt><dd>${usd(p * TRIP_KNOBS.parkingWork)}${levy ? ` + $${levy} levy` : ''}</dd>
+      <dt>Looking for a space</dt><dd>${Math.round(p * TRIP_KNOBS.parkingSearchMin)} min</dd>
+      <dt>Cars parked here in a weekday</dt><dd data-parked>…</dd>
+    </dl><p class="note">Parking costs more, and takes longer to find, with more jobs and fewer spaces.</p>`;
+    panel.insertBefore(el, panel.querySelector(':scope > .actions'));
+    zoneParkEl = { zone: i, el: el.querySelector('[data-parked]') };
+    sim?.postMessage({ type: 'zoneParking', zone: i });
+  };
+
+  // Congestion charges and parking levies.
+  const pricing = new Pricing();
+  finance.pricingYear = () => pricing.yearCost;
+  let areaReq = 0;
+  const areaReplies = new Map();
+  const countArea = (ring) => new Promise((resolve) => { areaReplies.set(++areaReq, resolve); sim?.postMessage({ type: 'areaCount', req: areaReq, ring }); });
+  const areaTitle = (a) => `${PRICING[a.type].label}, ${a.name}`;
+  const pricingChanged = (standing, why) => {
+    sim?.postMessage({ type: 'pricing', areas: pricing.forSim() });
+    for (const [who, d] of Object.entries(standing)) if (d) contracts.adjust(who, d, why);
+    drawParkingPrice();
+    showMoney();
+  };
+  const areaTool = new AreaTool(map, document.getElementById('palette'), {
+    pricing,
+    available: () => finance.available,
+    count: countArea,
+    fit: (b) => map.fitBounds(b, { padding: { top: 90, bottom: 230, left: fitLeft(), right: 80 }, maxZoom: 15, duration: 700 }),
+    name: (ring) => {
+      const c = ring.reduce((a, p) => [a[0] + p[0] / ring.length, a[1] + p[1] / ring.length], [0, 0]);
+      return zones.neighbourhoods[zones.neighbourhood[developments.zoneOf(...c)]];
+    },
+    onSave: (a, cost, was) => {
+      if (cost.now > 0 && !finance.build(cost.now)) return false;
+      const { area, standing } = pricing.set(a);
+      const what = area.type === 'charge' ? `$${area.price} to drive in, ${CHARGE_HOURS[area.hours].label.toLowerCase()} (${CHARGE_HOURS[area.hours].note})` : `$${area.price} a day to park`;
+      pricingChanged(standing, `${areaTitle(area)}: ${what}`);
+      contracts.note(`${areaTitle(area)} ${was ? 'has changed' : 'is on'}: ${what}${cost.now ? ` (${money(cost.now)} to set up)` : ''}.`, null, 0, { tone: 'good' });
+      setTimeout(() => selectArea(area.id));
+      return true;
+    },
+    onClose: () => clear(),
+  });
+  areaTool.draw();
+  window.citydev.areaTool = areaTool;
+  window.citydev.pricing = pricing;
+  const openPricing = (id = null) => { if (!building()) { clear(); areaTool.open(id); } };
+  const selectArea = (id) => {
+    const a = pricing.get(id);
+    if (building() || !a) return;
+    clear();
+    const put = (c) => showArea(panel, a, { title: PRICING[a.type].label, price: priceText(a), hours: a.type === 'charge' ? CHARGE_HOURS[a.hours] : null,
+      was: a.type === 'charge' ? entering(a.before, a.hours) : a.before.whole ? a.before.work : null,
+      now: !c ? null : a.type === 'charge' ? entering(c, a.hours) : c.whole ? c.work : null, year: money(Pricing.cost(a).year), day: finance.days.at(-1)?.[a.type] ? money(finance.days.at(-1)[a.type]) : null,
+      several: pricing.list.filter((x) => x.type === a.type).length > 1 },
+    { onEdit: () => openPricing(id), onRemove: () => {
+      const { standing } = pricing.remove(id);
+      pricingChanged(standing, `${areaTitle(a)}: removed`);
+      contracts.note(`${areaTitle(a)} is gone: drivers no longer pay it.`);
+      areaTool.draw();
+      clear();
+    }, onClose: clear });
+    put(null);
+    const shown = panel.firstElementChild;
+    countArea(a.ring).then((c) => { if (panel.firstElementChild === shown && !panel.hidden) put(c); });
+  };
+
+  // Park-and-ride lots and garages: developments of use 'parking'.
+  finance.lotsYear = () => developments.list.filter((d) => d.use === 'parking' && d.state === 'open').reduce((t, d) => t + d.spaces * ECONOMY.lotYear[d.brief.form], 0);
+  const sendLots = () => sim?.postMessage({ type: 'lots', list: developments.lotsForSim() });
+  const railSites = () => [...rail.stations.filter((s) => s.inCity !== false && s.lines.some((id) => ['subway', 'lrt', 'regional'].includes(linesById[id]?.mode))), ...builtRapid, ...builtGo];
+  const nearestStation = (lon, lat) => railSites().reduce((best, s) => {
+    const m = Math.hypot((s.lon - lon) * zones.hex.kx, (s.lat - lat) * zones.hex.ky);
+    return !best || m < best.m ? { name: s.name, m } : best;
+  }, null);
+  const underReplies = new Map();
+  const parkTool = new ParkTool(map, document.getElementById('palette'), {
+    available: () => finance.available,
+    near: nearestStation,
+    show: (on) => {
+      if (!on) { showParking(map, null); showContractAreas(map); return; }
+      const near = zones.lon.map((_, z) => z).filter((z) => nearestStation(zones.lon[z], zones.lat[z])?.m <= PARKTOOL.withinM + 150);
+      showContractAreas(map, [[near, 'area']]);
+      parkingReady.then((pk) => { if (parkTool.active) showParking(map, pk.geojson()); });
+    },
+    preview: (p) => drawDevelopments(map, p ? [...developments.list, { id: 'preview', name: '', frame: p.frame, massing: p.massing, state: 'open', openDays: 2, occupancy: 0, use: 'parking' }] : developments.list),
+    plan: async (d) => {
+      const lot = parking?.at(...d.at) ?? null;
+      const [lon, lat] = lot ? lot.centre : d.at;
+      const paved = lot && d.form === 'parklot'; // (a lot that is there already: bought and fitted out)
+      const p = await developments.plan({ lon, lat, use: 'parking', form: d.form, spaces: paved ? Math.min(d.spaces, Math.max(20, lot.spaces)) : d.spaces, seed: 'parking' });
+      if (p.massing.spaces < 50) return { error: 'No room there for even 50 cars: pick a bigger block' };
+      if (p.frame.blocked) return { error: 'Track, water or a highway is in the way there: pick another place' };
+      const clash = developments.clash(p);
+      const under = await new Promise((resolve) => {
+        const req = `P${++areaReq}`;
+        underReplies.set(req, resolve);
+        sim?.postMessage({ type: 'underLot', req, ring: lotRing(p) });
+      });
+      return { ...p, lon, lat, lot, spaces: p.massing.spaces, station: d.station, clash: clash?.name ?? null, land: landPrice(p.zone, lotM2(p)),
+        build: paved ? p.massing.spaces * PARKTOOL.convert : p.massing.cost, days: paved ? 2 : PARKTOOL.buildDays[d.form], year: p.massing.spaces * ECONOMY.lotYear[d.form],
+        moves: under.pending ? null : [under.res && `${n0(under.res)} residents`, under.jobs && `${n0(under.jobs)} jobs`].filter(Boolean).join(' and ') };
+    },
+    onBuild: async (d, p) => {
+      if (!finance.build(p.land + p.build)) return false;
+      const dev = await developments.add({ name: `${p.station} ${d.form === 'garage' ? 'parking garage' : 'park-and-ride'}`, lon: p.lon, lat: p.lat, use: 'parking', form: d.form, spaces: p.spaces, fee: d.fee,
+        seed: 'parking', announceDays: 0, buildDays: p.days, cost: p.land + p.build, source: 'Yours', lot: p.lot && { id: p.lot.id, spaces: p.lot.spaces } });
+      contracts.note(`Work started on ${dev.name}: ${n0(dev.spaces)} spaces, ${money(dev.cost)}.`, null, 0, { dev: dev.id });
+      parkTool.close();
+      showMoney();
+      syncParking();
+      selectDev(dev.id);
+      return true;
+    },
+    onClose: () => clear(),
+  });
+  window.citydev.parkTool = parkTool;
+  let lotUse = new Map(); // id -> [now, most a day, spaces]
+  const openLot = (d) => {
+    const m2 = lotM2(d);
+    const worth = landPrice(d.zone, m2);
+    showParkRide(panel, d, { form: FORMS[d.brief.form].label, stage: stageText(d), money, use: lotUse.get(d.id), worth, maxFee: PARKTOOL.fee[1],
+      year: money(d.spaces * ECONOMY.lotYear[d.brief.form]) }, { onGo: () => goToDev(d), onClose: clear,
+      onFee: (fee) => { d.fee = fee; developments.save(); sendLots(); openLot(d); },
+      onSell: () => {
+        developments.drop(d.id);
+        finance.sold(worth);
+        sendLots();
+        syncParking();
+        clear();
+        showMoney();
+        const homes = Math.round(Math.max(40, Math.min(500, (m2 * 1.8) / 85)) / 10) * 10;
+        contracts.note(`${d.name} is sold for ${money(worth)}: a developer will build homes on the land.`);
+        developments.add({ name: `${d.name.replace(/ (parking garage|park-and-ride)$/, '')} Yards`, lon: d.lon, lat: d.lat, use: 'homes', homes, announceDays: 7, source: 'Infill', infill: true });
+      } });
+    if (d.state === 'open') sim?.postMessage({ type: 'lotUse' });
+  };
+
   // ---------------- the player's bus routes (M3): listed in the dock, drawn under the rail, edited in place
   let sim = null;
   let saveDay = null; // (the day so far, saved: see saveClock)
@@ -1209,6 +1395,7 @@ async function boot() {
     sim?.postMessage({ type: 'bikeParks', list: bikeParksForSim(openedPlans()) });
     finance.clearKm = clearableKm(openedPlans());
     setPlayerStreets(streetSegments(open));
+    if (sim) syncParking(); // (bus and bike lanes in the parking)
   };
   const drawPlans = (opts = {}) => {
     setPlans(map, railPlans().map((plan) => ({ plan, ev: evalOf(plan) })), opts);
@@ -1312,7 +1499,7 @@ async function boot() {
     clear();
     Promise.all([bikeShare.ready, loadBaseStreets()]).then(() => { if (!building()) { bikeTool.open(id); askShare(); } });
   };
-  const building = () => editor.active || railEditor.active || changeEditor.active || streetEditor.active || bikeTool.active;
+  const building = () => editor.active || railEditor.active || changeEditor.active || streetEditor.active || bikeTool.active || areaTool.active || parkTool.active;
   const selectPlan = (id) => {
     const p = plans.get(id);
     if (building() || !p) return;
@@ -1763,6 +1950,8 @@ async function boot() {
   document.getElementById('tool-housing').onclick = () => startHousing();
   document.getElementById('tool-street').onclick = () => newStreet();
   document.getElementById('tool-bikeshare').onclick = () => openBikeShare();
+  document.getElementById('tool-pricing').onclick = () => openPricing();
+  document.getElementById('tool-parkride').onclick = () => { if (!building()) { clear(); parkTool.open(); } };
   window.citydev.plans = plans;
   window.citydev.railEditor = railEditor;
 
@@ -2317,7 +2506,9 @@ async function boot() {
     const dv = developments.day((z) => (landValue.access ? landValue.scores(z).total : 0));
     // News of the big ones; infill rises quietly.
     for (const d of dv.started) if (!d.infill) contracts.note(`Work started on ${d.name}.`, null, 0, { dev: d.id });
-    for (const d of dv.opened) if (!d.infill) contracts.note(`${d.name} is finished: people start moving in.`, null, 0, { dev: d.id, tone: 'good' });
+    for (const d of dv.opened) if (!d.infill) contracts.note(d.use === 'parking' ? `${d.name} is open: drivers can leave their cars there and ride.` : `${d.name} is finished: people start moving in.`, null, 0, { dev: d.id, tone: 'good' });
+    if (dv.opened.some((d) => d.use === 'parking')) sendLots();
+    if (dv.started.some((d) => d.lot) || today % 7 === 1) syncParking();
     for (const d of dv.full) if (!d.infill) contracts.note(`${d.name} is full.`, null, 0, { dev: d.id });
     drawDevelopments(map, developments.list);
     if (selected && developments.get(selected)) selectDev(selected);
@@ -2378,7 +2569,7 @@ async function boot() {
   // through is left out (its trips count only from then).
   const recordStats = (m) => {
     if (m.day === contracts.cutShort) return;
-    const open = developments.list.filter((d) => d.state === 'open');
+    const open = developments.list.filter((d) => d.state === 'open' && d.use !== 'parking');
     const schools = new Set(developments.list.filter((d) => d.use === 'school').map((d) => d.id));
     statsLog.add({ ...tripStats(m, schools), ...(statsLedger?.day === m.day ? statsLedger : {}), day: m.day, kind: m.kind,
       residents: Math.round(zones.residents.reduce((a, b) => a + b, 0)),
@@ -2411,7 +2602,7 @@ async function boot() {
 
   // ---------------- the Settings tab: choices about the game itself, kept in this browser
   const SETTINGS_KEY = 'citydev.settings.v1';
-  const settings = { dest: 'time', frames: 20, look: 'simple', theme: 'system', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+  const settings = { dest: 'time', freight: 'load', frames: 20, look: 'simple', theme: 'system', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
   // How often the simulation sends where everyone is to the map (it draws every screen refresh between them): more
   // often keeps stops, red lights and boarding exact at high speed; less often is lighter on the computer.
   const FRAME_RATES = [
@@ -2420,7 +2611,25 @@ async function boot() {
     [5, '5 a second', 'Lightest. Every stop shown up to about 100×; faster, more vehicles glide past some.'],
   ];
   const framesEl = document.getElementById('settings-frames');
-  const sendSettings = () => sim?.postMessage({ type: 'settings', dest: settings.dest, frames: settings.frames });
+  const sendSettings = () => sim?.postMessage({ type: 'settings', dest: settings.dest, freight: settings.freight, frames: settings.frames });
+  const FREIGHTS = [
+    ['load', 'As a share of every road', 'Trucks take up part of every road, the same everywhere.'],
+    ['trips', 'With trips of their own', 'Trucks drive from factories, warehouses and the city’s edges to shops and job sites, so they crowd the roads there, go round jams, and pay your congestion charges.'],
+  ];
+  const freightEl = document.getElementById('settings-freight');
+  const drawFreight = () => {
+    freightEl.innerHTML = FREIGHTS.map(([id, label, note]) => `<button class="tool-card" data-freight="${id}" aria-pressed="${settings.freight === id}">
+      <b>${label}</b><span>${note}</span></button>`).join('') + '<div class="set-label">Traffic settles into it over a few days.</div>';
+  };
+  freightEl.onclick = (e) => {
+    const b = e.target.closest('[data-freight]');
+    if (!b || b.dataset.freight === settings.freight) return;
+    settings.freight = b.dataset.freight;
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    sendSettings();
+    drawFreight();
+  };
+  drawFreight();
   const DEST_METHODS = [
     ['time', 'By their quickest way there', 'Each place is weighed by the fastest way that person can get there: walking, transit, or driving if they have a car. Lighter on the computer.'],
     ['logsum', 'By every way there', 'Each place is weighed by all the ways to get there, as people weigh them when choosing how to travel: fares, parking, comfort and habits. More exact; more work while each day is planned.'],
@@ -3124,6 +3333,7 @@ async function boot() {
     document.getElementById('density-max').textContent = d.ends[1];
     if (mode === 'value' || mode === 'valueChange') setLandValue(map, landValue);
     if (mode === 'stranded') setStranded(map, contracts.stranded);
+    drawParkingPrice();
   };
   densityRows.onclick = (e) => {
     const b = e.target.closest('[data-density]');
@@ -3198,6 +3408,8 @@ async function boot() {
     if (dock.length) return { dock: dock[0].properties.id };
     const bus = map.queryRenderedFeatures(box, { layers: BUS_LAYERS });
     if (bus.length) return { bus: bus[0].properties.line };
+    const area = map.queryRenderedFeatures(box, { layers: [AREA_LAYER] });
+    if (area.length) return { area: area[0].properties.id };
     if (!density && map.getZoom() >= 14) {
       const b = map.queryRenderedFeatures(point, { layers: [is3D ? 'buildings-3d' : 'building'] });
       if (b.length && b[0].id != null && !b[0].properties.far) return { bld: b[0] };
@@ -3211,6 +3423,8 @@ async function boot() {
     if (changeEditor.active) return changeEditor.click(e);
     if (streetEditor.active) return streetEditor.click(e);
     if (bikeTool.active) return bikeTool.click(e);
+    if (areaTool.active) return areaTool.click(e);
+    if (parkTool.active) return parkTool.click(e);
     const h = hit(e.point);
     if (!h) {
       const zone = density ? zoneAt(map, e.point) : null;
@@ -3222,6 +3436,7 @@ async function boot() {
     else if (h.dev) selectDev(h.dev);
     else if (h.busStop) selectStop(h.busStop);
     else if (h.dock) openBikeShare(h.dock);
+    else if (h.area) selectArea(h.area);
     else if (h.bus) selectBus(h.bus);
     else if (h.plan) selectPlan(h.plan);
     else if (h.bld) selectBuilding(h.bld);
@@ -3239,13 +3454,15 @@ async function boot() {
     if (changeEditor.active) return changeEditor.hover(e);
     if (streetEditor.active) return streetEditor.hover(e);
     if (bikeTool.active) return bikeTool.hover(e);
+    if (areaTool.active) return areaTool.hover(e);
+    if (parkTool.active) return parkTool.hover(e);
     if (e.originalEvent.buttons || map.isMoving()) return; // (dragging: looking up what is under it each time costs frames)
     map.getCanvas().style.cursor = hit(e.point) || (density && zoneAt(map, e.point) !== null) ? 'pointer' : '';
   });
   document.addEventListener('keydown', (e) => {
     if (e.target.closest?.('input, select, textarea')) return;
     if (building()) {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : streetEditor.active ? streetEditor : bikeTool.active ? bikeTool : changeEditor).undo(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : streetEditor.active ? streetEditor : bikeTool.active ? bikeTool : areaTool.active ? areaTool : parkTool.active ? parkTool : changeEditor).undo(); }
       return;
     }
     if (e.key === 'Escape' && ba.on) { endBeforeAfter(); return; }
@@ -3351,6 +3568,8 @@ async function boot() {
   sim.postMessage({ type: 'fares', policy: finance.fares, now: true });
   sim.postMessage({ type: 'winterClearing', on: finance.winterClearing });
   bikeShare.ready.then(() => sim.postMessage({ type: 'bikeShare', list: bikeShare.forSim() }));
+  sim.postMessage({ type: 'pricing', areas: pricing.forSim() });
+  sendLots();
   sendSettings();
   window.citydev.sim = sim; // console: citydev.sim.postMessage({ type: 'speed', value: 2000 }) to test ahead
   let simInfo = null;
@@ -3444,6 +3663,16 @@ async function boot() {
       bikeShare.setUse(m.rows);
       bikeTool.draw();
       bikeTool.refresh();
+    } else if (m.type === 'areaCount') {
+      areaReplies.get(m.req)?.(m);
+      areaReplies.delete(m.req);
+    } else if (m.type === 'zoneParking') {
+      if (zoneParkEl?.zone === m.zone) zoneParkEl.el.innerHTML = `${n0(m.work + m.other)} <small>${n0(m.work)} for work${m.whole ? '' : ', so far today'}</small>`;
+    } else if (m.type === 'lotUse') {
+      lotUse = new Map(m.rows.map(([id, ...r]) => [id, r]));
+      const el = document.getElementById('lot-use');
+      const u = el && lotUse.get(selected);
+      if (u) el.innerHTML = lotUseText(u);
     } else if (m.type === 'shareCover') {
       coverReplies.get(m.req)?.(m);
       coverReplies.delete(m.req);
@@ -3463,6 +3692,9 @@ async function boot() {
       faresPanel.refresh();
     } else if (m.type === 'project') {
       if (m.req === projectReq && editor.active) { contracts.applyProjection(m.out, m.theta); drawContracts(); }
+    } else if (m.type === 'underLot' && underReplies.has(m.req)) {
+      underReplies.get(m.req)(m);
+      underReplies.delete(m.req);
     } else if (m.type === 'underLot') {
       if (devPick?.custom && m.req === devPick.underReq) {
         if (m.pending) { devPick.underKey = null; setTimeout(askUnder, 1000); } // (the city not loaded yet: ask again)
@@ -3479,7 +3711,7 @@ async function boot() {
         // (one already well under way or open when this came in, 2026-12-19: recorded, not charged or announced)
         if ((!res && !jobs) || d.state !== 'building' || d.built > 2) continue;
         const what = [res && `${res.toLocaleString()} residents`, jobs && `${jobs.toLocaleString()} jobs`].filter(Boolean).join(' and ');
-        const cost = d.contract || d.partner ? Math.min(DISPLACE.max, Math.round((res / DISPLACE.perPoint) * 2) / 2) : 0;
+        const cost = d.contract || d.partner || d.use === 'parking' ? Math.min(DISPLACE.max, Math.round((res / DISPLACE.perPoint) * 2) / 2) : 0;
         if (cost) contracts.adjust('community', -cost, `${d.name} displaced ${what}; they moved nearby.`, { dev: d.id });
         else if (!d.infill) contracts.note(`Clearing the site of ${d.name} moved ${what} nearby.`, null, 0, { dev: d.id });
       }
@@ -3490,6 +3722,7 @@ async function boot() {
       }
       landValue.refreshWorth();
       refreshZones(map, zones);
+      drawParkingPrice();
     } else if (m.type === 'access') {
       landValue.setAccess(m, plannedStations());
       contracts.setReach(m.centres);

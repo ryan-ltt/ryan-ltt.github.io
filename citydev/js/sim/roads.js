@@ -17,6 +17,11 @@
 // Bikes: one search per zone over every street but motorways, each metre weighted by how comfortable it is
 // (protected lanes and trails best, busy arterials with no lane worst), capped at BIKE_MAX_MIN.
 //
+// A congestion charge of yours (tollArcs) counts as time in the searches, so drivers passing by may go round its area; the
+// table of car times leaves it out, and one beside it (skim.toll) has the dollars each way pays.
+//
+// Trucks are a background load on every road, or (freightFlows: a setting) make trips of their own.
+//
 // Bus lanes in force take a traffic lane from cars (laneArcs: the arc's capacity in the volume–delay curve), and a
 // transit-only street is driven only to reach it (a penalty in the searches).
 
@@ -217,7 +222,7 @@ export function buildRoads(streets, city, gateways) {
     J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges, arcFwd, arcNode0: Int32Array.from(arcNode0), E, names: streets.names, origin: streets.origin ?? null, kx, ky, nodes: streets.nodes,
     t0: Float32Array.from(arcT0), tb: Float32Array.from(arcTb), cap: Float32Array.from(arcCap), cap0: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
     jx: Float64Array.from(jx), jy: Float64Array.from(jy), arcTo: Int32Array.from(arcTo),
-    simEdges: Int32Array.from([...edgeArcs.keys()]).sort(),
+    simEdges: Int32Array.from([...edgeArcs.keys()]).sort(), points, // (zones' centres, then gateways', metres)
     dist: new Float64Array(J), pred: new Int32Array(J), settled: new Int32Array(J), nodeFlow: new Float64Array(J),
     best: new Int32Array(Z), heap: new Heap(4 * A),
   };
@@ -430,6 +435,96 @@ export const roadsKey = (R) => `${R.J}:${R.A}:${Math.round(R.t0.reduce((x, y) =>
 // arc, the share of its capacity left (cap; its narrowest block) and minutes added to searches (block: a transit-only
 // street, driven only to reach it), or null when no lane is in force then.
 const TRANSIT_ONLY_MIN = 20;
+
+// ---------------------------------------------------------------- your congestion charge (M7 stage 6)
+// Areas ('pricing' message): [{id, type: 'charge' | 'levy', ring: [[lon, lat], …], price, hours}]. A charge's hours are
+// road periods, by the kind of day.
+export const CHARGE_HOURS = {
+  peaks: { label: 'Weekday rush hours', note: '6–10am and 3–7pm', on: (kind, p) => kind === 'weekday' && (p === 0 || p === 2) },
+  days: { label: 'Weekdays', note: '6am–7pm', on: (kind, p) => kind === 'weekday' && p < 3 },
+  daily: { label: 'Every day', note: '6am–7pm', on: (kind, p) => p < 3 },
+};
+// How much a dollar of a charge or levy counts with drivers, beside one of a fare or of parking: employers pay part, and those
+// who drive downtown value their time most. The charge's is set so it does about what London's and New York's did, the levy's to
+// an elasticity of about -0.3 (SPEC §12.5).
+export const CHARGE_WEIGHT = 0.08;
+export const LEVY_WEIGHT = 0.15;
+const ROUTE_WEIGHT = 0.03; // …and against the way round it: less, as every driver between two places takes the same way here
+const TOLL_VOT = 22 / 60 / ROUTE_WEIGHT; // dollars a minute
+
+export function inRing([x, y], ring) {
+  let c = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+
+// The arcs that drive into an area (1), and the zones and gateways in it (1).
+export function enterArcs(R, ring) {
+  const N = R.nodes.length / 2;
+  const node = new Uint8Array(N);
+  for (let v = 0; v < N; v++) if (inRing([R.nodes[2 * v] / 1e5, R.nodes[2 * v + 1] / 1e5], ring)) node[v] = 1;
+  const enter = new Uint8Array(R.A);
+  for (let a = 0; a < R.A; a++) {
+    let v = R.arcNode0[a];
+    for (const k of R.arcEdges[a]) {
+      const next = R.E.a[k] === v ? R.E.b[k] : R.E.a[k];
+      if (!node[v] && node[next]) { enter[a] = 1; break; }
+      v = next;
+    }
+  }
+  return { enter, zone: Uint8Array.from(R.points, ([x, y]) => (inRing([x / R.kx, y / R.ky], ring) ? 1 : 0)) };
+}
+
+// The charges in force in a kind of day and road period: {price: dollars by arc, areas: [{price, zone}]}, or null.
+export function tollArcs(R, areas, kind, period) {
+  const on = areas.filter((a) => a.type === 'charge' && a.price > 0 && CHARGE_HOURS[a.hours]?.on(kind, period));
+  if (!on.length) return null;
+  const price = new Float32Array(R.A);
+  const list = on.map((a) => {
+    const { enter, zone } = enterArcs(R, a.ring);
+    for (let k = 0; k < R.A; k++) if (enter[k]) price[k] = Math.max(price[k], a.price);
+    return { price: a.price, zone };
+  });
+  return { price, areas: list };
+}
+
+// ---------------------------------------------------------------- trucks with trips of their own (a setting)
+// A weekday's truck trips: from factories, warehouses and the city's edges to where goods go (shops and factories most),
+// nearer places more. Each counts as two cars on the road. They drive about 6% of the kilometres.
+export const FREIGHT = { trips: 160e3, cars: 2, pairs: 12000, gates: 0.3, decayKm: 9, share: [0.27, 0.42, 0.19, 0.12], weekend: 0.35, background: 0.35 };
+export function freightFlows(R, zones, gateways) {
+  const nz = R.nz;
+  const J = zones.jobs;
+  const from = Float64Array.from({ length: nz }, (_, z) => J.manufacturing[z] + 0.15 * J.retail[z]);
+  const goods = Float64Array.from({ length: nz }, (_, z) => J.manufacturing[z] + J.retail[z] + 0.3 * J.service[z] + 0.05 * (J.office[z] + J.institutional[z]));
+  const cum = (w) => { let t = 0; return Float64Array.from(w, (x) => (t += x)); };
+  const at = (c, u) => { let lo = 0; let hi = c.length - 1; const x = u * c[hi]; while (lo < hi) { const m = (lo + hi) >> 1; if (c[m] > x) hi = m; else lo = m + 1; } return lo; };
+  let s = 12345;
+  const rng = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  const cFrom = cum(from);
+  const cGoods = cum(goods);
+  const cGate = cum(gateways.map((g) => (g.mode === 'road' ? g.capIn + g.capOut : 0)));
+  const flows = new Flows(R.Z);
+  for (let n = 0; n < FREIGHT.pairs; n++) {
+    const gate = rng() < FREIGHT.gates;
+    const o = gate ? nz + at(cGate, rng()) : at(cFrom, rng());
+    let d = at(cGoods, rng());
+    for (let k = 0; k < 40; k++) {
+      const km = Math.hypot(R.points[o][0] - R.points[d][0], R.points[o][1] - R.points[d][1]) / 1000;
+      if (d !== o && rng() < Math.exp(-km / FREIGHT.decayKm)) break;
+      d = at(cGoods, rng());
+    }
+    if (rng() < 0.5) flows.add(o, d, 1); else flows.add(d, o, 1); // (full out, empty back)
+  }
+  return flows;
+}
+// Trucks each pair of freightFlows stands for, in a kind of day and period.
+export const trucksPer = (kind, period) => (FREIGHT.trips / FREIGHT.pairs) * FREIGHT.share[period] * (kind === 'weekday' ? 1 : FREIGHT.weekend);
+
 export function laneArcs(R, st, kind, period) {
   if (!st?.n) return null;
   const cap = new Float32Array(R.A).fill(1);
@@ -450,13 +545,21 @@ export function laneArcs(R, st, kind, period) {
 }
 
 // One period's skim job: car minutes from every zone to every zone on `times` (Uint8, NO_ROUTE if none), the
-// last occurrence's `flows` loaded, and the newly learned times. Yields after each origin. lanes: laneArcs's.
-export function* skimJob(R, times, flows, period, lanes = null) {
+// last occurrence's `flows` loaded, and the newly learned times. Yields after each origin. lanes: laneArcs's; tolls:
+// tollArcs's; freight: {flows: freightFlows's, per: trucksPer's}, or null for the background load. The result's `trucks` is
+// their part of the load (in trucks), and `truckTolls` what they pay in charges.
+export function* skimJob(R, times, flows, period, lanes = null, tolls = null, freight = null) {
   const { J, Z, start, to, order, accNode, accMin, dist, pred, settled, nodeFlow, best, heap } = R;
   const skim = new Uint8Array(Z * Z);
+  const trucks = freight ? new Float64Array(R.A) : null;
+  const truckFlow = freight ? new Float64Array(J) : null;
+  let truckTolls = 0;
+  const toll = tolls ? new Uint8Array(Z * Z) : null; // dollars
+  const paid = tolls ? new Uint8Array(J) : null; // the dearest charge met on the way to each junction…
+  const lost = tolls ? new Float32Array(J) : null; // …and the minutes the search counted for them
   const volume = new Float64Array(R.A);
   const w = new Float32Array(order.length);
-  for (let e = 0; e < order.length; e++) w[e] = times[order[e]] + (R.sig?.[order[e]] ?? 0) + (lanes ? lanes.block[order[e]] : 0); // (and the signals' waits)
+  for (let e = 0; e < order.length; e++) w[e] = times[order[e]] + (R.sig?.[order[e]] ?? 0) + (lanes ? lanes.block[order[e]] : 0) + (tolls ? tolls.price[order[e]] / TOLL_VOT : 0); // (and the signals' waits)
   for (let o = 0; o < Z; o++) {
     dist.fill(Infinity);
     pred.fill(-1);
@@ -466,6 +569,7 @@ export function* skimJob(R, times, flows, period, lanes = null) {
       if (n >= 0 && accMin[o * ACCESS_NODES + i] < dist[n]) {
         dist[n] = accMin[o * ACCESS_NODES + i];
         heap.push(n, dist[n]);
+        if (tolls) { paid[n] = 0; lost[n] = 0; }
       }
     }
     let ns = 0;
@@ -480,6 +584,11 @@ export function* skimJob(R, times, flows, period, lanes = null) {
         if (c < dist[v]) {
           dist[v] = c;
           pred[v] = e;
+          if (tolls) {
+            const p = tolls.price[order[e]];
+            paid[v] = Math.max(paid[u], p);
+            lost[v] = lost[u] + p / TOLL_VOT;
+          }
           heap.push(v, c);
         }
       }
@@ -494,7 +603,33 @@ export function* skimJob(R, times, flows, period, lanes = null) {
         if (c < b) { b = c; bn = n; }
       }
       best[d] = bn;
+      if (tolls && bn >= 0 && b < Infinity) {
+        b -= lost[bn];
+        let p = o === d ? 0 : paid[bn];
+        for (const a of tolls.areas) {
+          if (a.zone[d] && a.zone[o]) { p = 0; break; } // (all inside: nothing to pay)
+          if (a.zone[d]) p = Math.max(p, a.price);
+        }
+        toll[o * Z + d] = Math.min(255, p);
+      }
       skim[o * Z + d] = o === d ? INTRAZONAL_MIN : b === Infinity ? NO_ROUTE : Math.min(NO_ROUTE - 1, Math.round(b));
+    }
+    const tm = freight?.flows.byOrigin.get(o);
+    if (tm) {
+      for (const [d, n] of tm) {
+        if (best[d] < 0 || d === o) continue;
+        truckFlow[best[d]] += n * freight.per;
+        if (toll) truckTolls += toll[o * Z + d] * n * freight.per;
+      }
+      for (let s = ns - 1; s >= 0; s--) {
+        const f = truckFlow[settled[s]];
+        if (!f) continue;
+        truckFlow[settled[s]] = 0;
+        const e = pred[settled[s]];
+        if (e < 0) continue;
+        trucks[order[e]] += f;
+        truckFlow[R.arcFrom[order[e]]] += f;
+      }
     }
     // Load last time's trips from this origin on the path tree, from the far end back.
     const m = flows?.byOrigin.get(o);
@@ -521,13 +656,14 @@ export function* skimJob(R, times, flows, period, lanes = null) {
   const ratio = new Float32Array(R.A);
   for (let a = 0; a < R.A; a++) {
     const cap = R.cap[a] * (lanes ? lanes.cap[a] : 1);
-    const vph = (volume[a] / hours) * P.peak + P.background * R.cap[a];
+    const vph = ((volume[a] + (trucks ? FREIGHT.cars * trucks[a] : 0)) / hours) * P.peak + P.background * (trucks ? FREIGHT.background : 1) * R.cap[a];
     const vc = vph / cap;
     const t = R.t0[a] * Math.min(MAX_SLOWDOWN, 1 + (R.tb[a] / R.t0[a]) * BPR_ALPHA * vc ** BPR_BETA);
     learned[a] = flows ? (1 - LEARN) * times[a] + LEARN * t : times[a]; // nothing driven yet: keep what is known
     ratio[a] = times[a] / R.t0[a];
   }
-  return { skim, learned, ratio, volume };
+  if (toll) skim.toll = toll;
+  return { skim, learned, ratio, volume, trucks, truckTolls };
 }
 
 // Construction sites (SPEC §5.7): each [lon, lat, metres, factor] leaves roads within that distance that share

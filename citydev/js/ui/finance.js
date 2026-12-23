@@ -2,7 +2,7 @@
 // season and this year side by side, and the last 24 hours) and Fleet (buses owned and needed, with buttons to buy).
 // Fares are their own sub-tab (fares.js). Each redraws only when its HTML changes, so a click isn't lost.
 
-import { dayLabel, ECONOMY, GROUPS, money, recovery } from '../game/finance.js';
+import { dayLabel, DRIVER_INCOME, ECONOMY, GROUPS, money, recovery } from '../game/finance.js';
 import { VEHICLES } from '../game/network.js';
 
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -25,6 +25,7 @@ function booksTable(cols) {
       ${row('Fares', (b) => cell(money(b.fares)))}
       ${row('City subsidy', (b) => cell(money(b.subsidy)))}
       ${row('Bike share rides', (b) => cell(money(b.share)))}
+      ${DRIVER_INCOME.filter(([k]) => cols.some(([, , b]) => b[k])).map(([k, label]) => row(label, (b) => cell(b[k] ? money(b[k]) : '—'))).join('')}
       ${groups.map(([g, label]) => row(label, (b) => cell(money(-b.costs[g]), 'neg'))).join('')}
       ${row('Running', (b) => cell(money(b.net, true), b.net < 0 ? 'neg' : 'pos'), 'total')}
       ${cols.some(([, , b]) => b.contracts) ? row('Contracts', (b) => cell(b.contracts ? money(b.contracts, true) : '—', b.contracts < 0 ? 'neg' : 'pos')) : ''}
@@ -62,11 +63,13 @@ export function renderOverview(el, fin, live) {
     ${today ? `<dl class="fin">
         <dt>Last 24 hours: fares and subsidy</dt><dd>${money(today.fares + today.subsidy)}</dd>
         <dt>Last 24 hours: bike share, ${Math.round(live.share ?? 0).toLocaleString('en-CA')} rides</dt><dd>${money(today.share)}</dd>
-        <dt>Last 24 hours: vehicles running</dt><dd class="neg">${money(-(today.cost - today.costs.upkeep - today.costs.bikeshare))}</dd>
+        <dt>Last 24 hours: vehicles running</dt><dd class="neg">${money(-(today.cost - today.costs.upkeep - today.costs.bikeshare - today.costs.lots - today.costs.pricing))}</dd>
+        ${DRIVER_INCOME.filter(([k]) => today[k]).map(([k, label]) => `<dt>Last 24 hours: ${label.toLowerCase()}</dt><dd>${money(today[k])}</dd>`).join('')}
       </dl>` : ''}
     <p class="fin-note">Each day is booked × 365/28 at midnight, so a 28-day year adds up to a real year. Recovery is
       fares, subsidy and bike share rides over running costs: about 85% for the network you inherit, 120–125% for a skilled one.
-      Contracts, the main income for building, come later in M4; until then the credit limit can't end the game.</p>`);
+      What drivers pay you (charges, levies, park-and-ride) is in the net but not in it.
+      Running out of credit stops you building; it can't end the game yet.</p>`);
 }
 
 // needs: buses the routes need at the busiest time, by vehicle.

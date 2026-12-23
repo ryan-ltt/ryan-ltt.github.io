@@ -193,6 +193,9 @@ export const STANDING = {
     max: 8,
   },
   bikeshare: { opened: 0.05, removed: -0.1 }, // Community, per bike share station (M7 stage 5)
+  // Pricing (M7 stage 6): per dollar of a congestion charge or a day's parking levy, in full where it reaches this many
+  // vehicles a weekday; at most `max` for one area. Lowered or removed, it comes back.
+  pricing: { charge: { drivers: -0.8, community: 0.3 }, levy: { drivers: -0.6, community: 0.2 }, reach: 100e3, max: 15 },
   slotsPer: 3, // one more contract slot for each this many completed…
   maxSlots: 6, // …up to this
 };

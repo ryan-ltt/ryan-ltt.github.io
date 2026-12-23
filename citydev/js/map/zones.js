@@ -24,6 +24,12 @@ const MODES = {
     dot: null,
     state: 'change',
   },
+  parkPrice: {
+    label: 'Parking price',
+    stops: [0, '#f7eef1', 3, '#ecccd8', 8, '#d592ae', 16, '#ab4e79', 30, '#6a1c47'],
+    dot: null,
+    state: 'parkPrice',
+  },
   stranded: {
     label: 'Stranded',
     stops: [0, '#f6f2ee', 50, '#f0cfc8', 200, '#df8f82', 500, '#bf4f45', 1200, '#7d1f22'],
@@ -41,13 +47,14 @@ const MODES = {
     dot: '#174450',
   },
 };
-export const DENSITY_MODES = [null, 'residents', 'jobs', 'present', 'value', 'valueChange', 'stranded', 'growth'];
+export const DENSITY_MODES = [null, 'residents', 'jobs', 'present', 'value', 'valueChange', 'parkPrice', 'stranded', 'growth'];
 // For the overlay list and the legend: {label, title, colours (low to high), max (the top stop)}.
 const TITLES = { residents: 'Residents per zone', jobs: 'Jobs per zone', present: 'People here now, per zone',
   value: 'Land value per zone', valueChange: 'Land value since you took over',
+  parkPrice: 'Parking for a work day, with your levy',
   stranded: 'Stranded trips (a lift, for want of any other way), a weekday',
   growth: 'Residents and jobs gained since you took over; new buildings in gold' };
-const ENDS = { value: ['$0', '$2B+'], valueChange: ['−20%', '+30%'], growth: ['0', '+8,000'] };
+const ENDS = { value: ['$0', '$2B+'], parkPrice: ['Free', '$30+'], valueChange: ['−20%', '+30%'], growth: ['0', '+8,000'] };
 export const densityInfo = (mode) => ({
   label: MODES[mode].label,
   title: TITLES[mode],
@@ -175,6 +182,11 @@ export function refreshZones(map, zones) {
 export function setLandValue(map, lv) {
   if (!lv.v) return;
   for (let i = 0; i < lv.nz; i++) map.setFeatureState({ source: 'zones', id: i }, { value: lv.v[i], change: lv.change(i) });
+}
+
+// What a work day's parking costs in each zone, dollars (main.js parkPrice).
+export function setParkingPrice(map, prices) {
+  prices.forEach((p, i) => map.setFeatureState({ source: 'zones', id: i }, { parkPrice: p }));
 }
 
 // Stranded trips by the zone of who took them (contracts.js, each weekday).

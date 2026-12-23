@@ -28,12 +28,15 @@ export const ECONOMY = {
   stationYear: { subway: 3e6, lrt: 1e6, regional: 1.5e6, streetcar: 0.1e6 }, // upkeep per in-city station
   busYear: 25e3, // per bus owned: storage, insurance, upkeep not tied to hours
   busPrice: { standard: 1.0e6, articulated: 1.4e6 },
+  lotYear: { parklot: 300, garage: 700 }, // running park-and-ride, a year for each space
   clearKmYear: 12e3, // winter clearing (M7 stage 3): a year, per km of protected lane or trail kept clear of snow
 };
 
 // Cost groups shown in the books, in order.
 export const GROUPS = [['rapid', 'Subway and LRT'], ['streetcar', 'Streetcars'], ['regional', 'GO and UP Express'],
-  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet'], ['agency', 'In-house team'], ['streets', 'Winter clearing'], ['bikeshare', 'Running bike share']];
+  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet'], ['agency', 'In-house team'], ['streets', 'Winter clearing'], ['bikeshare', 'Running bike share'], ['lots', 'Running park-and-ride'], ['pricing', 'Running charges and levies']];
+// Income from drivers (M7 stage 6), booked with the day but kept out of operating recovery (SPEC §8): [stream, label].
+export const DRIVER_INCOME = [['charge', 'Congestion charge'], ['levy', 'Parking levy'], ['park', 'Park-and-ride fees']];
 
 export class Finance {
   // rail: rail.json (for line modes and stations); routeOf(id): the player's route with that id, or null.
@@ -114,11 +117,15 @@ export class Finance {
     costs.agency = (this.teamYear?.() ?? 0) / 28; // the in-house team's salaries (team.js), set by main
     costs.streets = this.winterClearing ? (this.clearKm * ECONOMY.clearKmYear) / 28 : 0;
     costs.bikeshare = ((this.shareDocks?.() ?? 0) * SHARE.dockYear) / 28; // set by main
+    costs.lots = (this.lotsYear?.() ?? 0) / 28;
+    costs.pricing = (this.pricingYear?.() ?? 0) / 28;
     const share = (m.share ?? 0) * SHARE_RIDE * S; // bike share's memberships and rides
+    const drivers = Object.fromEntries(DRIVER_INCOME.map(([k]) => [k, (m[k] ?? 0) * S]));
+    const driven = Object.values(drivers).reduce((a, b) => a + b, 0);
     const fares = m.fares * S;
     const subsidy = m.trips * ECONOMY.subsidyPerTrip * (this.subsidyScale ?? 1) * S; // × City standing (stage 5)
     const cost = Object.values(costs).reduce((a, b) => a + b, 0);
-    return { day, trips: m.trips, fares, subsidy, share, costs, cost, net: fares + subsidy + share - cost };
+    return { day, trips: m.trips, fares, subsidy, share, ...drivers, costs, cost, net: fares + subsidy + share + driven - cost };
   }
 
   // The day that ended: book it and move the cash.
@@ -215,6 +222,13 @@ export class Finance {
     return true;
   }
 
+  // Land of yours sold (a park-and-ride lot): cash at once, in the books against the day's construction.
+  sold(amount) {
+    this.cash += amount;
+    this.built -= amount;
+    this.save();
+  }
+
   // Totals over booked days: {days, fares, subsidy, cost, costs, bought, net, recovery}; which: 'season' or 'year'
   // (the one the last booked day is in).
   totals(which) {
@@ -225,10 +239,11 @@ export class Finance {
       const d = dateOf(b.day * 1440);
       return d.year === at.year && (which === 'year' || d.season === at.season);
     };
-    const t = { days: 0, fares: 0, subsidy: 0, share: 0, cost: 0, bought: 0, built: 0, contracts: 0, grants: 0, capture: 0, rent: 0, invested: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
+    const t = { days: 0, fares: 0, subsidy: 0, share: 0, charge: 0, levy: 0, park: 0, cost: 0, bought: 0, built: 0, contracts: 0, grants: 0, capture: 0, rent: 0, invested: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
     for (const b of this.days.filter(same)) {
       t.days++;
       for (const k of ['fares', 'subsidy', 'share', 'cost', 'net']) t[k] += b[k];
+      for (const [k] of DRIVER_INCOME) t[k] += b[k];
       t.bought += b.bought ?? 0;
       t.built += b.built ?? 0;
       t.contracts += b.contracts ?? 0;
@@ -243,8 +258,12 @@ export class Finance {
   }
 }
 
-// Operating recovery (SPEC §8): fares, subsidy and bike share's income over running costs.
-export const recovery = (b) => (b.cost ? (b.fares + b.subsidy + b.share) / b.cost : 0);
+// Operating recovery (SPEC §8): fares, subsidy and bike share's income over running costs, without what drivers pay or what
+// charging and parking them costs.
+export const recovery = (b) => {
+  const cost = b.cost - b.costs.lots - b.costs.pricing;
+  return cost ? (b.fares + b.subsidy + b.share) / cost : 0;
+};
 
 // "$412M", "$1.2B", "−$3.4M", "$850k".
 export function money(x, signed = false) {

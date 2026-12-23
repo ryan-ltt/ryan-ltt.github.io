@@ -29,6 +29,7 @@ export const USES = {
   campus: { label: 'Campus', homes: false, jobs: true },
   mixed: { label: 'Homes over shops', homes: true, jobs: true },
   school: { label: 'Park and school', homes: false, jobs: true }, // pupils: `seats`; jobs: its staff
+  parking: { label: 'Park-and-ride', homes: false, jobs: false }, // yours (M7 stage 6): `spaces`, a daily `fee`
 };
 
 const lerp = ([a, b], t) => a + (b - a) * Math.max(0, Math.min(1, t));
@@ -70,6 +71,7 @@ export function stageText(d) {
   if (stage === 'demolition') return `Clearing the site: opens in ${d.buildDays - d.built} days`;
   if (stage === 'excavation') return `Digging the foundations: opens in ${d.buildDays - d.built} days`;
   if (stage === 'rising') return `Rising, ${Math.round(rise * 100)}%: opens in ${d.buildDays - d.built} days`;
+  if (d.use === 'parking') return 'Open';
   return d.occupancy >= 1 ? 'Open and full' : `Open: people moving in, ${Math.round(d.occupancy * 100)}% full`;
 }
 
@@ -135,7 +137,7 @@ export class Developments {
   // What would be built at (lon, lat): the site, the brief and the design. add() builds from it, and a developer's
   // offer is previewed with it before it is taken (the same seed gives the same building).
   // custom: a design of your own (designs.js customDesign; a partnership's), kept whole in the brief.
-  async plan({ lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, seed, custom }) {
+  async plan({ lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, spaces, seed, custom }) {
     const u = USES[use];
     if (!u) throw new Error(`Unknown use ${use}: ${Object.keys(USES).join(', ')}`);
     let { frame, zone, setting } = await this.site(lon, lat);
@@ -146,7 +148,7 @@ export class Developments {
     // The block's room and the setting shape the design (designs.js), so they are kept with it.
     let room = frame.room;
     form ??= pickForm(use, setting, { budget, homes, jobs, towers, room });
-    let brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats, room, setting };
+    let brief = { form, towers, budget, homes: u.homes ? homes : 0, jobs: u.jobs ? jobs : 0, seats, ...(spaces ? { spaces } : {}), room, setting };
     let massing = design({ use, ...brief, seed });
     // A design bigger than its room (a form has a smallest lot): the site fitted again for that lot, so it never
     // spills across a street, onto track or into water (player's reports 2026-12-19).
@@ -199,9 +201,9 @@ export class Developments {
 
   // lot: the surface parking lot it is built on ({id, spaces}: the spaces lost, for M7's drivers).
   async add({ name, lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, announceDays = DEV.announceDays,
-    buildDays, source = null, contract = null, partner = null, seed, infill = false, custom, approval = false, lot = null }) {
+    buildDays, source = null, contract = null, partner = null, seed, infill = false, custom, approval = false, lot = null, spaces, fee, cost }) {
     const id = `D${this.next++}`;
-    const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, seed: seed ?? id, custom });
+    const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, spaces, seed: seed ?? id, custom });
     if (custom) use = massing.use; // homes, or homes over shops if any part has them
     const u = USES[use];
     // People per home: the zone's own ratio (Toronto's is about 2.2), or the design's mix of homes.
@@ -209,7 +211,7 @@ export class Developments {
     const perHome = custom ? massing.perHome : z.dwellings[zone] > 0 ? Math.min(4, Math.max(1.5, z.residents[zone] / z.dwellings[zone])) : 2.2;
     const d = {
       id, name: name || `${u.label} development`, lon, lat, zone, use, brief, frame, setting, seed: seed ?? id,
-      homes: massing.homes, jobs: massing.jobs, seats: massing.seats, cost: massing.cost, perHome,
+      homes: massing.homes, jobs: massing.jobs, seats: massing.seats, cost: cost ?? massing.cost, perHome, ...(use === 'parking' ? { spaces: massing.spaces, fee } : {}),
       announceDays: Math.max(0, announceDays), announced: 0,
       buildDays: Math.max(2, buildDays ?? Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(massing.height / 5))),
       built: 0, state: announceDays > 0 ? 'announced' : 'building', occupancy: 0, openDays: 0, source, contract, carP: 0, massing,
@@ -235,6 +237,21 @@ export class Developments {
       total += r;
     }
     return total;
+  }
+
+  // Your open park-and-ride lots, for the worker (travel.js setLots).
+  lotsForSim() {
+    return this.list.filter((d) => d.use === 'parking' && d.state === 'open').map((d) => {
+      const [lon, lat] = this.hooks.ring(d).slice(0, 4).reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
+      return { id: d.id, lon, lat, zone: d.zone, spaces: d.spaces, fee: d.fee };
+    });
+  }
+
+  // One gone for good (a park-and-ride lot sold).
+  drop(id) {
+    this.list = this.list.filter((d) => d.id !== id);
+    this.save();
+    this.onChange?.();
   }
 
   remove(id) {
@@ -274,7 +291,7 @@ export class Developments {
         continue;
       }
       d.openDays++;
-      if (d.occupancy >= 1) continue;
+      if (d.occupancy >= 1 || d.use === 'parking') continue;
       const a = accessOf(d.zone);
       const before = this.target(d);
       d.occupancy = Math.min(1, d.occupancy + 1 / lerp(DEV.fillDays, a));

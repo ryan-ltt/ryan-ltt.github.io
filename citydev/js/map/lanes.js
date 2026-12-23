@@ -102,6 +102,7 @@ async function breathe() {
 // The city's streets, indexed by cell once loaded.
 let data = null;
 let raw = null;
+let curbState = null; // {nodes, edges, curb0 (the city's), curb (with your plans), skip}: curbs()
 let changes = []; // your open plans that change the city's streets, in order (streetsForSim's: playerstreets.js applyRules, buslanes.js laneState)
 function load() {
   raw ??= Promise.all(['streets', 'signals', 'streettrack'].map((n) => fetch(`data/toronto/${n}.json`).then((r) => r.json())));
@@ -135,6 +136,7 @@ function load() {
       }
     }
     const E = s.edges;
+    curbState = { nodes: s.nodes, edges: E, curb0: s0.edges.curb, curb: E.curb, skip: s.classes.map((c) => c === 'motorway' || c === 'trail') };
     const lines = new Array(E.a.length);
     const cells = new Map();
     const deg = new Uint16Array(s.nodes.length / 2);
@@ -827,6 +829,9 @@ export async function drawLanes(map) {
 
 // Your open plans that change the city's streets (streetsForSim's, in the order they opened): drawn again, junctions
 // too, if they changed.
+// Parking along the curbs, as your open plans leave it (parkingsupply.js): {nodes, edges, curb0, curb, skip}.
+export const curbs = () => load().then(() => curbState);
+
 export function setStreetChanges(map, list) {
   if (JSON.stringify(list) === JSON.stringify(changes)) return;
   changes = list;

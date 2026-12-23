@@ -18,6 +18,7 @@ const COLOUR = { rising: '#f7f3ea', gold: '#e9c15a', crane: '#d99a2b', ground: '
 const MATERIAL = {
   brick: ['#dbc3b2', '#d1b5a2', '#e3cfc0'], precast: ['#ede6d9', '#e4dccc', '#f1ebe0'], glass: ['#c8d6de', '#bccdd7', '#d3dee4'],
   metal: ['#d6d7d5', '#cbcdcc', '#dedcd5'], retail: ['#e3c991'], roof: ['#d3ccbf'], park: [COLOUR.park],
+  asphalt: ['#b3b1ac'], paint: ['#f4f1e8'], deck: ['#8f8d88'], // (park-and-ride)
 };
 const SEARCH_M = 150; // how far a site looks for its street
 const CELL = 0.002; // street index cell, degrees

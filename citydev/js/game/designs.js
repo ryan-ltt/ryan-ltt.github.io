@@ -19,6 +19,9 @@ export const FORMS = {
   retail: { label: 'Shopping centre', storeys: [1, 2], cost: 3000, setback: 20 },
   campus: { label: 'Campus buildings', storeys: [3, 6], cost: 5000, setback: 10 },
   parkschool: { label: 'Park and school', storeys: [2, 3], cost: 4000, setback: 8 },
+  // Park-and-ride (M7 stage 6): cost here is per space.
+  parklot: { label: 'Surface lot', storeys: [1, 1], cost: 10e3, setback: 3 },
+  garage: { label: 'Parking garage', storeys: [2, 7], cost: 45e3, setback: 5 },
   // Organic infill (stage 9): small buildings that come without a contract.
   apartment: { label: 'Low-rise apartment', storeys: [4, 6], cost: 3500, homeM2: 85, setback: 4 },
   mainstreet: { label: 'Main-street building', storeys: [3, 4], cost: 3500, homeM2: 80, setback: 0 },
@@ -31,6 +34,8 @@ export const JOB_M2 = { offices: 20, shops: 40, campus: 30 };
 const PLATE = { homes: [25, 30], offices: [30, 50] };
 const STOREY = { homes: 3.2, jobs: 4, ground: 4.5 };
 const MAX_TOWERS = 4;
+// Park-and-ride: ground a space takes with its aisles, m² (a garage's ramps too), and the widest and deepest one gets.
+export const PARK_RIDE = { lotM2: 25, garageM2: 32, deckM: 3.2, lot: [170, 110], garage: [110, 65] };
 
 // The forms each use can take, the ones suiting the setting first (station: a rapid-transit station within
 // 500 m; arterial: on a main street; local: elsewhere). The first is what a developer would build.
@@ -41,6 +46,7 @@ const CHOICES = {
   shops: { station: ['midrise', 'retail'], arterial: ['midrise', 'retail'], local: ['retail', 'midrise'] },
   campus: { station: ['campus', 'slab', 'towers'], arterial: ['campus', 'slab', 'towers'], local: ['campus', 'slab'] },
   school: { station: ['parkschool'], arterial: ['parkschool'], local: ['parkschool'] },
+  parking: { station: ['parklot', 'garage'], arterial: ['parklot', 'garage'], local: ['parklot', 'garage'] },
 };
 export const formsFor = (use, setting) => CHOICES[use][setting] ?? CHOICES[use].local;
 
@@ -145,8 +151,9 @@ function material(r, weights, setting) {
 
 // A design: {use, form, towers?, budget? or homes/jobs, seats?, room? ({left, right, back} metres of block from
 // the lot's origin), setting?, seed} → its parts, lot ({x0, y0, x1, y1}), floor area, homes, jobs and cost.
-export function design({ use, form, towers, budget = 0, homes = 0, jobs = 0, seats = 0, room, setting = 'local', seed, custom }) {
+export function design({ use, form, towers, budget = 0, homes = 0, jobs = 0, seats = 0, spaces = 0, room, setting = 'local', seed, custom }) {
   if (custom) return customDesign(custom, setting, seed);
+  if (use === 'parking') return parkRide(form, spaces, room);
   const f = FORMS[form];
   if (!f) throw new Error(`Unknown form ${form}: ${Object.keys(FORMS).join(', ')}`);
   const r = rng(seed);
@@ -386,6 +393,39 @@ export function design({ use, form, towers, budget = 0, homes = 0, jobs = 0, sea
   const height = Math.max(...parts.filter((p) => p.floors > 0).map((p) => p.top));
   return { form, towers: parts.filter((p) => p.role === 'tower').length, parts, lot, height, seats: use === 'school' ? seats : 0,
     floorM2: Math.round(floorM2), homes: outHomes, jobs: outJobs, cost: Math.round((floorM2 * f.cost) / 1e6) * 1e6 };
+}
+
+// A park-and-ride lot or garage for `spaces` cars, or as many as the block has room for: a marked lot, or open decks as few
+// storeys high as the block allows.
+function parkRide(form, spaces, room) {
+  const f = FORMS[form];
+  const garage = form === 'garage';
+  const [mw, md] = PARK_RIDE[garage ? 'garage' : 'lot'];
+  const W = Math.min(mw, room ? Math.max(20, room.left + room.right - 6) : Infinity);
+  const D = Math.min(md, room ? Math.max(15, room.back - 3 - f.setback) : Infinity);
+  const per = garage ? PARK_RIDE.garageM2 : PARK_RIDE.lotM2;
+  const s = clamp(Math.ceil((spaces * per) / (W * D)), garage ? 3 : 1, f.storeys[1]);
+  const foot = Math.min(W * D, (spaces * per) / s);
+  const d = clamp(Math.sqrt(foot / 1.6), foot / W, D);
+  const w = foot / d;
+  const fits = Math.min(spaces, Math.floor((w * d * s) / per / 10 + 0.01) * 10);
+  let dx = 0; // (slid along the street to stay on its block)
+  if (room) dx = Math.min(0, room.right - 3 - w / 2) || Math.max(0, w / 2 + 3 - room.left);
+  const [x0, x1, y0, y1] = [dx - w / 2, dx + w / 2, f.setback, f.setback + d];
+  const parts = [];
+  const add = (poly, base, top, floors, role, mat, shade = 0) => parts.push({ poly, base, top, floors, role, mat, shade });
+  const deck = garage ? s * PARK_RIDE.deckM : 0;
+  if (garage) {
+    for (let k = 0; k < s; k++) { // open decks: a wall, and the gap above it set back
+      const z = k * PARK_RIDE.deckM;
+      add(rect(x0 + 0.5, y0 + 0.5, x1 - 0.5, y1 - 0.5), z, z + PARK_RIDE.deckM, 1, 'body', 'deck');
+      add(rect(x0, y0, x1, y1), z, z + 1.3, 0, 'wall', 'precast', k % 2);
+    }
+  }
+  add(rect(x0, y0, x1, y1), deck, deck + 0.15, 0, 'lot', 'asphalt');
+  for (let y = y0 + 8; y < y1 - 3; y += 16) add(rect(x0 + 4, y - 0.3, x1 - 4, y + 0.3), deck, deck + 0.25, 0, 'line', 'paint'); // (between the rows of cars)
+  return { form, towers: 0, parts, lot: { x0: x0 - 3, x1: x1 + 3, y0: 0, y1: y1 + 3 }, height: garage ? deck : 0.3, seats: 0, spaces: fits,
+    floorM2: Math.round(w * d * s), homes: 0, jobs: 0, cost: Math.round((fits * f.cost) / 1e5) * 1e5 };
 }
 
 // ---------------------------------------------------------------- your own designs (development look stage 2b)

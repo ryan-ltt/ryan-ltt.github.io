@@ -170,6 +170,67 @@ export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract
   panel.querySelector('[data-act="contract"]')?.addEventListener('click', (e) => { e.preventDefault(); onContract(); });
 }
 
+// A park-and-ride lot of yours (M7 stage 6). use: [cars now, most on a day, spaces] or undefined until known.
+export const lotUseText = ([now, most, spaces]) => `${fmt(now)}<small>${most ? `${fmt(most)} at most lately${most >= spaces ? ': it fills up' : ''}` : 'none yet'}</small>`;
+export function showParkRide(panel, d, { form, stage, money, use, worth, maxFee, year }, { onGo, onFee, onSell, onClose }) {
+  const moved = d.displaced && (d.displaced.res || d.displaced.jobs)
+    ? `<dt>Displaced</dt><dd>${[d.displaced.res && `${fmt(d.displaced.res)} residents`, d.displaced.jobs && `${fmt(d.displaced.jobs)} jobs`].filter(Boolean).join(', ')}<small>moved nearby</small></dd>` : '';
+  const open = d.state === 'open';
+  panel.innerHTML = `
+    <button class="close back">Back</button>
+    <h2>${esc(d.name)}</h2>
+    <div class="kind">Park-and-ride · ${esc(form)}</div>
+    <dl>
+      <dt>Stage</dt><dd>${esc(stage)}</dd>
+      <dt>Spaces</dt><dd>${fmt(d.spaces)}</dd>
+      ${open ? `<dt>Cars there now</dt><dd id="lot-use">${use ? lotUseText(use) : '…'}</dd>` : ''}
+      <dt>Fee</dt><dd class="stepper"><button data-fee="-1" aria-label="$1 less"${d.fee <= 0 ? ' disabled' : ''}>−</button> ${d.fee ? `$${d.fee} a day` : 'Free'}
+        <button data-fee="1" aria-label="$1 more"${d.fee >= maxFee ? ' disabled' : ''}>+</button></dd>
+      <dt>Cost</dt><dd>${money(d.cost)}<small>${year} a year to run</small></dd>
+      ${moved}
+      <dt>Its land is worth</dt><dd>${money(worth)}</dd>
+    </dl>
+    <p class="note">People with a car near here, and drivers from outside the city, leave it and go on by transit. Sold, the land goes to a developer for homes.</p>
+    <div class="actions"><button data-act="go" class="primary">Go to it</button>${open ? '<button data-act="sell">Sell the land</button>' : ''}</div>`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+  panel.querySelector('[data-act="go"]').onclick = onGo;
+  panel.querySelectorAll('[data-fee]').forEach((b) => { b.onclick = () => onFee(d.fee + Number(b.dataset.fee)); });
+  twice(panel.querySelector('[data-act="sell"]'), `Sell for ${money(worth)}?`, onSell);
+}
+
+// A button that asks once more before it does something that can't be undone.
+function twice(button, ask, f) {
+  if (!button) return;
+  button.onclick = () => { button.textContent = ask; button.classList.add('danger'); button.onclick = f; };
+}
+
+// A pricing area of yours (M7 stage 6). was, now: vehicles driving in at its hours (a levy: cars parked for work) on a weekday, before it
+// began and lately, or null until counted.
+export function showArea(panel, a, { title, price, hours, was, now, year, day, several }, { onEdit, onRemove, onClose }) {
+  const charge = a.type === 'charge';
+  const n = (x) => fmt(Math.round(x / 100) * 100);
+  const ch = was && now !== null ? Math.round((now / was - 1) * 100) : null;
+  panel.innerHTML = `
+    <button class="close back">Back</button>
+    <h2>${esc(a.name)}</h2>
+    <div class="kind">${esc(title)}</div>
+    <dl>
+      <dt>Price</dt><dd>${price}<small>${charge ? 'to drive in, once a day' : 'for work; a third for a shorter stop'}</small></dd>
+      ${hours ? `<dt>Hours</dt><dd>${hours.label}<small>${hours.note}</small></dd>` : ''}
+      <dt>${charge ? 'Vehicles driving in' : 'Cars parked for work'}</dt>
+      <dd>${now === null ? 'Not yet<small>counted over the next weekday</small>' : `${n(now)}<small>a weekday${charge ? ', at its hours' : ''}</small>`}${ch === null ? '' : `<small>${ch > 0 ? '+' : ch < 0 ? '−' : ''}${Math.abs(ch)}% from ${n(was)} before</small>`}</dd>
+      ${day ? `<dt>Took in yesterday</dt><dd>${day}${several ? '<small>all of them together</small>' : ''}</dd>` : ''}
+      <dt>To run</dt><dd>${year}<small>a year</small></dd>
+    </dl>
+    <p class="note">${charge ? 'It takes a few days to settle: the count is of the last weekday, and drivers learn the roads as they change.' : 'Each weekday’s count is ready the day after.'}</p>
+    <div class="actions"><button data-act="edit" class="primary">Change it</button><button data-act="remove">Remove</button></div>`;
+  panel.hidden = false;
+  panel.querySelector('.close').onclick = onClose;
+  panel.querySelector('[data-act="edit"]').onclick = onEdit;
+  twice(panel.querySelector('[data-act="remove"]'), 'Remove it?', onRemove);
+}
+
 // A city building's panel (clicked on the map): what it is, its height, and its people now. v: {name, kind, cats,
 // height, residents, jobs, students}; residents etc. null when the simulation has none there.
 export function showBuilding(panel, v, onClose) {

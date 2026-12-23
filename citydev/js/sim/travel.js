@@ -6,6 +6,9 @@
 //   minutes of the traveller's time.
 // - Car (agents with a car): the congested zone-to-zone time for this period (roads.js), getting to and from the
 //   car, parking search, and running cost and parking charges in minutes.
+//   Parking costs what the zone's jobs and its spaces left make it (setParking), and your levy; your congestion charge is
+//   paid on driving in, once a day (the toll table roads.js makes with the car times).
+// - Park and ride (agents with a car, from home or driving in from outside): the drive to one of your lots, then transit.
 // - Lift (anyone): the same drive, plus waiting to be picked up; a lift or a taxi.
 // - Bike (own bike, or bike share with docks near both ends: setBikeShare): perceived minutes on the street network by comfort
 //   (roads.js), more in fall and much more in winter.
@@ -20,7 +23,7 @@
 // Legs: {move: true, mode, fx, fy, tx, ty, min} (lon/lat) or the transit legs from transit.legsBetween.
 
 import { DETOUR, NO_ZONE_PATH, WALK_M_PER_MIN, WEIGHT, headway, inCityShare, legsBetween, pathCost, stopsNear, walkFactor } from './transit.js';
-import { NO_ROUTE } from './roads.js';
+import { CHARGE_WEIGHT, LEVY_WEIGHT, NO_ROUTE } from './roads.js';
 import { AGE_SCHOOL, DEFAULT_FARES, localFare, SHARE_RIDE } from './fares.js';
 import { K as PER_AGENT } from './population.js';
 
@@ -56,6 +59,11 @@ export const KNOBS = {
   parkingWork: 18, // dollars a day at the densest zones
   parkingOther: 6,
   parkingSearchMin: 8,
+  parkingMost: 1.5, // where spaces are lost, parking costs and search rise to at most this × the densest zones'…
+  parkingLost: 0.3, // …and by this × the spaces lost per space left, where few people parked for work before
+  levyShort: 0.33, // the share of a day's parking levy a shorter stop pays
+  // Park and ride at your lots: perceived minutes for the second mode; the longest drive to one; how many of the nearest are weighed.
+  parkRide: { asc: 6, driveMin: 45, tries: 3 },
   valueOfTime: { normal: 22, low: 10 }, // dollars an hour
   fare: { goBase: 3.7, goPerKm: 0.085, upPearson: 12.35 }, // Metrolinx's; the local fare is the player's (fares.js)
   liftVehicles: 0.6, // vehicles on the road per lift trip
@@ -76,6 +84,19 @@ const WITH_NONE = 0;
 const WITH_CAR = 1;
 const WITH_BIKE = 2;
 const WITH_PARKED = 3; // their bike left at a station's bike parking (bike and ride: T.parkAt)
+const WITH_LOT = 4; // their car left at a park-and-ride lot of yours (T.lotAt)
+
+// How hard parking is in a zone with this many jobs, 0–parkingMost (× parkingWork: dollars a day; × parkingSearchMin: the
+// search): supply is the spaces in and round it now, as a share of those at the start.
+export function parkingPressure(jobs, supply = 1) {
+  const s = Math.max(0.2, supply);
+  return Math.min(K.parkingMost, Math.min(1, jobs / K.parkingFullJobs) / s + Math.max(0, 1 / s - 1) * K.parkingLost);
+}
+// T.density brought up to the zones' jobs and the parking there now (supply: by zone, or null as at the start).
+export function setParking(T, supply) {
+  T.supply = supply;
+  T.density = Float32Array.from(T.city.zones.jobsTotal, (j, z) => parkingPressure(j, supply?.[z]));
+}
 
 export function setUpTravel(city, net, hubs = []) {
   // The stop where each rail gateway's riders get on: the line's terminal outside the city nearest the gateway.
@@ -96,7 +117,7 @@ export function setUpTravel(city, net, hubs = []) {
     }
     return best;
   });
-  const density = Float32Array.from(city.zones.jobsTotal, (j) => Math.min(1, j / K.parkingFullJobs));
+  const density = Float32Array.from(city.zones.jobsTotal, (j) => parkingPressure(j));
   // Per gateway, the gateways its people may cross at: [gateway, minutes outside the city to get there]; the
   // nearest road gateway, and every rail gateway with a stop, within nearKm.
   const G = city.gateways;
@@ -128,6 +149,12 @@ export function setUpTravel(city, net, hubs = []) {
     share: { list: [], grid: new Map(), links: [] }, // bike share (setBikeShare)
     now: 0, // the minute, for how full its stations are (set by the worker)
     bikeAt: new Int32Array(n).fill(-1), // the bike parking (index in bikeParks) the agent's bike takes a space of, or -1
+    supply: null, // parking spaces now as a share of the start's, by zone (setParking)
+    levy: null, // your parking levy, dollars a day by zone, or null
+    day: 0, // the day (set by the worker), and the last each agent paid the congestion charge on
+    tolled: new Int32Array(n).fill(-1),
+    lots: [], // your park-and-ride lots: [{id, lon, lat, x, y, zone, fee, room, used, peak}] (setLots; in agents)
+    lotAt: new Int32Array(n).fill(-1), // the lot (index in lots) the agent's car is in, or -1
   };
 }
 
@@ -164,7 +191,8 @@ export function destCost(T, method, i, o, d, metres) {
   const dens = T.density[d];
   if (A.car[i]) {
     costs.push(driveMin + K.carAccessMin + dens * K.parkingSearchMin
-      + (K.carDollarsPerKm * (DETOUR * metres) / 1000 + dens * K.parkingOther) / vot + K.asc.car);
+      + (K.carDollarsPerKm * (DETOUR * metres) / 1000 + dens * K.parkingOther + LEVY_WEIGHT * (T.levy ? T.levy[d] * K.levyShort : 0)
+        + CHARGE_WEIGHT * (car?.toll && T.tolled[i] !== T.day ? car.toll[o * T.Z + d] : 0)) / vot + K.asc.car);
   }
   if (A.bike[i] && metres < K.bikeMaxM) {
     const sk = T.bikeSkim ? T.bikeSkim[o * nz + d] : 0;
@@ -416,15 +444,20 @@ function evaluate(T, paths, trips, j) {
   const atHome = T.out[i] === 0;
   const vot = (A.lowIncome[i] ? K.valueOfTime.low : K.valueOfTime.normal) / 60; // dollars a minute
   const carMin = T.carSkim && o >= 0 && d >= 0 ? T.carSkim[o * T.Z + d] : NO_ROUTE;
-  const move = (mode, min) => ({ mode: M[mode], o, d, legs: [{ move: true, mode: M[mode], fx, fy, tx, ty, min }] });
+  const levy = levyOf(T, d, trips.purpose[j]);
+  const move = (mode, min) => ({ mode: M[mode], o, d, legs: [{ move: true, mode: M[mode], fx, fy, tx, ty, min }],
+    toll: mode === 'car' || mode === 'lift' ? tollOf(T, i, o, d) : 0, levy: mode === 'car' ? levy : 0 });
   const done = (choice) => {
     if (choice.share) takeShare(T, choice.share);
+    if (choice.toll) T.tolled[i] = T.day;
     // Keep track of where the agent's vehicle is, and of the bike parking it takes a space of.
     if (T.bikeAt[i] >= 0 && (goingHome || T.with[i] === WITH_BIKE)) { T.bikeParks[T.bikeAt[i]].used--; T.bikeAt[i] = -1; }
+    if (goingHome && T.lotAt[i] >= 0) { T.lots[T.lotAt[i]].used--; T.lotAt[i] = -1; }
     if (goingHome) { T.out[i] = 0; T.with[i] = WITH_NONE; } else {
-      if (atHome) T.with[i] = choice.mode === M.car ? WITH_CAR : choice.mode === M.bike && A.bike[i] ? WITH_BIKE : choice.parkAt >= 0 ? WITH_PARKED : WITH_NONE;
+      if (atHome) T.with[i] = choice.lot >= 0 ? WITH_LOT : choice.mode === M.car ? WITH_CAR : choice.mode === M.bike && A.bike[i] ? WITH_BIKE : choice.parkAt >= 0 ? WITH_PARKED : WITH_NONE;
       if (atHome && choice.parkAt >= 0) T.parkAt[i] = choice.parkAt;
       T.out[i] = 1;
+      if (choice.lot >= 0) { const p = T.lots[choice.lot]; T.lotAt[i] = choice.lot; p.used++; p.peak = Math.max(p.peak, p.used); }
       const b = atHome && choice.parkAt >= 0 ? choice.park
         : choice.mode === M.bike && T.with[i] === WITH_BIKE ? parkNear(T, tx * net.kx, ty * net.ky) : -1;
       if (b >= 0) { const p = T.bikeParks[b]; T.bikeAt[i] = b; p.used++; p.peak = Math.max(p.peak, p.used); }
@@ -432,6 +465,14 @@ function evaluate(T, paths, trips, j) {
     return choice;
   };
   const driveMin = carMin === NO_ROUTE ? 6 + ((1.3 * metres) / 1000 / 25) * 60 : carMin;
+
+  // A car left at a park-and-ride lot: back to it, and home (into the city's edge zone, or out over the boundary).
+  if (!atHome && goingHome && T.with[i] === WITH_LOT && T.lotAt[i] >= 0) {
+    const c = lotHome(T, paths, T.lots[T.lotAt[i]], fx, fy, tx, ty, o, d);
+    if (c.mode === M.transit) c.fare = fareOf(T, c.legs, i, metres) * inCityShare(net, c.legs);
+    c.toll = c.mode === M.transit ? tollOf(T, i, ...c.drive) : tollOf(T, i, c.o, c.d);
+    return { forced: c, done, move };
+  }
 
   const gate = fromGate >= 0 ? fromGate : toGate;
   const forced = (choice) => ({ forced: choice, done, move });
@@ -492,11 +533,13 @@ function evaluate(T, paths, trips, j) {
     const park = goingHome ? 0 : dens * (trips.purpose[j] === 1 ? K.parkingWork : K.parkingOther);
     const search = goingHome ? 0 : dens * K.parkingSearchMin;
     const km = (DETOUR * metres) / 1000;
+    const toll = tollOf(T, i, o, d);
     if (A.car[i] && atHome) {
-      options.push(['car', driveMin + K.carAccessMin + search + (K.carDollarsPerKm * km + park) / vot + K.asc.car,
+      const charge = goingHome ? toll : Math.max(toll, tollOf(T, i, d, o)); // (whoever lives inside pays coming home)
+      options.push(['car', driveMin + K.carAccessMin + search + (K.carDollarsPerKm * km + park + LEVY_WEIGHT * levy + CHARGE_WEIGHT * charge) / vot + K.asc.car,
         driveMin + K.carAccessMin]);
     }
-    options.push(['lift', driveMin + K.liftWaitMin + K.asc.lift, driveMin + K.liftWaitMin]);
+    options.push(['lift', driveMin + K.liftWaitMin + (CHARGE_WEIGHT * toll) / vot + K.asc.lift, driveMin + K.liftWaitMin]);
   }
   const t = bestTransit(T, paths, fx, fy, tx, ty, -1, -1);
   // With a shared bike to the first station or from the last, where that is the quicker way.
@@ -509,6 +552,11 @@ function evaluate(T, paths, trips, j) {
     t.legs = legsBetween(net, paths, t.a, t.b);
     if (t.legs && runningNow(T, t.legs)) options.push(['transit', t.cost + fareOf(T, t.legs, i, metres) / vot + K.asc.transit, 0, t]);
   }
+  // Park and ride (M7 stage 6): from home by car to a lot of yours, then transit.
+  if (A.car[i] && atHome && !goingHome && T.lots.length) {
+    const op = lotRide(T, paths, i, fx, fy, tx, ty, o, d, driveMin, 0, metres, vot);
+    if (op) options.push(op);
+  }
   // Bike and ride (M7 stage 3): from home by bike to a station with bike parking of yours, then transit.
   if (ownBike && !goingHome && T.bikeParks.length) {
     const r = bikeRide(T, paths, fx, fy, tx, ty);
@@ -519,6 +567,81 @@ function evaluate(T, paths, trips, j) {
     }
   }
   return { options, done, move };
+}
+
+// What driving from zone o to zone d costs agent i now in congestion charges, dollars: 0 if they have paid today.
+const tollOf = (T, i, o, d) => (T.carSkim?.toll && o >= 0 && d >= 0 && T.tolled[i] !== T.day ? T.carSkim.toll[o * T.Z + d] : 0);
+// The parking levy on a car parked in zone d on a trip for this purpose (0: home), dollars.
+const levyOf = (T, d, purpose) => (T.levy && purpose !== 0 && d >= 0 && d < T.city.nz ? T.levy[d] * (purpose === 1 ? 1 : K.levyShort) : 0);
+
+// Your open park-and-ride lots (developments of use 'parking'): [{id, lon, lat, zone, spaces, fee}]. Cars already in one stay.
+export function setLots(T, list) {
+  const { net } = T;
+  const old = T.lots;
+  T.lots = list.map((p) => ({ id: p.id, lon: p.lon, lat: p.lat, x: p.lon * net.kx, y: p.lat * net.ky, zone: p.zone, fee: p.fee,
+    room: p.spaces / PER_AGENT, used: 0, peak: old.find((q) => q.id === p.id)?.peak ?? 0 }));
+  if (!old.length) return;
+  const now = old.map((q) => T.lots.findIndex((p) => p.id === q.id));
+  for (let i = 0; i < T.lotAt.length; i++) {
+    if (T.lotAt[i] < 0) continue;
+    T.lotAt[i] = now[T.lotAt[i]];
+    if (T.lotAt[i] >= 0) T.lots[T.lotAt[i]].used++;
+    else T.with[i] = WITH_NONE; // (the lot sold: they had the car fetched, and go home as anyone)
+  }
+}
+
+// The best way by one of your lots for agent i, from zone (or gateway) o: an option as in evaluate, or null. outside: minutes
+// driven before the city's edge.
+function lotRide(T, paths, i, fx, fy, tx, ty, o, d, driveMin, outside, metres, vot) {
+  const { net, city } = T;
+  if (!T.carSkim || o < 0) return null;
+  const R = K.parkRide;
+  const near = [];
+  T.lots.forEach((p, k) => {
+    if (p.used >= p.room) return; // (full: no space to leave it)
+    const m = T.carSkim[o * T.Z + p.zone];
+    if (m !== NO_ROUTE && m <= R.driveMin && m <= driveMin) near.push([m, k]);
+  });
+  near.sort((a, b) => a[0] - b[0]);
+  let best = null;
+  for (const [m, k] of near.slice(0, R.tries)) {
+    const p = T.lots[k];
+    const t = bestTransit(T, paths, p.lon, p.lat, tx, ty, -1, -1);
+    if (!t) continue;
+    const km = (DETOUR * Math.hypot(fx * net.kx - p.x, fy * net.ky - p.y)) / 1000;
+    const toll = Math.max(tollOf(T, i, o, p.zone), tollOf(T, i, p.zone, o));
+    const cost = outside + m + K.carAccessMin + R.asc + (K.carDollarsPerKm * km + p.fee + CHARGE_WEIGHT * toll) / vot + t.cost;
+    if (!best || cost < best.cost) best = { cost, t, p, k, min: outside + m + 1 };
+  }
+  if (!best) return null;
+  const { t, p, k, min } = best;
+  const legs = transitLegs(T, paths, t, p.lon, p.lat, tx, ty);
+  if (!legs?.some((l) => l.ride)) return null;
+  const all = [{ move: true, mode: M.car, fx, fy, tx: p.lon, ty: p.lat, min }, ...legs];
+  const fare = fareOf(T, legs, i, metres);
+  return ['transit', best.cost + fare / vot + K.asc.transit, 0, null,
+    () => ({ mode: M.transit, o, d, legs: all, fare: fare * inCityShare(net, legs), lot: k, fee: p.fee, drive: [o, p.zone], toll: tollOf(T, i, o, p.zone) })];
+}
+
+// Home from (fx, fy) by transit to the lot their car is in (a lift, if nothing runs there now), then the drive to (tx, ty).
+function lotHome(T, paths, p, fx, fy, tx, ty, o, d) {
+  const { net } = T;
+  const minutes = (a, b, m) => {
+    const sk = T.carSkim && a >= 0 && b >= 0 ? T.carSkim[a * T.Z + b] : NO_ROUTE;
+    return sk === NO_ROUTE ? 6 + ((1.3 * m) / 1000 / 25) * 60 : sk;
+  };
+  const m = Math.hypot(tx * net.kx - p.x, ty * net.ky - p.y);
+  const car = { move: true, mode: M.car, fx: p.lon, fy: p.lat, tx, ty, min: minutes(p.zone, d, m) + 1 };
+  const back = Math.hypot(fx * net.kx - p.x, fy * net.ky - p.y);
+  if (back < 400) {
+    const min = (DETOUR * back) / WALK_M_PER_MIN;
+    return { mode: M.car, o: p.zone, d, legs: [{ move: true, mode: M.walk, fx, fy, tx: p.lon, ty: p.lat, min }, car] };
+  }
+  const t = bestTransit(T, paths, fx, fy, p.lon, p.lat, -1, -1);
+  const legs = t && transitLegs(T, paths, t, fx, fy, p.lon, p.lat);
+  if (legs?.some((l) => l.ride)) return { mode: M.transit, o, d, legs: [...legs, car], drive: [p.zone, d] };
+  return { mode: M.lift, o, d: p.zone, drive: [p.zone, d],
+    legs: [{ move: true, mode: M.lift, fx, fy, tx: p.lon, ty: p.lat, min: minutes(o, p.zone, back) + K.liftWaitMin }, car] };
 }
 
 // Your bike parking (main.js: plans of type 'bikepark'): [{id, lon, lat, stop: a station's id or null, spaces}]. Those at
@@ -633,9 +756,17 @@ function gatewayOptions(T, paths, trips, j, i, g, only, vot) {
       if (A.car[i]) {
         const dens = fromGate && inner >= 0 && inner < nz ? T.density[inner] : 0; // parking in the city
         const park = dens * (trips.purpose[j] === 1 ? K.parkingWork : trips.purpose[j] === 0 ? 0 : K.parkingOther);
-        cost += dens * K.parkingSearchMin + (K.carDollarsPerKm * (DETOUR * metres) / 1000 + park) / vot;
+        cost += dens * K.parkingSearchMin + (K.carDollarsPerKm * (DETOUR * metres) / 1000 + park + LEVY_WEIGHT * levyOf(T, d, trips.purpose[j])) / vot;
       }
-      options.push([mode, cost, min, null, () => note({ mode: M[mode], o, d, legs: [{ move: true, mode: M[mode], fx, fy, tx, ty, min }] })]);
+      const toll = tollOf(T, i, o, d);
+      cost += (CHARGE_WEIGHT * (fromGate ? toll : Math.max(toll, tollOf(T, i, d, o)))) / vot;
+      options.push([mode, cost, min, null, () => note({ mode: M[mode], o, d, legs: [{ move: true, mode: M[mode], fx, fy, tx, ty, min }],
+        toll, levy: A.car[i] ? levyOf(T, d, trips.purpose[j]) : 0 })]);
+      // From outside to a park-and-ride lot of yours (their first crossing of the day: they come back by it).
+      if (fromGate && A.car[i] && T.lots.length && T.out[i] === 0 && trips.purpose[j] !== 0) {
+        const op = lotRide(T, paths, i, fx, fy, tx, ty, o, d, drive, outside, metres, vot);
+        if (op) { const make = op[4]; op[4] = () => note(make()); options.push(op); }
+      }
     } else {
       const stop = v < G.length ? T.gateStop[v] : T.hubStop[v - G.length];
       if (stop < 0) continue;
