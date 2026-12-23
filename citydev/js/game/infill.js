@@ -8,8 +8,9 @@ import { INFILL } from './contractdata.js';
 const lerp = ([a, b], t) => a + (b - a) * t;
 const round10 = (x) => Math.max(10, Math.round(x / 10) * 10);
 
-// This week's infill: started with D.add, resolved to the new developments. nameOf(zone): its neighbourhood.
-export async function infillWeek(D, L, nameOf, rng = Math.random) {
+// This week's infill: started with D.add, resolved to the new developments. nameOf(zone): its neighbourhood; avoid:
+// lots to keep off besides the developments' (sites on offer), as rings.
+export async function infillWeek(D, L, nameOf, rng = Math.random, avoid = []) {
   if (!L?.access || !L.v) return [];
   const z = D.zones;
   const { kx, ky } = z.hex;
@@ -25,7 +26,12 @@ export async function infillWeek(D, L, nameOf, rng = Math.random) {
     let w = rng() * cands.reduce((a, c) => a + c[1], 0);
     const k = Math.max(0, cands.findIndex((c) => (w -= c[1]) <= 0));
     const [i] = cands.splice(k, 1)[0];
-    // A spot in the zone clear of other developments, facing a street of its own and clear of motorways and rail.
+    const main = z.jobsTotal[i] > INFILL.jobsShare * z.residents[i];
+    const T = main ? INFILL.mainstreet : INFILL.apartment;
+    const brief = { use: main ? 'mixed' : 'homes', form: main ? 'mainstreet' : 'apartment',
+      homes: round10(lerp(T.homes, rng())), jobs: main ? round10(lerp(T.jobs, rng())) : 0, seed: `D${D.next}` };
+    // A spot in the zone clear of other developments, facing a street of its own and clear of motorways and rail. Its
+    // lot is checked too: it moves to the front of the nearest street, where another's may have moved already.
     let spot = null;
     for (let t = 0; t < 8 && !spot; t++) {
       const a = rng() * 2 * Math.PI;
@@ -34,15 +40,12 @@ export async function infillWeek(D, L, nameOf, rng = Math.random) {
       const lat = z.lat[i] + (r * Math.sin(a)) / ky;
       if (!D.list.every((d) => Math.hypot((d.lon - lon) * kx, (d.lat - lat) * ky) >= INFILL.spacingM)) continue;
       const f = await D.hooks.fit(lon, lat);
-      if (f.cls && f.highwayM >= INFILL.highwayM && f.railM >= INFILL.railM) spot = { lon, lat };
+      if (!f.cls || f.highwayM < INFILL.highwayM || f.railM < INFILL.railM) continue;
+      if (!D.clash(await D.plan({ ...brief, lon, lat }), avoid)) spot = { lon, lat };
     }
     if (!spot) continue;
-    const main = z.jobsTotal[i] > INFILL.jobsShare * z.residents[i];
-    const T = main ? INFILL.mainstreet : INFILL.apartment;
-    const f = rng();
     out.push(await D.add({
-      ...spot, use: main ? 'mixed' : 'homes', form: main ? 'mainstreet' : 'apartment',
-      homes: round10(lerp(T.homes, f)), jobs: main ? round10(lerp(T.jobs, rng())) : 0,
+      ...spot, ...brief,
       name: `${main ? 'Main-street building' : 'Low-rise apartment'}, ${nameOf(i)}`,
       announceDays: INFILL.announceDays, buildDays: Math.round(lerp(INFILL.buildDays, rng())), source: 'Infill', infill: true,
     }));

@@ -786,7 +786,8 @@ async function boot() {
         buildDays: Math.min(DEV.buildDays[1], DEV.buildDays[0] + Math.round(m.height / 5)),
         rentYear: own ? m.cost * DEVS.public.rentYield : share * DEVS.partner.rentYield },
       under: p.under && { lost: p.under.lost, res: p.under.res, jobs: p.under.jobs, standing: Math.min(DISPLACE.max, Math.round((p.under.res / DISPLACE.perPoint) * 2) / 2) },
-      own, payPct: Math.round(DEVS.public.pay * 100), lot: p.lot && { spaces: spacesLost(p.lot.spaces, c.lot) }, money, canAfford: share <= finance.available, m };
+      own, payPct: Math.round(DEVS.public.pay * 100), lot: p.lot && { spaces: spacesLost(p.lot.spaces, c.lot) }, money, canAfford: share <= finance.available,
+      clash: developments.clash({ frame: p.site.frame, massing: m })?.name ?? null, m };
   };
   const preview = (m) => {
     // (open for days: drawn in its materials, not the gold of a building just finished)
@@ -964,6 +965,7 @@ async function boot() {
   const placeDev = async () => {
     const p = devPick;
     const v = designView();
+    if (v.clash) { toasts.show({ text: `Its lot overlaps ${v.clash}: move or shrink it.`, tone: 'warn' }); return; }
     if (!finance.invest(v.stats.share)) { toasts.show({ text: `Not enough money for ${v.own ? 'it' : 'your share'}.`, tone: 'warn' }); return; }
     const c = p.c;
     const lot = p.lot && { id: p.lot.id, spaces: p.lot.spaces };
@@ -2327,7 +2329,7 @@ async function boot() {
     if (density === 'value' || density === 'valueChange') setLandValue(map, landValue);
     if (today % 7 === 1) {
       sim.postMessage({ type: 'access', centres: contracts.centresForAccess() });
-      infillWeek(developments, landValue, (z) => zones.neighbourhoods[zones.neighbourhood[z]]); // drawn as they're added
+      offerLots().then((lots) => infillWeek(developments, landValue, (z) => zones.neighbourhoods[zones.neighbourhood[z]], Math.random, lots)); // drawn as they're added
     }
   };
   window.citydev.landDay = landDay;
@@ -2693,8 +2695,9 @@ async function boot() {
   contracts.arcs.onFinale = (district, def, F) => {
     drawDistricts(map, contracts.arcs.districts);
     const S = ARCS.skyline[district.grade];
-    developments.add({ name: F.skyline ?? `${district.landmark} Centre`, lon: district.lon, lat: district.lat,
-      use: district.use, form: 'towers', towers: S.towers, budget: S.budget, source: `${def.title} (finale)` }).then((d) => {
+    const brief = { lon: district.lon, lat: district.lat, use: district.use, form: 'towers', towers: S.towers, budget: S.budget };
+    developments.clearSite(brief).then(({ lon, lat }) => developments.add({ ...brief, lon, lat, name: F.skyline ?? `${district.landmark} Centre`,
+      source: `${def.title} (finale)` })).then((d) => {
       d.landmark = true;
       district.dev = d.id;
       developments.save();
@@ -2729,8 +2732,8 @@ async function boot() {
   contracts.onDevTaken = (c) => {
     if (c.family !== 'connect' && c.family !== 'civic') return;
     const s = c.site;
-    developments.add({ name: s.name, lon: s.lon, lat: s.lat, use: s.use, homes: s.homes, jobs: s.jobs, seats: s.seats, source: c.title,
-      contract: c.id, seed: offerSeed(c), lot: s.lot })
+    offerSite(c).then(({ lon, lat, moved }) => developments.add({ name: s.name, lon, lat, use: s.use, homes: s.homes, jobs: s.jobs, seats: s.seats,
+      source: c.title, contract: c.id, seed: offerSeed(c), lot: moved ? null : s.lot }))
       .then((d) => {
         contracts.devStarted(c, d);
         if (offerShown === c.id) hideOffer(); // the real one is on the map now
@@ -2742,10 +2745,17 @@ async function boot() {
   // map as the developer will build it (the same seed as onDevTaken).
   const offerSeed = (c) => `${c.key}:${c.id}`;
   let offerShown = null; // the contract whose building is shown
+  // Where it stands: the site picked, or as near it as is clear of the buildings there by now.
+  const offerBrief = (c) => ({ lon: c.site.lon, lat: c.site.lat, use: c.site.use, homes: c.site.homes, jobs: c.site.jobs, seats: c.site.seats, seed: offerSeed(c) });
+  const offerSite = (c) => developments.clearSite(offerBrief(c));
+  // The lots of every project on offer, or taken and not yet announced (infill keeps off them).
+  const offerLots = () => Promise.all([...contracts.board, ...contracts.held].filter((c) => (c.family === 'connect' || c.family === 'civic') && c.site && !c.dev)
+    .map(async (c) => lotRing(await offerDev(c))));
   const offerDev = async (c) => {
     const s = c.site;
-    const p = await developments.plan({ lon: s.lon, lat: s.lat, use: s.use, homes: s.homes, jobs: s.jobs, seats: s.seats, seed: offerSeed(c) });
-    return { id: 'preview', name: s.name, lon: s.lon, lat: s.lat, frame: p.frame, massing: p.massing, state: 'open', openDays: 0, occupancy: 0 };
+    const { lon, lat } = await offerSite(c);
+    const p = await developments.plan({ ...offerBrief(c), lon, lat });
+    return { id: 'preview', name: s.name, lon, lat, frame: p.frame, massing: p.massing, state: 'open', openDays: 0, occupancy: 0 };
   };
   const showOffer = async (c) => {
     offerShown = c.id;

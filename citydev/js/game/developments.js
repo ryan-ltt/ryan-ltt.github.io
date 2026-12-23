@@ -20,6 +20,7 @@ export const DEV = {
   announceDays: 7, // when none is given
   buildDays: [14, 60], // when none is given: 14 days and a day for every 5 m of height, at most 60
   stationM: 500, // a rapid-transit station within this suits towers
+  railM: 60, // a site moved clear of another building keeps this far from track
 };
 export const USES = {
   homes: { label: 'Homes', homes: true, jobs: false },
@@ -158,6 +159,42 @@ export class Developments {
     }
     if (massing.towers) brief.towers = massing.towers; // kept, so the design never changes after a reload
     return { frame, zone, setting, brief, massing };
+  }
+
+  // The development whose lot overlaps this one's (d: {id?, frame, massing}, such as plan() gives), if any; avoid: more
+  // lots to keep off, as rings (hooks.ring).
+  clash(d, avoid = []) {
+    const { kx, ky } = this.zones.hex;
+    const box = (ring) => ring.slice(0, 4).map(([lon, lat]) => [(lon - d.frame.lon) * kx, (lat - d.frame.lat) * ky]);
+    const A = box(this.hooks.ring(d));
+    const overlaps = (B) => {
+      for (const P of [A, B]) {
+        for (let i = 0; i < 2; i++) { // a rectangle's two directions
+          const nx = P[i + 1][0] - P[i][0];
+          const ny = P[i + 1][1] - P[i][1];
+          const on = (Q) => Q.map(([x, y]) => (x * nx + y * ny) / Math.hypot(nx, ny));
+          const [a, b] = [on(A), on(B)];
+          if (Math.min(Math.max(...a) - Math.min(...b), Math.max(...b) - Math.min(...a)) < 0.5) return false;
+        }
+      }
+      return true;
+    };
+    return this.list.find((o) => o.id !== d.id && Math.hypot((o.frame.lon - d.frame.lon) * kx, (o.frame.lat - d.frame.lat) * ky) < 700 && overlaps(box(this.hooks.ring(o))))
+      ?? avoid.find((ring) => overlaps(box(ring))) ?? null;
+  }
+
+  // A site for a brief (plan's) as near its own as its lot is clear of the others, up to 240 m away; its own if none is.
+  async clearSite(brief) {
+    const { kx, ky } = this.zones.hex;
+    for (const r of [0, 60, 120, 180, 240]) {
+      for (let k = 0; k < (r ? 8 : 1); k++) {
+        const lon = brief.lon + (r * Math.cos((k * Math.PI) / 4)) / kx;
+        const lat = brief.lat + (r * Math.sin((k * Math.PI) / 4)) / ky;
+        const p = await this.plan({ ...brief, lon, lat });
+        if (!this.clash(p) && (!r || !(p.frame.railM < DEV.railM))) return { lon, lat, moved: r > 0 };
+      }
+    }
+    return { lon: brief.lon, lat: brief.lat, moved: false };
   }
 
   // lot: the surface parking lot it is built on ({id, spaces}: the spaces lost, for M7's drivers).

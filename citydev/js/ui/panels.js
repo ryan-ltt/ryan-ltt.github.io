@@ -218,7 +218,7 @@ export function showDesign(panel, v, on) {
       <dt>Approval</dt><dd${t.approvalDays ? ' class="neg"' : ''}>${t.approvalDays ? `${t.approvalDays} days before work starts<small>Community standing −${t.standing}</small>` : 'None needed'}</dd>
       <dt>Build</dt><dd>${t.buildDays} days</dd>
       <dt>Your rent when full</dt><dd>${v.money(t.rentYear)} a year${v.own ? '<small>public housing: lower rents, all yours</small>' : ''}</dd>
-    </dl>${v.canAfford ? '' : `<p class="note neg">Not enough money (with credit) for ${v.own ? 'it' : 'your share'}.</p>`}`;
+    </dl>${v.clash ? `<p class="note neg">Its lot overlaps ${esc(v.clash)}: move or shrink it.</p>` : ''}${v.canAfford ? '' : `<p class="note neg">Not enough money (with credit) for ${v.own ? 'it' : 'your share'}.</p>`}`;
   };
   const opt = (key, val, label, on2) => `<button data-${key}="${val}" aria-pressed="${on2}">${esc(label)}</button>`;
   const num = (key, label, val, min, max, unit = '') => `<label class="dz-num"><span>${label}${unit ? ` (${unit})` : ''}</span>
@@ -258,7 +258,7 @@ export function showDesign(panel, v, on) {
     <input type="range" class="dz-range" data-park="bike" min="0" max="2" step="0.1" value="${v.bike}" aria-label="Bike spaces a home">
     <div class="dz-stats">${stats(v)}</div>
     <div class="actions">
-      <button data-act="place" class="primary"${v.canAfford && v.parts.length ? '' : ' disabled'}>Build it</button>
+      <button data-act="place" class="primary"${v.canAfford && !v.clash && v.parts.length ? '' : ' disabled'}>Build it</button>
       <button data-act="move">Pick another spot</button>
     </div>`;
   panel.hidden = false;
@@ -280,7 +280,7 @@ export function showDesign(panel, v, on) {
   panel.querySelector('[data-act="move"]').onclick = on.move;
   return (w) => {
     panel.querySelector('.dz-stats').innerHTML = stats(w);
-    panel.querySelector('[data-act="place"]').disabled = !(w.canAfford && w.parts.length);
+    panel.querySelector('[data-act="place"]').disabled = !(w.canAfford && !w.clash && w.parts.length);
   };
 }
 
