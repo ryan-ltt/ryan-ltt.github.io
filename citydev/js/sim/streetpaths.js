@@ -9,7 +9,8 @@
 // Walkers also use the footpaths (paths.json, as walk.js times them), and both use the streets you build.
 
 import { sideOffsets } from '../map/section.js';
-import { BIKE_LANE_FEEL, BIKE_ROAD_FEEL, Heap } from './roads.js';
+import { mayDrive } from './playerstreets.js';
+import { BIKE_LANE_FEEL, BIKE_ROAD_FEEL, calmFeel, Heap } from './roads.js';
 
 const GRID_M = 250;
 const SNAP_M = 300; // an end farther than this from any street is drawn straight
@@ -51,13 +52,13 @@ export function buildStreetPaths(streets, kx, ky, paths = null) {
     if (E.cls[k] === motorway) continue;
     const c = streets.classes[E.cls[k]];
     const lane = streets.bikeClasses[E.bike[k]];
-    const feel = E.cls[k] === trunk ? Infinity : BIKE_LANE_FEEL[lane] ?? BIKE_ROAD_FEEL[c] ?? 1.3;
+    const feel = E.cls[k] === trunk ? Infinity : calmFeel(E, k, BIKE_LANE_FEEL[lane] ?? BIKE_ROAD_FEEL[c] ?? 1.3);
     for (const [u, v, back] of [[E.a[k], E.b[k], false], [E.b[k], E.a[k], true]]) {
       const e = fill[u]++;
       to[e] = v;
       edge[e] = k;
       walk[e] = E.len[k];
-      bike[e] = E.len[k] * feel * (back && E.oneway[k] && lane !== 'trail' ? 1.5 : 1);
+      bike[e] = E.len[k] * feel * (!mayDrive(E.oneway[k], !back) && lane !== 'trail' ? 1.5 : 1);
     }
   }
   for (let k = 0; k < F.a.length; k++) {

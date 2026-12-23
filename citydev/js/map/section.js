@@ -12,8 +12,8 @@ export const VERGE_M = 0.6; // between the kerb and the sidewalk
 // streets.json's lane fields for edge k, as section() takes them.
 export function edgeSection(E, k) {
   return { f: E.lanesF[k], b: E.lanesB[k], busF: E.busF[k], busB: E.busB[k], centre: E.centre[k], walk: E.walk[k],
-    curb: E.curb?.[k] ?? 10, bike: E.bikeSide[k] || (E.bike[k] >= 2 && E.bike[k] <= 3 ? (E.oneway[k] ? 1 : 3) : 0),
-    medSide: E.medSide?.[k] ?? 0, medGap: E.medGap?.[k] ?? 0, carfree: E.carfree?.[k] ?? 0 };
+    curb: E.curb?.[k] ?? 10, bike: E.bikeSide[k] || (E.bike[k] >= 2 && E.bike[k] <= 3 ? (E.oneway[k] ? (E.oneway[k] === 2 ? 2 : 1) : 3) : 0),
+    medSide: E.medSide?.[k] ?? 0, medGap: E.medGap?.[k] ?? 0, carfree: E.carfree?.[k] ?? 0, shift: (E.shift?.[k] ?? 0) * LANE_M };
 }
 
 // The cross-section of a street: [{t, o (offset, m), w (width, m), trim}] from its lanes each way.
@@ -22,6 +22,13 @@ export function edgeSection(E, k) {
 //     a divided road, 0 none) and medGap (metres to that half's centre line), carfree (1 a pedestrian street of yours,
 //     2 a cycling street: paved from kerb to kerb, with a bikeway down the middle of a cycling street)}.
 export function section(d) {
+  if (d.shift) return section({ ...d, shift: 0 }).map((p) => ({ ...p, o: p.o + d.shift })); // (a street you turned: playerstreets.js turnEdge)
+  // One way against a→b (a street you turned): laid out as the other way round, and mirrored.
+  if (!d.f && d.b) {
+    const swap = (x, n) => (x >> n) | ((x & ((1 << n) - 1)) << n);
+    return section({ ...d, f: d.b, b: 0, busF: d.busB, busB: 0, walk: swap(d.walk, 1), bike: swap(d.bike, 1), curb: swap(d.curb, 2), medSide: swap(d.medSide, 1) })
+      .map((p) => ({ ...p, o: -p.o }));
+  }
   const out = [];
   const two = d.b > 0;
   // Where each side's lanes start (from the centre line) and which way they grow.

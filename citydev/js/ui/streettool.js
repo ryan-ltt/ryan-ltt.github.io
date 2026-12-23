@@ -7,8 +7,9 @@
 // junction, and the road to take over or under it. Bus lane, transit-only street and signal priority (M7 stage 2): two
 // points on one road pick the stretch, as for a widening; a bus lane also takes which way, which lane and when.
 // Bike lane and car-free street (M7 stage 3): a stretch the same way; bike parking: one point (a station, or a place).
+// One-way, speed limit and traffic calming (M7 stage 4): a stretch, and which way or how slow.
 
-import { BIKE_PARK, evaluateStreetPlan, GRADE, interchangeRamps, LANE_WORK, MAX_LANES, STREET_KINDS, SNAP_M, STRETCH_TYPES, WIDEN } from '../game/streets.js';
+import { BIKE_PARK, evaluateStreetPlan, GRADE, interchangeRamps, LANE_WORK, LIMITS, MAX_LANES, STREET_KINDS, SNAP_M, STRETCH_TYPES, WIDEN } from '../game/streets.js';
 import { setStreetDraft, STREET_DRAFT_LINE } from '../map/streets.js';
 import { money } from '../game/finance.js';
 
@@ -16,7 +17,8 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const HISTORY = 50;
 const days = (d) => (Math.round(d) <= 1 ? '1 day' : `${Math.round(d)} days`);
 const NAMES = { widen: 'Widening', grade: 'Grade separation', buslane: 'Bus lane', transit: 'Transit-only street', priority: 'Signal priority',
-  bikelane: 'Bike lane', carfree: 'Car-free street', bikepark: 'Bike parking' };
+  bikelane: 'Bike lane', carfree: 'Car-free street', bikepark: 'Bike parking',
+  oneway: 'One-way street', speed: 'Speed limit', calm: 'Traffic calming' };
 export const streetName = (p) => p.name || `${NAMES[p.type] ?? 'New street'} ${p.ref}`;
 const WIDEN_KIND = { label: 'Widen a road', note: 'A lane more each way along the stretch (one more on each carriageway of a divided road): more cars an hour get through, so drivers there are held up less. Lanes close near the work while it is built.' };
 const GRADE_KIND = { label: 'Grade separation', note: 'The through road goes under the junction (or over it): its cars, buses and streetcars no longer stop at the signal there; the crossing road keeps its signal. Lanes close near the work while it is built.' };
@@ -26,8 +28,15 @@ const PRIORITY_KIND = { label: 'Signal priority', note: 'Buses and streetcars on
 const BIKELANE_KIND = { label: 'Bike lane', note: 'Cycling along the stretch feels safer, so more people ride it. Painted lines fit in without taking a lane. A protected lane (curbs or posts) is better still, and takes a traffic lane (a road diet: cars lose it) or the parking. Drivers & freight dislike losing a lane; the community likes bike lanes.' };
 const CARFREE_KIND = { label: 'Car-free street', note: 'Closed to cars, which drive a block of it only to reach a place there (through traffic goes elsewhere). A pedestrian street is for walking: cyclists walk their bikes through. A cycling street is for riding, and walking. Buses and streetcars keep running on it, free of traffic. Drivers & freight take it badly; the community likes it.' };
 const BIKEPARK_KIND = { label: 'Bike parking', note: `At a station (rail, LRT, GO or a streetcar stop): a bike station of ${BIKE_PARK.station.spaces} spaces, so people within a few kilometres can cycle there and take transit on (bike and ride). Anywhere else: racks that make cycling there a little more attractive.` };
+const ONEWAY_KIND = { label: 'One-way', note: 'All the street’s lanes run one way (more cars an hour that way, none the other), or it goes back to two-way. Where buses or streetcars run the other way, a contraflow lane (streetcars: their half of the street) is laid for them, free of traffic, so they keep running. Cars must have a way back from its far end. Drivers & freight like one-way streets a little; the community would rather have them two-way.' };
+const SPEED_KIND = { label: 'Speed limit', note: 'Cars and buses go no faster than the new limit (what traffic jams add stays the same), and cycling and walking along it feel better. It can be raised again later, up to the limit the city had. The community likes lower limits; drivers & freight don’t.' };
+const CALM_KIND = { label: 'Traffic calming', note: 'Humps, narrower lanes and built-out corners on a collector or a local street: cars and buses go at 30 km/h and fewer get through (15% less), so drivers use other roads, and cycling and walking there feel better. The community likes it; drivers & freight don’t.' };
 const KINDS = { widen: WIDEN_KIND, grade: GRADE_KIND, buslane: BUSLANE_KIND, transit: TRANSIT_KIND, priority: PRIORITY_KIND,
-  bikelane: BIKELANE_KIND, carfree: CARFREE_KIND, bikepark: BIKEPARK_KIND };
+  bikelane: BIKELANE_KIND, carfree: CARFREE_KIND, bikepark: BIKEPARK_KIND,
+  oneway: ONEWAY_KIND, speed: SPEED_KIND, calm: CALM_KIND };
+// The kinds by what they are for: the panel shows one group's at a time.
+const GROUPS = [['New street', ['local', 'collector', 'arterial', 'path', 'ramp']], ['Roads', ['widen', 'grade']], ['Transit', ['buslane', 'transit', 'priority']],
+  ['Walking & cycling', ['bikelane', 'carfree', 'bikepark']], ['Traffic rules', ['oneway', 'speed', 'calm']]];
 const POINT_TYPES = new Set(['grade', 'bikepark']); // one point
 const kindOf = (t) => KINDS[t] ?? STREET_KINDS[t];
 const WAYS = [['both', 'Both ways'], ['with', 'Towards the 2nd point'], ['against', 'Towards the 1st point']];
@@ -35,6 +44,8 @@ const LANES = [['curb', 'Curb lane'], ['parking', 'Parking lane']];
 const HOURS = [['all', 'All day'], ['rush', 'Rush hours']];
 const BIKES = [['painted', 'Painted'], ['protected', 'Protected']];
 const TAKES = [['traffic', 'A traffic lane'], ['parking', 'The parking']];
+const DIRS = [['with', 'Towards the 2nd point'], ['against', 'Towards the 1st point'], ['two', 'Two-way again']];
+const KMH = LIMITS.map((v) => [v, `${v} km/h`]);
 const WHO = [['walk', 'Pedestrian street'], ['bike', 'Cycling street']];
 const CLASS_LABEL = { motorway: 'highway', trunk: 'expressway', primary: 'major arterial', secondary: 'arterial', tertiary: 'collector' };
 export const streetChip = () => '<span class="chip street-chip" aria-hidden="true"></span>';
@@ -78,6 +89,18 @@ export function streetRows(p, ev) {
       ...(p.type === 'priority' ? [['Signals', String(ev.signals ?? 0)]] : []),
       ...(p.type === 'carfree' ? [['Street for', p.who === 'bike' ? 'cycling and walking' : 'walking (bikes walked)']] : []),
       ['Cost', `<b>${money(ev.cost)}</b> (${p.type === 'priority' ? `${money(LANE_WORK.priority.perSignal)} a signal` : `${money(LANE_WORK[p.type].perKm)} a km`})`],
+      ['Build time', days(ev.days)],
+    ];
+  }
+  if (p.type === 'oneway' || p.type === 'speed' || p.type === 'calm') {
+    const W = LANE_WORK[p.type];
+    return [
+      ['Street', ev.name ? esc(ev.name) : '—'],
+      ['Stretch', `${ev.lengthKm.toFixed(2)} km${ev.skipped?.length ? ` (left out: ${esc(ev.skipped.join(', '))})` : ''}`],
+      ...(p.type === 'oneway' ? [['Traffic', { with: 'one way, towards the 2nd point', against: 'one way, towards the 1st point', two: 'two-way' }[p.dir ?? 'with']],
+        ...(ev.contraKm ? [['Contraflow lane', `${ev.contraKm.toFixed(2)} km, for ${esc(ev.lines.join(', '))}`]] : [])] : []),
+      ...(p.type === 'speed' ? [['Limit', ev.was?.length ? `${ev.was.length > 1 ? `${ev.was[0]}–${ev.was.at(-1)}` : ev.was[0]} → ${p.kmh ?? LIMITS[0]} km/h` : `${p.kmh ?? LIMITS[0]} km/h`]] : []),
+      ['Cost', `<b>${money(ev.cost)}</b> (${money(W.perKm)} a km${ev.contraKm ? `, ${money(W.contraKm)} a km of contraflow lane` : ''})`],
       ['Build time', days(ev.days)],
     ];
   }
@@ -219,8 +242,11 @@ export class StreetEditor {
         <button class="pal-btn" data-act="details" aria-expanded="false">Details</button>
       </div>
       <div class="pal-row">
-        <div class="seg plain kinds" role="group" aria-label="Kind of street">${[...Object.entries(STREET_KINDS), ...Object.entries(KINDS)].map(([k, K]) =>
-          `<button data-type="${k}"${d.type === k ? ' class="on"' : ''}>${K.label}</button>`).join('')}</div>
+        <div class="seg plain" role="group" aria-label="What to do">${GROUPS.map(([label], i) => `<button data-group="${i}">${label}</button>`).join('')}</div>
+      </div>
+      <div class="pal-row">
+        <div class="seg plain kinds" role="group" aria-label="Kind of street">${GROUPS.flatMap(([, ks]) => ks).map((k) =>
+          `<button data-type="${k}">${kindOf(k).label}</button>`).join('')}</div>
       </div>
       <div class="pal-row">
         <div class="pal-stats" data-stats></div>
@@ -250,10 +276,17 @@ export class StreetEditor {
         d.type = b.dataset.type;
         const group = (t) => (STRETCH_TYPES.has(t) ? 'stretch' : POINT_TYPES.has(t) ? 'point' : 'street');
         if (group(was) !== group(d.type)) { this.snapshot(); d.points = STRETCH_TYPES.has(d.type) ? d.points.slice(0, 2) : POINT_TYPES.has(d.type) ? d.points.slice(0, 1) : []; this.renderMarkers(); }
-        pal.querySelectorAll('[data-type]').forEach((x) => x.classList.toggle('on', x === b));
+        showKinds();
         this.update();
       };
     });
+    const showKinds = () => {
+      const g = GROUPS.findIndex(([, ks]) => ks.includes(d.type));
+      pal.querySelectorAll('[data-group]').forEach((x) => x.classList.toggle('on', Number(x.dataset.group) === g));
+      pal.querySelectorAll('[data-type]').forEach((x) => { x.hidden = !GROUPS[g][1].includes(x.dataset.type); x.classList.toggle('on', x.dataset.type === d.type); });
+    };
+    pal.querySelectorAll('[data-group]').forEach((b) => { b.onclick = () => { if (!b.classList.contains('on')) q(`[data-type="${GROUPS[b.dataset.group][1][0]}"]`).click(); }; });
+    showKinds();
     const details = (open) => {
       q('[data-details]').hidden = !open;
       q('[data-act="details"]').setAttribute('aria-expanded', String(open));
@@ -288,26 +321,27 @@ export class StreetEditor {
     const ln = q('[data-lane]');
     const opts = d.type === 'buslane' ? [['way', WAYS, 'Which way'], ['lane', LANES, 'Which lane'], ['hours', HOURS, 'When']]
       : d.type === 'bikelane' ? [['way', WAYS, 'Which way'], ['bike', BIKES, 'Kind of lane'], ...(d.bike === 'protected' ? [['take', TAKES, 'Lane it takes']] : [])]
-        : d.type === 'carfree' ? [['who', WHO, 'Street for']] : [];
+        : d.type === 'carfree' ? [['who', WHO, 'Street for']] : d.type === 'oneway' ? [['dir', DIRS, 'Which way traffic runs']]
+          : d.type === 'speed' ? [['kmh', KMH, 'Speed limit']] : [];
     ln.hidden = !opts.length;
     if (!ln.hidden) {
       const seg = (key, choices, label) => `<div class="seg plain" role="group" aria-label="${label}">${choices.map(([v, t]) =>
         `<button data-${key}="${v}"${(d[key] ?? choices[0][0]) === v ? ' class="on"' : ''}>${t}</button>`).join('')}</div>`;
       ln.innerHTML = opts.map(([key, choices, label]) => seg(key, choices, label)).join(' ');
       for (const [key] of opts) {
-        ln.querySelectorAll(`[data-${key}]`).forEach((b) => { b.onclick = () => { d[key] = b.dataset[key]; this.update(); }; });
+        ln.querySelectorAll(`[data-${key}]`).forEach((b) => { b.onclick = () => { d[key] = key === 'kmh' ? Number(b.dataset[key]) : b.dataset[key]; this.update(); }; });
       }
     }
     q('[data-hint]').textContent = d.type === 'bikepark' ? `Click a station (within ${BIKE_PARK.stationM} m) for a bike station riders can leave their bikes at, or anywhere else for racks.`
       : d.type === 'grade' ? 'Click a junction with traffic signals, then choose the road that goes under it (or over): its traffic no longer stops there.'
       : d.type === 'ramp' ? `Lay the ramp from where its traffic comes from to where it goes: it may join a highway partway along (within ${SNAP_M} m), running the way the highway's traffic does. Or click once where a highway crosses a road and choose Diamond or Parclo for a whole interchange.`
-      : widen ? `Click two points on one road (within ${SNAP_M} m of it): ${{ widen: 'the stretch between them gets a lane more each way', buslane: 'the stretch between them gets a bus lane', transit: 'the stretch between them becomes transit-only', priority: 'the signals between them give buses and streetcars priority', bikelane: 'the stretch between them gets a bike lane', carfree: 'the stretch between them is closed to cars' }[d.type]}. A third click moves the far end; drag a point to move it.`
+      : widen ? `Click two points on one road (within ${SNAP_M} m of it): ${{ widen: 'the stretch between them gets a lane more each way', buslane: 'the stretch between them gets a bus lane', transit: 'the stretch between them becomes transit-only', priority: 'the signals between them give buses and streetcars priority', bikelane: 'the stretch between them gets a bike lane', carfree: 'the stretch between them is closed to cars', oneway: 'the stretch between them runs one way (or two-way again)', speed: 'the stretch between them gets the speed limit you choose', calm: 'the stretch between them gets humps and narrower lanes' }[d.type]}. A third click moves the far end; drag a point to move it.`
       : `Click the map to lay the street. A point within ${SNAP_M} m of a junction joins it (filled). Drag a point to move it, right-click to remove it, click the street to add one there.`;
     q('[data-stats]').innerHTML = d.type === 'bikepark' ? (ev.at ? `<b>${ev.station ? `${esc(ev.name)} station` : 'Racks'}</b> · ${ev.spaces}${ev.more ? ' more' : ''} spaces · <b>${money(ev.cost)}</b> · <b>${days(ev.days)}</b> to build${this.hooks.team?.(ev.cost, ev.days) ?? ''}` : 'Click a station, or a place.')
       : d.type === 'grade' ? (ev.through ? `<b>${esc(ev.through)}</b> through · <b>${money(ev.cost)}</b> · about <b>${days(ev.days)}</b> to build${this.hooks.team?.(ev.cost, ev.days) ?? ''}` : 'Click a signalled junction.')
       : ev.ll.length >= 2 && (!widen || ev.edges.length)
       ? `${widen ? `<b>${esc(ev.name)}</b> · ` : ''}<b>${ev.lengthKm.toFixed(2)} km</b> · <b>${money(ev.cost)}</b> · about <b>${days(ev.days)}</b> to build${this.hooks.team?.(ev.cost, ev.days) ?? ''}`
-      : widen ? 'Click a road where the stretch starts.' : 'Click the map to start the street.';
+      : widen ? (d.points.length ? 'Click the same road where the stretch ends.' : 'Click a road where the stretch starts.') : 'Click the map to start the street.';
     q('[data-rows]').innerHTML = ev.ll.length >= 2 || (d.type === 'bikepark' && ev.at) ? streetRows(d, ev).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('') : '';
     q('[data-note]').textContent = kindOf(d.type).note;
     const err = q('[data-error]');
@@ -315,7 +349,7 @@ export class StreetEditor {
     err.hidden = !problems.length;
     err.textContent = problems.join(' · ');
     q('[data-act="save"]').disabled = d.type === 'grade' ? !ev.through : d.type === 'bikepark' ? !ev.at || ev.problems.length > 0
-      : ev.ll.length < 2 || (widen && !ev.edges.length) || ((d.type === 'buslane' || d.type === 'bikelane') && !ev.ways.length);
+      : ev.ll.length < 2 || (widen && !ev.edges.length) || (d.type === 'oneway' && !ev.ways.length) || ((d.type === 'buslane' || d.type === 'bikelane') && !ev.ways.length);
     q('[data-act="undo"]').disabled = !this.history.length;
   }
 

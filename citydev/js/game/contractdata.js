@@ -184,6 +184,12 @@ export const STANDING = {
     bikeParking: { drivers: -0.4, community: 0.5 },
     painted: { drivers: -0.1, community: 0.3 },
     carfree: { drivers: -3, community: 1.5 },
+    // (M7 stage 4) A street made one-way carries drivers better and is worse to live on, and the reverse when it is made
+    // two-way again; a lower limit, per 10 km/h (raised again, the reverse); traffic calming.
+    oneway: { drivers: 0.3, community: -0.3 },
+    twoway: { drivers: -0.3, community: 0.3 },
+    speed: { drivers: -0.4, community: 0.3 },
+    calm: { drivers: -0.4, community: 0.5 },
     max: 8,
   },
   slotsPer: 3, // one more contract slot for each this many completed…

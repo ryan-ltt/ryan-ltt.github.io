@@ -38,9 +38,9 @@ import { addPlanLayers, PLAN_LAYER, PLAN_STATIONS, setPlans } from './map/railpl
 import { evaluatePlan, GRADE_LABEL, GRADES, lineEnds, planContext, planEnds, planName, RailPlans, reversePlan } from './game/railplan.js';
 import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.js';
 import { showStreet, StreetEditor, streetChip, streetName } from './ui/streettool.js';
-import { baseReady, bikeParksForSim, clearableKm, evaluateStreetPlan, NOT_STREETS, linkReached, waysLine, loadBaseStreets, setBikeParkStations, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
+import { baseReady, bikeParksForSim, clearableKm, evaluateStreetPlan, NOT_STREETS, linkReached, waysLine, loadBaseStreets, setBikeParkStations, setTransitWays, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
 import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
-import { addLaneLayers, drawLanes, setBusLanes, setOwnLanes, setWidened } from './map/lanes.js';
+import { addLaneLayers, drawLanes, setOwnLanes, setStreetChanges } from './map/lanes.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
@@ -1184,6 +1184,7 @@ async function boot() {
   // An open street keeps the joins it opened with (a widening, its stretch); a plan joins the streets open now.
   const streetEval = (p) => {
     const ev = evaluateStreetPlan(p, openedPlans().filter((q) => !p.opened || q.opened.seq < p.opened.seq));
+    if (p.opened && p.type === 'oneway') Object.assign(ev, { ways: p.opened.ways, contraKm: p.opened.contraKm, lines: p.opened.lines }); // (the lines that ran there then)
     return p.opened ? { ...ev, joins: p.opened.joins ?? ev.joins, edges: p.opened.edges ?? ev.edges, problems: [] } : ev;
   };
   // (editing: the plan being edited, drawn by the editor instead)
@@ -1192,8 +1193,7 @@ async function boot() {
     const list = streetPlans().filter((p) => p.id !== editing && !(p.project && !p.project.built) && !(p.opened && NOT_STREETS.has(p.type))).map((p) => ({
       id: p.id, type: NOT_STREETS.has(p.type) ? 'arterial' : p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId }));
     setStreets(map, list);
-    setWidened(map, openedPlans().filter((p) => p.type === 'widen').map((p) => ({ edges: p.opened.edges, type: 'widen' })));
-    setBusLanes(map, streetsForSim(openedPlans().filter((p) => ['buslane', 'transit', 'bikelane', 'carfree'].includes(p.type))));
+    setStreetChanges(map, streetsForSim(openedPlans().filter((p) => NOT_STREETS.has(p.type) && !['grade', 'priority', 'bikepark'].includes(p.type))));
     setOwnLanes(map, list.filter((s) => s.state === 'open'));
   };
   // The worker's street graph, the lots' streets, and the traffic overlay's geometry follow your open streets.
@@ -2224,7 +2224,8 @@ async function boot() {
           const open = () => {
             planEvals.delete(p.id);
             const ev = evalOf(p);
-            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'widen' || p.type === 'transit' || p.type === 'priority' || p.type === 'carfree' ? { edges: ev.edges }
+            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'widen' || p.type === 'transit' || p.type === 'priority' || p.type === 'carfree' || p.type === 'speed' || p.type === 'calm' ? { edges: ev.edges }
+              : p.type === 'oneway' ? { ways: ev.ways, contraKm: ev.contraKm, lines: ev.lines }
               : p.type === 'buslane' || p.type === 'bikelane' ? { ways: ev.ways } : p.type === 'grade' ? { through: ev.through }
               : p.type === 'bikepark' ? { at: ev.at, station: ev.station } : { joins: ev.joins }) };
             plans.save();
@@ -2234,8 +2235,9 @@ async function boot() {
             // Street space taken for transit: Drivers & freight lose standing, the community gains (STANDING.lanes).
             const L = STANDING.lanes;
             const per = p.type === 'buslane' ? L[p.lane === 'parking' ? 'parking' : 'buslane']
-              : p.type === 'bikelane' ? L[p.bike !== 'protected' ? 'painted' : p.take === 'parking' ? 'bikeParking' : 'diet'] : L[p.type];
-            const km = p.type === 'buslane' || p.type === 'bikelane' ? ev.laneKm : ev.lengthKm;
+              : p.type === 'bikelane' ? L[p.bike !== 'protected' ? 'painted' : p.take === 'parking' ? 'bikeParking' : 'diet']
+                : p.type === 'oneway' && p.dir === 'two' ? L.twoway : L[p.type];
+            const km = p.type === 'buslane' || p.type === 'bikelane' ? ev.laneKm : p.type === 'speed' ? ev.slowed : ev.lengthKm;
             if (per) for (const [who, d] of Object.entries(per)) contracts.adjust(who, Math.max(-L.max, Math.min(L.max, Math.round(d * km * 10) / 10)), `${titleOf(p)} on ${ev.name}`);
             contracts.note(p.type === 'buslane' ? `${titleOf(p)} is open: buses on ${ev.name} have their own lane there${p.hours === 'rush' ? ' in the weekday rush hours' : ''}.`
               : p.type === 'transit' ? `${titleOf(p)} is open: ${ev.name} is transit-only there, and through traffic goes elsewhere.`
@@ -2243,6 +2245,9 @@ async function boot() {
               : p.type === 'bikelane' ? `${titleOf(p)} is open: ${ev.name} has a ${p.bike === 'protected' ? 'protected' : 'painted'} bike lane there${p.bike === 'protected' && p.take !== 'parking' ? ', in what was a traffic lane' : ''}.`
               : p.type === 'carfree' ? `${titleOf(p)} is open: ${ev.name} is ${p.who === 'bike' ? 'a cycling street' : 'a pedestrian street'} there, and cars go around.`
               : p.type === 'bikepark' ? `${titleOf(p)} is open: ${ev.station ? `riders can cycle to ${ev.name} and leave their bikes there` : 'cyclists have somewhere to lock up there'}.`
+              : p.type === 'oneway' ? `${titleOf(p)} is done: ${ev.name} runs ${p.dir === 'two' ? 'both ways' : 'one way'} there${ev.contraKm ? `, with a contraflow lane for ${ev.lines.join(', ')}` : ''}.`
+              : p.type === 'speed' ? `${titleOf(p)} is in force: ${p.kmh ?? 30} km/h on ${ev.name}.`
+              : p.type === 'calm' ? `${titleOf(p)} is done: traffic on ${ev.name} goes slower there, and through traffic finds other roads.`
               : p.type === 'widen' ? `${titleOf(p)} is finished: ${ev.name} has a lane more each way there.`
               : p.type === 'grade' ? `${titleOf(p)} is finished: ${ev.through} runs under ${ev.cross.join(' and ')} without stopping.`
               : p.type === 'path' ? `${titleOf(p)} is open: people walk and cycle along it.`
@@ -3424,6 +3429,11 @@ async function boot() {
       faresPanel.draw();
     } else if (m.type === 'network') {
       movers?.setNetwork(m);
+    } else if (m.type === 'transitWays') {
+      const names = new Map();
+      const nameOf = (id) => { if (!names.has(id)) names.set(id, vehicleLine(id)?.name ?? id); return names.get(id); };
+      setTransitWays(m.ways.map(([w, ids, rail]) => [w, ids.map(nameOf), rail]));
+      for (const p of plans.plans) if (p.type === 'oneway' && !p.opened) planEvals.delete(p.id);
     } else if (m.type === 'trafficEdges') {
       traffic?.reset(m.edges, m.playerFrom, m.playerGeom);
     } else if (m.type === 'signals') {

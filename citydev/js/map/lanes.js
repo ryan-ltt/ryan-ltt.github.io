@@ -6,15 +6,16 @@
 // Where a street's layout changes partway along, the two layouts blend into each other. Junctions are drawn whole: the road surface between the streets' mouths, curb corners rounded, sidewalks around
 // the corners, and crosswalks where there are signals (signals.json, mid-block crossings too). Streetcar and LRT track
 // at street level (streettrack.json) is drawn rail by rail on its bed, with platforms at the stops that have them.
-// Streets you build are drawn from their kind (playerstreets.js); roads you widened, with their new lanes.
+// Streets you build are drawn from their kind (playerstreets.js); streets you changed (widened, bus and bike lanes,
+// one-way, slower), as they are now: arrows down one-way streets, humps and new speed limits on those you slowed.
 //
 // Widths and offsets are metres, turned into pixels by zoom (MapLibre draws 512-pixel tiles), so the lanes keep their
 // real size as the map zooms. Offsets are to the right of a street's a→b direction, where its forward lanes run.
 
 import { setTrackLines } from './layers.js';
-import { widenedLanes, widenEdge } from '../sim/playerstreets.js';
+import { applyRules, RULE_FIELDS } from '../sim/playerstreets.js';
 import { drawnLanes, laneState } from '../sim/buslanes.js';
-import { edgeSection, section, VERGE_M, WALK_M } from './section.js';
+import { edgeSection, LANE_M, section, VERGE_M, WALK_M } from './section.js';
 
 export const LANES_MIN_Z = 16;
 const TRIM_M = 9; // lane lines stop short of a junction (your streets; the city's stop at the crossing road's curb)
@@ -27,6 +28,9 @@ const SEAM_M = 10; // where a street's layout changes partway along, the two are
 const MEDIAN_M = 45; // a road's two halves (one-way, same name, opposite ways) within this are one divided road
 const KX = 111320 * Math.cos((43.7 * Math.PI) / 180); // metres per degree of longitude here (latitude: 111132)
 const CELL = 0.004;
+const ARROW_EVERY_M = 70; // along a one-way street
+const HUMP_EVERY_M = 80; // along a street with traffic calming
+const HUMP_M = 3.5; // a hump's length along the street
 const MAX_EDGES = 6000; // in view at once (a dense downtown view at zoom 16 is about 3,000)
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -39,6 +43,7 @@ export const LANE_COLOURS = {
   walk: '#ece3d4', asphalt: '#c8bfae', park: '#b8af9d', bus: '#df9286', bike: '#8cc091', offpeak: '#bfb6a5',
   line: '#fbf9f4', centre: '#e2b43c', plaza: '#dcc49c',
   trackbed: '#bdb4a3', lrtbed: '#aaa294', rail: '#8a8377', platform: '#e6ddcc', platedge: '#e8c14a',
+  hump: '#e0c48e', limit: '#3b2f23', limitHalo: '#fffaf1',
 };
 
 export function addLaneLayers(map, before) {
@@ -75,6 +80,11 @@ export function addLaneLayers(map, before) {
     'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.25, 17, 0.5], 'line-dasharray': [1.5, 1] });
   layer('lanes-cross', ['==', ['get', 't'], 'cross'], { 'line-color': LANE_COLOURS.line, 'line-width': px('w'),
     'line-dasharray': [0.2, 0.2] }); // (zebra bars 0.6 m wide, the width of the crosswalk 3 m)
+  fill('hump', LANE_COLOURS.hump); // (across the street)
+  layer('lanes-mark', ['==', ['get', 't'], 'mark'], { 'line-color': LANE_COLOURS.line, 'line-width': px('w') });
+  map.addLayer({ id: 'lanes-limit', type: 'symbol', source: 'lanes', minzoom: LANES_MIN_Z + 0.5, filter: ['==', ['get', 't'], 'limit'],
+    layout: { 'text-field': ['get', 'c'], 'text-font': ['Noto Sans Bold'], 'text-size': 13 },
+    paint: { 'text-color': LANE_COLOURS.limit, 'text-halo-color': LANE_COLOURS.limitHalo, 'text-halo-width': 1.5 } }, before);
   fill('platform', LANE_COLOURS.platform);
   fill('platedge', LANE_COLOURS.platedge);
   fill('rail', LANE_COLOURS.rail);
@@ -92,22 +102,16 @@ async function breathe() {
 // The city's streets, indexed by cell once loaded.
 let data = null;
 let raw = null;
-let widened = new Map(); // city edge → lanes each way it gained (widenings open)
-let busPlans = []; // your bus lanes and transit-only streets open (buslanes.js laneState's list)
+let changes = []; // your open plans that change the city's streets, in order (streetsForSim's: playerstreets.js applyRules, buslanes.js laneState)
 function load() {
   raw ??= Promise.all(['streets', 'signals', 'streettrack'].map((n) => fetch(`data/toronto/${n}.json`).then((r) => r.json())));
   data ??= raw.then(async ([s0, signalsData, trackData]) => {
-    // (widened roads: their lane fields with the new lanes, the junctions shaped around them)
+    // (widened, one-way and slower streets: their fields as they are now, the junctions shaped around them)
     // (and bus lanes, the city's and yours: red, a lane added where one takes the parking)
-    const st = laneState(s0.edges, busPlans);
-    const s = widened.size || st.n ? { ...s0, edges: { ...s0.edges } } : s0;
-    if (widened.size || st.n) for (const f of ['lanes', 'cap', 'lanesF', 'lanesB', 'busF', 'busB', 'curb', 'bike', 'bikeSide']) if (s0.edges[f]) s.edges[f] = Array.from(s0.edges[f]);
-    if (widened.size) {
-      for (const [k, extra] of widened) {
-        const row = widenEdge(s0.edges, k, extra);
-        if (row) for (const [f, v] of Object.entries(row)) s.edges[f][k] = v;
-      }
-    }
+    const s = { ...s0, edges: { ...s0.edges } };
+    for (const f of [...RULE_FIELDS, 'bike', 'bikeSide']) if (s0.edges[f]) s.edges[f] = Array.from(s0.edges[f]);
+    applyRules(s.edges, changes);
+    const st = laneState(s.edges, changes);
     if (st.n) {
       const X = s.edges;
       X.carfree = st.carfree;
@@ -125,7 +129,7 @@ function load() {
           if (!st.bike[i] || !X.bike) continue;
           X.bike[k] = Math.max(X.bike[k], st.bike[i]);
           if (X.bikeSide) X.bikeSide[k] |= side;
-          if (st.diet[i]) X[f][k] = Math.max(1, X[f][k] - 1);
+          if (st.diet[i] && X[f][k]) X[f][k] = Math.max(1, X[f][k] - 1);
           if (st.bikePark[i] && X.curb) X.curb[k] &= side === 1 ? ~3 : ~12;
         }
       }
@@ -159,6 +163,8 @@ function load() {
     // Divided roads (Spadina, University): each half is its own one-way edge, or near a junction a one-way piece
     // runs beside the two-way street (a turn lane, a streetcar platform). The side facing the other half is the
     // median: no sidewalk, parking or bike lane there, and the median itself filled in.
+    // (by the city's own one-way halves: a median stays when you turn one)
+    const oneway = s0.edges.oneway;
     const medSide = new Uint8Array(E.a.length);
     const medGap = new Float32Array(E.a.length);
     for (let k = 0; k < E.a.length; k++) {
@@ -170,13 +176,13 @@ function load() {
       const cy = Math.floor(m[1] / CELL);
       for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) {
         for (const o of cells.get(`${i},${j}`) ?? []) {
-          if (o === k || !lines[o] || E.name[o] !== E.name[k] || (!E.oneway[k] && !E.oneway[o])) continue;
+          if (o === k || !lines[o] || E.name[o] !== E.name[k] || (!oneway[k] && !oneway[o])) continue;
           const [p, v] = nearest(lines[o], m);
           const dx = (p[0] - m[0]) * KX;
           const dy = (p[1] - m[1]) * 111132;
           const d = Math.hypot(dx, dy);
           const dot = u[0] * v[0] + u[1] * v[1];
-          if (d < 2 || d > MEDIAN_M || (E.oneway[k] && E.oneway[o] ? dot > -0.7 : Math.abs(dot) < 0.7)) continue;
+          if (d < 2 || d > MEDIAN_M || (oneway[k] && oneway[o] ? dot > -0.7 : Math.abs(dot) < 0.7)) continue;
           const across = Math.abs(dx * u[1] - dy * u[0]); // (perpendicular to this half)
           if (across < 0.8 * d) continue;
           if (!best || d < best.d) best = { d, side: dx * u[1] - dy * u[0] > 0 ? 1 : 2 };
@@ -188,7 +194,7 @@ function load() {
     E.medGap = medGap;
     const J = await junctions(s, E, lines, deg, signalsData, cells);
     const T = trackIndex(trackData);
-    return { s, E, lines, cells, deg, ...J, T, strips: new Map() };
+    return { s, E, lines, cells, deg, ...J, T, strips: new Map(), motorway: s.classes.indexOf('motorway') };
   });
   return data;
 }
@@ -672,8 +678,10 @@ function collect(lists) {
       else by.set(what, [coordinates]);
     }
   }
-  return [...by].map(([what, coordinates]) => ({ type: 'Feature', properties: JSON.parse(what),
-    geometry: { type: what === JUNCTION ? 'MultiPolygon' : 'MultiLineString', coordinates } }));
+  return [...by].map(([what, coordinates]) => {
+    const properties = JSON.parse(what);
+    return { type: 'Feature', properties, geometry: { type: what === JUNCTION ? 'MultiPolygon' : properties.t === 'limit' ? 'MultiPoint' : 'MultiLineString', coordinates } };
+  });
 }
 
 // The lanes of the streets in view, drawn again after a move past what is drawn, or when your streets change.
@@ -686,7 +694,7 @@ export async function drawLanes(map) {
     return;
   }
   const from = load();
-  const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, T, strips } = await from;
+  const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, T, strips, motorway } = await from;
   if (from !== data) return; // (your streets changed meanwhile: drawn again by that)
   if (handed !== map) { setTrackLines(map, T.covered); handed = map; }
   if (map.getZoom() < LANES_MIN_Z) return; // (moved out while they loaded)
@@ -730,6 +738,41 @@ export async function drawLanes(map) {
       line(p.t, g, p.o, p.w);
     }
   };
+  // What is painted on street k between m0 and m1 metres along it (clear of its junctions): arrows down each lane of a
+  // one-way street (not the halves of a divided road), humps, a new speed limit.
+  const paint = (k, m0, m1) => {
+    const calm = E.calm?.[k];
+    const slower = E.kmh0 && E.kmh[k] < E.kmh0[k];
+    const arrows = E.oneway[k] && !E.medSide[k] && E.cls[k] !== motorway;
+    if (m1 - m0 < 8 || !(calm || slower || arrows)) return;
+    const d = edgeSection(E, k);
+    const road = section(d)[0];
+    // (every so many metres, evenly: the points and which way the street runs there)
+    const spots = (every, shift = 0.5) => {
+      const n = Math.max(1, Math.round((m1 - m0) / every));
+      return Array.from({ length: n }, (_, i) => along(lines[k], m0 + ((i + shift) * (m1 - m0)) / n));
+    };
+    if (calm) for (const [p, u] of spots(HUMP_EVERY_M)) line('hump', [road.o - road.w / 2, road.o + road.w / 2].map((o) => toLL([u[1] * o, -u[0] * o], p)), 0, HUMP_M);
+    if (arrows) {
+      const back = E.oneway[k] === 2;
+      const cars = back ? d.b - d.busB : d.f - d.busF;
+      const two = d.f > 0 && d.b > 0; // (a contraflow lane beside)
+      for (const [p, u0] of spots(ARROW_EVERY_M, 0.25)) {
+        const u = back ? [-u0[0], -u0[1]] : u0;
+        const n = [u[1], -u[0]]; // to its right
+        for (let i = 0; i < cars; i++) {
+          const o = (two ? i + 0.5 : i + 0.5 - (back ? d.b : d.f) / 2) * LANE_M + (back ? -d.shift : d.shift);
+          const at = (x, y) => toLL([n[0] * (o + x) + u[0] * y, n[1] * (o + x) + u[1] * y], p);
+          line('mark', [at(0, -1.8), at(0, 1.6)], 0, 0.22);
+          line('mark', [at(-0.7, 0.5), at(0, 1.8), at(0.7, 0.5)], 0, 0.22);
+        }
+      }
+    }
+    // (the limit halfway, or between two humps)
+    const humps = calm ? Math.max(1, Math.round((m1 - m0) / HUMP_EVERY_M)) : 0;
+    const half = humps % 2 ? (humps > 1 ? 0.5 + 0.5 / humps : 0.25) : 0.5;
+    if (slower && m1 - m0 > 30) features.push([JSON.stringify({ t: 'limit', c: String(E.kmh[k]) }), cm(along(lines[k], m0 + half * (m1 - m0))[0])]);
+  };
   let n = 0;
   const all = [];
   for (const k of ks) {
@@ -748,6 +791,7 @@ export async function drawLanes(map) {
       Math.max(trims[4 * k + 3], sb), Math.max(stops[2 * k], trims[4 * k], trims[4 * k + 1], sa),
       Math.max(stops[2 * k + 1], trims[4 * k + 2], trims[4 * k + 3], sb), sa, sb],
     E.len[k] < INSIDE_M && (deg[a] > 2 || deg[bb] > 2));
+    if (E.len[k] >= INSIDE_M) paint(k, Math.max(stops[2 * k], sa) + 4, E.len[k] - Math.max(stops[2 * k + 1], sb) - 4);
   }
   for (const sh of shapes) {
     if (sh.features) { all.push(sh.features); continue; }
@@ -781,19 +825,11 @@ export async function drawLanes(map) {
   pending = null;
 }
 
-// Roads you widened ([{edges, type: 'widen'}]): drawn again with their lanes (and junctions) if they changed.
-export function setWidened(map, list) {
-  const next = widenedLanes(list);
-  if (JSON.stringify([...next]) === JSON.stringify([...widened])) return;
-  widened = next;
-  data = null;
-  drawLanes(map);
-}
-
-// Your bus lanes and transit-only streets open (streetsForSim's {type: 'buslane' | 'transit', …}): drawn again if they changed.
-export function setBusLanes(map, list) {
-  if (JSON.stringify(list) === JSON.stringify(busPlans)) return;
-  busPlans = list;
+// Your open plans that change the city's streets (streetsForSim's, in the order they opened): drawn again, junctions
+// too, if they changed.
+export function setStreetChanges(map, list) {
+  if (JSON.stringify(list) === JSON.stringify(changes)) return;
+  changes = list;
   data = null;
   drawLanes(map);
 }

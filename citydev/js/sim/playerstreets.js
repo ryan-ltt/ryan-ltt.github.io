@@ -40,13 +40,6 @@ export const WIDEN = {
 };
 export const MAX_LANES = 6;
 
-// The lanes a widened city edge gains, by edge: widenings [{edges}] in any order (each adds one where it can).
-export function widenedLanes(list) {
-  const out = new Map();
-  for (const s of list) if (s.type === 'widen') for (const k of s.edges ?? []) out.set(k, (out.get(k) ?? 0) + 1);
-  return out;
-}
-
 // A city edge's fields with `extra` lanes each way (E: streets.json's edges, as arrays or typed arrays).
 export function widenEdge(E, k, extra) {
   const lanes = Math.min(MAX_LANES, E.lanes[k] + extra);
@@ -54,10 +47,78 @@ export function widenEdge(E, k, extra) {
   if (add <= 0) return null;
   const row = { lanes, cap: Math.round((E.cap[k] * lanes) / Math.max(1, E.lanes[k])) };
   if (E.lanesF) {
-    row.lanesF = E.lanesF[k] + add;
-    row.lanesB = E.lanesB[k] ? E.lanesB[k] + add : 0;
+    row.lanesF = E.oneway[k] === 2 ? E.lanesF[k] : E.lanesF[k] + add; // (not a contraflow bus lane)
+    row.lanesB = E.oneway[k] === 1 || !E.lanesB[k] ? E.lanesB[k] : E.lanesB[k] + add;
   }
   return row;
+}
+
+// Street rules (M7 stage 4): one-way conversions, speed limits and traffic calming on city streets, and widenings, which
+// change the same fields. A one-way street's `oneway` is 1 (along a->b, as the city's are) or 2 (b->a, of yours).
+export const CALM = { kmh: 30, cap: 0.85 };
+export const RULE_FIELDS = ['oneway', 'lanes', 'cap', 'lanesF', 'lanesB', 'busF', 'busB', 'centre', 'curb', 'kmh']; // of streets.json's edges, those they change
+const RULES = new Set(['widen', 'oneway', 'speed', 'calm']);
+export const mayDrive = (oneway, fwd) => !oneway || (oneway === 1) === !!fwd; // cars, along a->b (fwd) or against
+
+// City edge k made one-way (f: 1 along a->b, 0 against) or two-way (f: 2), in E; contra: with a lane the other way for
+// buses and streetcars (E.contra). Its lanes (a centre turn lane too) go the new way; a street with one lane in all
+// makes the second of a lane of its parking. Where streetcars run against it (contra 2) their whole half of the street is
+// theirs, as their tracks run along its middle. False, and nothing changed, if it has neither.
+export function turnEdge(E, k, f, contra = 0) {
+  const per = E.cap[k] / Math.max(1, E.lanes[k]);
+  let total = E.lanesF[k] + E.lanesB[k] + (E.centre[k] ? 1 : 0);
+  if (total < 2 && (f === 2 || contra)) {
+    const curb = E.curb?.[k] ?? 10;
+    if (!curb) return false;
+    if (E.curb) E.curb[k] = curb >> 2 ? curb & 3 : 0;
+    total = 2;
+  }
+  const was = E.oneway[k];
+  const middle = (f1, b1) => (f1 && b1 ? (f1 - b1) / 2 : 0); // of the lanes, right of the street's line as they are drawn (section.js)
+  const at = middle(E.lanesF[k], E.lanesB[k]) + E.shift[k];
+  const own = contra === 2 ? Math.floor(total / 2) : contra ? 1 : 0;
+  const cars = total - own;
+  const [F, B] = f === 2 ? [Math.ceil(total / 2), Math.floor(total / 2)] : f ? [cars, own] : [own, cars];
+  // (a bus lane drawn there stays where traffic still runs its way)
+  E.busF[k] = f === 0 ? F : mayDrive(was, 1) ? Math.min(E.busF[k], F) : 0;
+  E.busB[k] = f === 1 ? B : mayDrive(was, 0) ? Math.min(E.busB[k], B) : 0;
+  E.shift[k] = at - middle(F, B); // (the road stays where it is)
+  E.lanesF[k] = F;
+  E.lanesB[k] = B;
+  E.centre[k] = 0;
+  E.lanes[k] = Math.max(f === 0 ? 0 : F, f === 1 ? 0 : B);
+  E.cap[k] = Math.round(per * E.lanes[k]);
+  E.oneway[k] = f === 2 ? 0 : f ? 1 : 2;
+  E.contra[k] = contra ? 1 : 0;
+  return true;
+}
+
+// Your rules put on the city's edges (E's fields, changed in place: pass copies), in the order they opened. Adds kmh0
+// (the city's limit), calm (1: traffic calming), contra (1: a contraflow bus lane) and shift (lanes' widths the drawn lanes
+// move right, so the road stays put) if any but widenings are there.
+// n: how many edges are the city's.
+export function applyRules(E, list, n = E.a.length) {
+  const rules = list.filter((s) => RULES.has(s.type));
+  if (rules.some((s) => s.type !== 'widen')) {
+    E.kmh0 = Array.from(E.kmh);
+    E.calm = new Array(E.a.length).fill(0);
+    E.contra = new Array(E.a.length).fill(0);
+    E.shift = new Array(E.a.length).fill(0);
+  }
+  for (const s of rules) {
+    if (s.type === 'oneway') { for (const [k, f, contra] of s.ways) if (k < n) turnEdge(E, k, f, contra); continue; }
+    for (const k of s.edges) {
+      if (k >= n) continue;
+      if (s.type === 'widen') for (const [f, v] of Object.entries(widenEdge(E, k, 1) ?? {})) E[f][k] = v;
+      else if (s.type === 'speed') E.kmh[k] = s.kmh;
+      else if (!E.calm[k]) {
+        E.calm[k] = 1;
+        E.kmh[k] = Math.min(E.kmh[k], CALM.kmh);
+        E.cap[k] = Math.round(E.cap[k] * CALM.cap);
+      }
+    }
+  }
+  return rules.length > 0;
 }
 
 const KX = 111320 * Math.cos((43.7 * Math.PI) / 180);
@@ -89,7 +150,7 @@ export function edgeCoords(g, k) {
 // start (`playerFrom`), the city street each edge is (a piece of) (`origin`, -1 for yours), and the street, the city's
 // or yours, that each piece is of (`whole`, -1 for one not split).
 // Plans of kind 'street' that build no street of their own.
-const NOT_BUILT = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree']);
+const NOT_BUILT = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'oneway', 'speed', 'calm']);
 
 export function withPlayerStreets(base, list) {
   const B = base.edges;
@@ -102,11 +163,8 @@ export function withPlayerStreets(base, list) {
   }
   const nodes = base.nodes.slice();
   const edges = Object.fromEntries(Object.keys(B).map((f) => [f, Array.from(B[f])]));
-  // Widenings first: the pieces of a city street that a junction of yours splits keep its lanes.
-  for (const [k, extra] of widenedLanes(list)) {
-    const row = k < cityEdges ? widenEdge(B, k, extra) : null;
-    if (row) for (const [f, v] of Object.entries(row)) edges[f][k] = v;
-  }
+  // The rules first: the pieces of a city street that a junction of yours splits keep them.
+  applyRules(edges, list, cityEdges);
   const geom = base.geom.slice();
   const names = base.names.slice();
   const nameAt = new Map(names.map((n, i) => [n, i]));
@@ -156,7 +214,7 @@ export function withPlayerStreets(base, list) {
     return node;
   };
   for (const s of list) {
-    if (NOT_BUILT.has(s.type)) continue; // (widenings above; grade separations, bus lanes and priority: the signals' and lanes')
+    if (NOT_BUILT.has(s.type)) continue; // (rules above; grade separations, bus lanes and priority: the signals' and lanes')
     const K = STREET_KINDS[s.type] ?? STREET_KINDS.local;
     const cls = base.classes.indexOf(K.cls);
     const name = nameOf(s.name);

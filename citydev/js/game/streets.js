@@ -7,7 +7,7 @@
 // playerstreets.js), else it is a new corner or dead end. Once open, the joins are fixed on the plan (`plan.opened =
 // {seq, joins}`), so the graph is the same each time the game loads.
 
-import { edgeJoin, edgeJoins, MAX_LANES, STREET_KINDS, WIDEN } from '../sim/playerstreets.js';
+import { applyRules, edgeJoin, edgeJoins, MAX_LANES, mayDrive, RULE_FIELDS, STREET_KINDS, turnEdge, WIDEN, withPlayerStreets } from '../sim/playerstreets.js';
 
 export { MAX_LANES, STREET_KINDS, WIDEN };
 export const SNAP_M = 30; // a point this close to a junction joins it
@@ -62,7 +62,7 @@ function loadBase() {
       if (!nodes.has(key)) nodes.set(key, []);
       nodes.get(key).push([n, lon, lat]);
     }
-    return { nodes, segs, names: s.names, E, classes: s.classes, lines, adj, raw: { nodes: s.nodes } };
+    return { nodes, segs, names: s.names, E, classes: s.classes, lines, adj, raw: s };
   });
   return base;
 }
@@ -90,6 +90,22 @@ const sigReady = Promise.all([fetch('data/toronto/signals.json').then((r) => r.j
   });
   sigNodes = out;
 });
+// The city's edges as they are now: with the rules of your open plans (widenings, one-way streets, limits, calming).
+let edgesKept = null; // {key, E}
+function edgesNow(opened) {
+  if (!baseNow) return null;
+  const list = streetsForSim(opened.filter((p) => p.type === 'widen' || p.type === 'oneway' || p.type === 'speed' || p.type === 'calm'));
+  if (!list.length) return baseNow.E;
+  const key = JSON.stringify(list);
+  if (edgesKept?.key !== key) {
+    const E = { ...baseNow.E };
+    for (const f of RULE_FIELDS) if (E[f]) E[f] = Array.from(E[f]);
+    applyRules(E, list);
+    edgesKept = { key, E };
+  }
+  return edgesKept.E;
+}
+
 export const baseReady = () => baseNow !== null && sigNodes !== null;
 // The city's streets and signals, once both are loaded.
 export const loadBaseStreets = () => Promise.all([loadBase(), sigReady]).then(([b]) => b);
@@ -332,24 +348,31 @@ function roadStretch(points, ok, what) {
   return { main, fwd, other, ll, name, kA, problems: [] };
 }
 
+// Each way traffic runs along a stretch's blocks (E: the edges now): [[edge, 1 along a->b, 1 from the first point to the
+// second]].
+function trafficWays(st, E) {
+  const out = [];
+  st.main.forEach((k, i) => { for (const f of [st.fwd[i], 1 - st.fwd[i]]) if (mayDrive(E.oneway[k], f)) out.push([k, f, f === st.fwd[i] ? 1 : 0]); });
+  for (const [k, w] of st.other) for (const f of [1, 0]) if (mayDrive(E.oneway[k], f)) out.push([k, f, f ? w : 1 - w]);
+  return out;
+}
+
 // A widening (M7 stage 1 part 2): a plan of kind 'street', type 'widen', whose two points pick the ends of a stretch of
 // one road (any class but local). The stretch runs block by block along that road between them, and on a divided
-// road takes in the other carriageway too. opened: widenings already open ({opened: {edges}}), for the lanes now.
+// road takes in the other carriageway too. E: the city's edges now (edgesNow).
 // {ll (the stretch's line), joins (none), edges, name, cls, lengthKm, laneKm, lanes (most each way now), cost, days,
 // problems, joined}.
-export function evaluateWiden(plan, opened = []) {
+export function evaluateWiden(plan, E) {
   const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], name: '', cls: null, lengthKm: 0, laneKm: 0,
     lanes: 0, cost: 0, days: 0, problems: [], joined: 0 };
   if (!baseNow) return none;
-  const { E, classes } = baseNow;
+  const { classes } = baseNow;
   const st = roadStretch(plan.points, (k) => WIDEN[classes[E.cls[k]]] !== undefined,
     'a road that can be widened (a highway, arterial or collector, not a local street)');
   if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
   const { main, ll, name, kA } = st;
   const edges = new Set([...main, ...st.other.keys()]);
   // Lanes now (the city's and widenings open), what it costs.
-  const extra = new Map();
-  for (const q of opened) for (const k of q.opened?.edges ?? []) extra.set(k, (extra.get(k) ?? 0) + 1);
   let lengthM = 0;
   let laneKm = 0;
   let cost = 0;
@@ -358,7 +381,7 @@ export function evaluateWiden(plan, opened = []) {
   let worst = 'tertiary';
   const order = Object.keys(WIDEN);
   for (const k of edges) {
-    const now = E.lanes[k] + (extra.get(k) ?? 0);
+    const now = E.lanes[k];
     lanes = Math.max(lanes, now);
     if (main.includes(k)) lengthM += E.len[k];
     if (now >= MAX_LANES) { full++; continue; }
@@ -516,20 +539,13 @@ const LANE_ROAD_TEXT = 'a street (not a highway)';
 
 // {ll, joins, edges (the stretch's blocks, both carriageways), ways ([edge, 1 along a->b | 0 against] the lane takes),
 // name, lengthKm, laneKm, cost, days, problems, joined, skipped (blocks left out and why)}. opened: bus lanes open.
-export function evaluateBusLane(plan, opened = []) {
+export function evaluateBusLane(plan, opened, E) {
   const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], ways: [], name: '', lengthKm: 0, laneKm: 0,
     cost: 0, days: 0, problems: [], joined: 0, skipped: [] };
   if (!baseNow) return none;
-  const { E } = baseNow;
   const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
   if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
-  // Each way along each block: [edge, 1 along a->b, 1 from the first point to the second].
-  const all = [];
-  st.main.forEach((k, i) => {
-    if (E.oneway[k]) all.push([k, 1, st.fwd[i]]);
-    else all.push([k, st.fwd[i], 1], [k, 1 - st.fwd[i], 0]);
-  });
-  for (const [k, w] of st.other) all.push([k, 1, w]);
+  const all = trafficWays(st, E);
   const way = plan.way ?? 'both';
   const have = new Set();
   for (const q of opened) for (const [k, f] of q.opened?.ways ?? []) have.add(2 * k + (f ? 0 : 1));
@@ -606,19 +622,13 @@ export const BIKE_PARK = { station: { cost: 1.5e6, days: 14, spaces: 200 }, plac
 let parkStations = []; // [{id, name, lon, lat}] (main.js setBikeParkStations)
 export const setBikeParkStations = (list) => { parkStations = list; };
 
-export function evaluateBikeLane(plan, opened = []) {
+export function evaluateBikeLane(plan, opened, E) {
   const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], ways: [], name: '', lengthKm: 0, laneKm: 0,
     cost: 0, days: 0, problems: [], joined: 0, skipped: [] };
   if (!baseNow) return none;
-  const { E } = baseNow;
   const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
   if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
-  const all = [];
-  st.main.forEach((k, i) => {
-    if (E.oneway[k]) all.push([k, 1, st.fwd[i]]);
-    else all.push([k, st.fwd[i], 1], [k, 1 - st.fwd[i], 0]);
-  });
-  for (const [k, w] of st.other) all.push([k, 1, w]);
+  const all = trafficWays(st, E);
   const way = plan.way ?? 'both';
   const want = plan.bike === 'protected' ? 3 : 2;
   const have = new Map();
@@ -675,17 +685,171 @@ export function evaluateBikePark(plan, opened = []) {
     more: same.length * kind.spaces, joined: 1 };
 }
 
+// Street rules (M7 stage 4, playerstreets.js applyRules): a stretch of one city street made one-way or two-way again,
+// its speed limit, or traffic calming.
+LANE_WORK.oneway = { perKm: 0.5e6, contraKm: 1e6, days: 2 }; // signs, signals and paint; a contraflow bus lane beside
+LANE_WORK.speed = { perKm: 0.05e6, days: 1 }; // signs
+LANE_WORK.calm = { perKm: 0.5e6, days: 7 }; // humps every 80 m or so, narrowed lanes, corners built out
+const CALM_CLASSES = new Set(['tertiary', 'unclassified', 'residential', 'living_street']);
+const CAR_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified']); // (roads.js SIMULATED)
+
+// The lines of yours and the streetcars along each way (edge × 2, + 1 against a->b) of the city's streets, from the
+// worker ('transitWays'): Map way -> [line ids].
+let transitWays = new Map();
+let streetcarWays = new Set(); // those streetcars run
+export const setTransitWays = (list) => {
+  transitWays = new Map(list);
+  streetcarWays = new Set(list.filter((x) => x[2]).map((x) => x[0]));
+};
+
+// Can cars drive from node a to node b, over the city's streets and yours, with these blocks changed (ways: [[edge, 1
+// along a->b | 0 against]])? main: by the roads that carry simulated traffic only.
+let graphKept = null; // {key, g, start, at}
+function carsReach(opened, ways, a, b, main) {
+  const list = streetsForSim(opened);
+  const key = JSON.stringify(list);
+  if (graphKept?.key !== key) {
+    const g = withPlayerStreets(baseNow.raw, list);
+    const E = g.edges;
+    const N = g.nodes.length / 2;
+    const start = new Int32Array(N + 1);
+    const use = Uint8Array.from({ length: E.a.length }, (_, k) => (!g.skip?.[k] && g.classes[E.cls[k]] !== 'trail' ? 1 : 0));
+    for (let k = 0; k < use.length; k++) if (use[k]) { start[E.a[k] + 1]++; start[E.b[k] + 1]++; }
+    for (let i = 0; i < N; i++) start[i + 1] += start[i];
+    const fill = start.slice(0, N);
+    const at = new Int32Array(start[N]);
+    for (let k = 0; k < use.length; k++) if (use[k]) { at[fill[E.a[k]]++] = k; at[fill[E.b[k]]++] = k; }
+    graphKept = { key, g, start, at };
+  }
+  const { g, start, at } = graphKept;
+  const E = g.edges;
+  const turned = new Map(ways.map(([k, f]) => [k, f ? 1 : 2]));
+  const seen = new Uint8Array(start.length);
+  const queue = [a];
+  seen[a] = 1;
+  for (let q = 0; q < queue.length; q++) {
+    const n = queue[q];
+    if (n === b) return true;
+    for (let i = start[n]; i < start[n + 1]; i++) {
+      const k = at[i];
+      if (main && !CAR_CLASSES.has(g.classes[E.cls[k]])) continue;
+      const f = E.a[k] === n ? 1 : 0;
+      const m = f ? E.b[k] : E.a[k];
+      if (seen[m] || !mayDrive(turned.get(g.origin ? g.origin[k] : k) ?? E.oneway[k], f)) continue;
+      seen[m] = 1;
+      queue.push(m);
+    }
+  }
+  return false;
+}
+
+// One-way (plan.dir: 'with' from the first point to the second, 'against', or 'two' for two-way again). {…, ways
+// ([edge, 1 along a->b | 0 against | 2 two-way, 1 with a contraflow lane, 2 for streetcars]), lines (ids of those running against it), contraKm}.
+// opened: every plan open; E: the edges now.
+export function evaluateOneWay(plan, opened, E) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], ways: [], name: '', lengthKm: 0, contraKm: 0, lines: [],
+    cost: 0, days: 0, problems: [], joined: 0, skipped: [] };
+  if (!baseNow) return none;
+  const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  const dir = plan.dir ?? 'with';
+  const ways = [];
+  const lines = new Set();
+  const skip = { same: 0, narrow: 0 };
+  let m = 0;
+  let contraM = 0;
+  let stuck = false; // a line runs against it and there is no room for its lane
+  const all = [...st.main.map((k, i) => [k, st.fwd[i]]), ...[...st.other].map(([k, w]) => [k, w])];
+  for (const [k, along] of all) { // (along: a->b runs from the first point to the second)
+    const f = dir === 'two' ? 2 : dir === 'with' ? along : 1 - along;
+    if (f === 2 ? !E.oneway[k] : E.oneway[k] === (f ? 1 : 2)) { skip.same++; continue; }
+    const against = f === 2 ? [] : transitWays.get(2 * k + (f ? 1 : 0)) ?? [];
+    const contra = !against.length ? 0 : streetcarWays.has(2 * k + (f ? 1 : 0)) ? 2 : 1;
+    const row = Object.fromEntries(['oneway', 'lanes', 'cap', 'lanesF', 'lanesB', 'busF', 'busB', 'centre', 'curb'].map((x) => [x, { [k]: E[x]?.[k] ?? 10 }]));
+    row.contra = {};
+    row.shift = { [k]: E.shift?.[k] ?? 0 };
+    if (!turnEdge(row, k, f, contra)) { skip.narrow++; if (against.length) { stuck = true; against.forEach((x) => lines.add(x)); } continue; }
+    ways.push([k, f, contra]);
+    if (st.main.includes(k)) m += E.len[k];
+    if (against.length) { contraM += E.len[k]; against.forEach((x) => lines.add(x)); }
+  }
+  const problems = [];
+  const first = st.fwd[0] ? E.a[st.main[0]] : E.b[st.main[0]];
+  const last = st.fwd.at(-1) ? E.b[st.main.at(-1)] : E.a[st.main.at(-1)];
+  if (dir === 'two' && st.other.size) problems.push(`${st.name} is a divided road there: each half runs one way`);
+  else if (stuck) problems.push(`${[...lines].join(', ')} would run against it, and there is no room for a contraflow lane`);
+  else if (!ways.length) problems.push(skip.narrow ? `${st.name} has one lane there and no parking to make another of` : `${st.name} is already ${dir === 'two' ? 'two-way' : 'one-way that way'} there`);
+  else if (dir !== 'two') {
+    const [from, to] = dir === 'with' ? [last, first] : [first, last];
+    const main = st.main.some((k) => CAR_CLASSES.has(baseNow.classes[E.cls[k]]));
+    if (first === last) problems.push('It would be a loop with no way out: pick a shorter stretch');
+    else if (!carsReach(opened, ways, from, to, false)) problems.push('Cars would be stuck at its far end: end it where they can turn onto another street');
+    else if (main && !carsReach(opened, ways, from, to, true)) problems.push('Cars would have only local streets to come back by: end it where it meets another main road');
+  }
+  const lengthKm = m / 1000;
+  const contraKm = contraM / 1000;
+  const W = LANE_WORK.oneway;
+  return { ll: st.ll, joins: st.ll.map(() => null), edges: all.map(([k]) => k), ways, name: st.name, lengthKm, contraKm, lines: [...lines],
+    cost: lengthKm * W.perKm + contraKm * W.contraKm, days: W.days, problems, joined: 2,
+    skipped: [skip.same && ways.length && `${skip.same} already ${dir === 'two' ? 'two-way' : 'one-way that way'}`, skip.narrow && `${skip.narrow} too narrow`].filter(Boolean) };
+}
+
+// A speed limit (plan.kmh, 30 by default), on blocks whose limit isn't that already and whose own (the city's) is no lower.
+// slowed: km × 10 km/h taken off (less than 0 if raised back).
+export const LIMITS = [30, 40, 50];
+export function evaluateSpeed(plan, E) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], name: '', lengthKm: 0, slowed: 0, was: [],
+    cost: 0, days: 0, problems: [], joined: 0, skipped: [] };
+  if (!baseNow) return none;
+  const st = roadStretch(plan.points, laneRoad, LANE_ROAD_TEXT);
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  const kmh = plan.kmh ?? LIMITS[0];
+  const edges = [];
+  const was = new Set();
+  let m = 0;
+  let slowed = 0;
+  let left = 0;
+  for (const k of [...st.main, ...st.other.keys()]) {
+    if (E.kmh[k] === kmh || kmh > baseNow.E.kmh[k] || (E.calm?.[k] && kmh > E.kmh[k])) { left++; continue; }
+    edges.push(k);
+    was.add(E.kmh[k]);
+    if (!st.main.includes(k)) continue;
+    m += E.len[k];
+    slowed += ((E.len[k] / 1000) * (E.kmh[k] - kmh)) / 10;
+  }
+  const lengthKm = m / 1000;
+  return { ll: st.ll, joins: st.ll.map(() => null), edges, name: st.name, lengthKm, slowed, was: [...was].sort((a, b) => a - b), cost: lengthKm * LANE_WORK.speed.perKm,
+    days: LANE_WORK.speed.days, problems: edges.length ? [] : [`${st.name} is already ${kmh} km/h or slower there`], joined: 2,
+    skipped: left && edges.length ? [`${left} already ${kmh} km/h or slower`] : [] };
+}
+
+export function evaluateCalm(plan, E) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], name: '', lengthKm: 0, cost: 0, days: 0,
+    problems: [], joined: 0, skipped: [] };
+  if (!baseNow) return none;
+  const st = roadStretch(plan.points, (k) => CALM_CLASSES.has(baseNow.classes[E.cls[k]]), 'a collector or local street (not an arterial or a highway)');
+  if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+  const edges = [...st.main, ...st.other.keys()].filter((k) => !E.calm?.[k]);
+  const lengthKm = st.main.filter((k) => !E.calm?.[k]).reduce((t, k) => t + E.len[k], 0) / 1000;
+  const left = st.main.length + st.other.size - edges.length;
+  return { ll: st.ll, joins: st.ll.map(() => null), edges, name: st.name, lengthKm, cost: lengthKm * LANE_WORK.calm.perKm, days: LANE_WORK.calm.days,
+    problems: edges.length ? [] : [`${st.name} already has traffic calming there`], joined: 2, skipped: left && edges.length ? [`${left} with it already`] : [] };
+}
+
 // Kinds that pick a stretch of one road with two points.
-export const STRETCH_TYPES = new Set(['widen', 'buslane', 'transit', 'priority', 'bikelane', 'carfree']);
+export const STRETCH_TYPES = new Set(['widen', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'oneway', 'speed', 'calm']);
 
 // Any street plan: a widening, or a street (opened: your plans open, of both sorts).
-export const NOT_STREETS = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'bikepark']); // plans of kind 'street' that build no street
-export const evaluateStreetPlan = (plan, opened = []) => (plan.type === 'widen' ? evaluateWiden(plan, opened.filter((q) => q.type === 'widen'))
+export const NOT_STREETS = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'bikepark', 'oneway', 'speed', 'calm']); // plans of kind 'street' that build no street
+export const evaluateStreetPlan = (plan, opened = []) => (plan.type === 'widen' ? evaluateWiden(plan, edgesNow(opened))
+  : plan.type === 'oneway' ? evaluateOneWay(plan, opened, edgesNow(opened))
+  : plan.type === 'speed' ? evaluateSpeed(plan, edgesNow(opened))
+  : plan.type === 'calm' ? evaluateCalm(plan, edgesNow(opened))
   : plan.type === 'grade' ? evaluateGrade(plan, opened.filter((q) => q.type === 'grade'))
-    : plan.type === 'buslane' ? evaluateBusLane(plan, opened.filter((q) => q.type === 'buslane'))
+    : plan.type === 'buslane' ? evaluateBusLane(plan, opened.filter((q) => q.type === 'buslane'), edgesNow(opened))
       : plan.type === 'transit' ? evaluateTransitOnly(plan)
         : plan.type === 'priority' ? evaluatePriority(plan)
-          : plan.type === 'bikelane' ? evaluateBikeLane(plan, opened.filter((q) => q.type === 'bikelane'))
+          : plan.type === 'bikelane' ? evaluateBikeLane(plan, opened.filter((q) => q.type === 'bikelane'), edgesNow(opened))
             : plan.type === 'carfree' ? evaluateCarFree(plan)
               : plan.type === 'bikepark' ? evaluateBikePark(plan, opened.filter((q) => q.type === 'bikepark'))
                 : evaluateStreet(plan, opened.filter((q) => !NOT_STREETS.has(q.type))));
@@ -712,6 +876,9 @@ export const streetsForSim = (opened) => [...opened].sort((a, b) => a.opened.seq
     : p.type === 'buslane' ? { id: p.id, type: 'buslane', ways: p.opened.ways, lane: p.lane ?? 'curb', hours: p.hours ?? 'all' }
     : p.type === 'transit' || p.type === 'priority' ? { id: p.id, type: p.type, edges: p.opened.edges }
     : p.type === 'bikelane' ? { id: p.id, type: 'bikelane', ways: p.opened.ways, bike: p.bike ?? 'painted', lane: p.take ?? 'traffic' }
+    : p.type === 'oneway' ? { id: p.id, type: 'oneway', ways: p.opened.ways }
+    : p.type === 'speed' ? { id: p.id, type: 'speed', edges: p.opened.edges, kmh: p.kmh ?? LIMITS[0] }
+    : p.type === 'calm' ? { id: p.id, type: 'calm', edges: p.opened.edges }
     : p.type === 'carfree' ? { id: p.id, type: 'carfree', edges: p.opened.edges, who: p.who ?? 'walk' }
     : p.type === 'bikepark' ? null
     : { id: p.id, type: p.type, name: p.name || `New street ${p.ref}`, pts: p.points, joins: p.opened.joins })).filter(Boolean);

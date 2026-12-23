@@ -21,6 +21,7 @@
 // transit-only street is driven only to reach it (a penalty in the searches).
 
 import { laneCapShare } from './buslanes.js';
+import { mayDrive } from './playerstreets.js';
 
 export const PERIODS = [
   { id: 'am', label: 'Morning rush', from: 6, to: 10, peak: 1.3, background: 0.15 },
@@ -48,6 +49,14 @@ export const BIKE_LANE_FEEL = { trail: 0.9, protected: 1.0, painted: 1.2, shared
 const BIKE_WALKED_FEEL = 3.5; // a pedestrian street: bikes walked through
 export const BIKE_ROAD_FEEL = { primary: 2.4, secondary: 2.0, tertiary: 1.6, unclassified: 1.4, residential: 1.15,
   living_street: 1.1, trail: 0.9 };
+// Riding among slower cars (M7 stage 4): how a metre of edge k feels, with your lower limit or calming there. Each
+// 10 km/h off the city's limit takes a quarter off what the traffic adds, calming itself a third.
+const CALM_FEEL = 1.05;
+export function calmFeel(E, k, feel) {
+  if (!E.kmh0?.[k] || feel <= CALM_FEEL) return feel;
+  const cut = 0.025 * Math.max(0, E.kmh0[k] - E.kmh[k]) + (E.calm[k] ? 0.33 : 0);
+  return CALM_FEEL + (feel - CALM_FEEL) * (1 - Math.min(0.9, cut));
+}
 const BIKE_MAX_MIN = 60; // perceived minutes; beyond this a bike is not an option
 
 export function buildRoads(streets, city, gateways) {
@@ -81,9 +90,11 @@ export function buildRoads(streets, city, gateways) {
   const ins = Array.from({ length: N }, () => []);
   for (let k = 0; k < E.a.length; k++) {
     if (!sim[k]) continue;
-    outs[E.a[k]].push([E.b[k], k]);
-    ins[E.b[k]].push([E.a[k], k]);
-    if (!E.oneway[k]) {
+    if (mayDrive(E.oneway[k], 1)) {
+      outs[E.a[k]].push([E.b[k], k]);
+      ins[E.b[k]].push([E.a[k], k]);
+    }
+    if (mayDrive(E.oneway[k], 0)) {
       outs[E.b[k]].push([E.a[k], k]);
       ins[E.a[k]].push([E.b[k], k]);
     }
@@ -113,6 +124,7 @@ export function buildRoads(streets, city, gateways) {
   const arcTo = [];
   const arcEdges = [];
   const arcT0 = [];
+  const arcTb = []; // free-flow minutes at the city's own limits: what a jam adds goes by these (a lower limit slows the free road, not the jam)
   const arcCap = [];
   const arcNode0 = []; // the street node each arc leaves from
   const arcFwd = []; // each of its edges driven along a->b (1) or against (0)
@@ -134,8 +146,10 @@ export function buildRoads(streets, city, gateways) {
       }
       if (junction[cur] < 0) continue;
       let t0 = 0;
+      let tb = 0;
       let cap = Infinity;
       for (const k of edges) {
+        tb += (E.len[k] / 1000 / Math.max(5, E.kmh0?.[k] || E.kmh[k])) * 60;
         t0 += (E.len[k] / 1000 / Math.max(5, E.kmh[k])) * 60;
         cap = Math.min(cap, E.cap[k] || 600);
       }
@@ -145,6 +159,7 @@ export function buildRoads(streets, city, gateways) {
       arcEdges.push(edges);
       arcFwd.push(Uint8Array.from(fwd));
       arcT0.push(t0);
+      arcTb.push(tb);
       arcCap.push(cap);
     }
   }
@@ -200,7 +215,7 @@ export function buildRoads(streets, city, gateways) {
 
   return {
     J, A, Z, nz: city.nz, start, to, order, arcFrom: Int32Array.from(arcFrom), arcEdges, arcFwd, arcNode0: Int32Array.from(arcNode0), E, names: streets.names, origin: streets.origin ?? null, kx, ky, nodes: streets.nodes,
-    t0: Float32Array.from(arcT0), cap: Float32Array.from(arcCap), cap0: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
+    t0: Float32Array.from(arcT0), tb: Float32Array.from(arcTb), cap: Float32Array.from(arcCap), cap0: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
     jx: Float64Array.from(jx), jy: Float64Array.from(jy), arcTo: Int32Array.from(arcTo),
     simEdges: Int32Array.from([...edgeArcs.keys()]).sort(),
     dist: new Float64Array(J), pred: new Int32Array(J), settled: new Int32Array(J), nodeFlow: new Float64Array(J),
@@ -378,12 +393,13 @@ export function decodeSlowdown(R, b64) {
 }
 // Times learned on one road graph carried to another (a street of yours opened, M7): each street edge's slowdown,
 // by the direction it is driven, from the old graph (a piece of a city street split by a junction of yours, the
-// whole street's); a new arc takes its edges' mean (free flow on new streets).
+// whole street's); a new arc takes its edges' mean (free flow on new streets). What is carried is the delay over the free
+// time at the city's own limit (tb): a limit of yours slows the free road, not the jam.
 export function remapTimes(old, times, R) {
   const slow = new Map();
   for (let a = 0; a < old.A; a++) {
     let node = old.arcNode0[a];
-    const r = times[a] / old.t0[a];
+    const r = (times[a] - old.t0[a]) / old.tb[a];
     for (const k of old.arcEdges[a]) {
       const fwd = old.E.a[k] === node;
       slow.set(2 * k + (fwd ? 0 : 1), r);
@@ -402,7 +418,7 @@ export function remapTimes(old, times, R) {
       if (r !== undefined) { sum += r; n++; }
       node = fwd ? R.E.b[k] : R.E.a[k];
     }
-    out[a] = R.t0[a] * (n ? sum / n : 1);
+    out[a] = R.t0[a] + (n ? (sum / n) * R.tb[a] : 0);
   }
   return out;
 }
@@ -507,7 +523,7 @@ export function* skimJob(R, times, flows, period, lanes = null) {
     const cap = R.cap[a] * (lanes ? lanes.cap[a] : 1);
     const vph = (volume[a] / hours) * P.peak + P.background * R.cap[a];
     const vc = vph / cap;
-    const t = R.t0[a] * Math.min(MAX_SLOWDOWN, 1 + BPR_ALPHA * vc ** BPR_BETA);
+    const t = R.t0[a] * Math.min(MAX_SLOWDOWN, 1 + (R.tb[a] / R.t0[a]) * BPR_ALPHA * vc ** BPR_BETA);
     learned[a] = flows ? (1 - LEARN) * times[a] + LEARN * t : times[a]; // nothing driven yet: keep what is known
     ratio[a] = times[a] / R.t0[a];
   }
@@ -577,9 +593,9 @@ export function* bikeJob(streets, city, st = null, cleared = false) {
     const car = st?.carfree?.[k] ?? 0; // 1 pedestrian street (bikes walked), 2 cycling street
     for (const fwd of [1, 0]) {
       const lane = classes[Math.max(E.bike[k], st?.bike?.[2 * k + (fwd ? 0 : 1)] ?? 0)];
-      const feel = car === 1 ? BIKE_WALKED_FEEL : car === 2 ? BIKE_LANE_FEEL.trail : BIKE_LANE_FEEL[lane] ?? BIKE_ROAD_FEEL[c] ?? 1.3;
+      const feel = car === 1 ? BIKE_WALKED_FEEL : car === 2 ? BIKE_LANE_FEEL.trail : calmFeel(E, k, BIKE_LANE_FEEL[lane] ?? BIKE_ROAD_FEEL[c] ?? 1.3);
       let m = (E.len[k] / BIKE_M_PER_MIN) * feel;
-      if (!fwd && E.oneway[k] && lane !== 'trail' && !car) m *= 1.5; // against one-way traffic
+      if (!mayDrive(E.oneway[k], fwd) && lane !== 'trail' && !car && !st?.bike?.[2 * k + (fwd ? 0 : 1)]) m *= 1.5; // against one-way traffic (no lane of yours that way)
       const clear = car === 2 || lane === 'protected' || lane === 'trail';
       arcs.push(fwd ? E.a[k] : E.b[k], fwd ? E.b[k] : E.a[k], m, clear ? 1 : 0);
     }

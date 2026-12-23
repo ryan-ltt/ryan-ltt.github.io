@@ -35,6 +35,7 @@ const DARK = {
   // streets lane by lane, up close (lanes.js)
   '#ece3d4': '#34302a', '#c8bfae': '#3f3a33', '#b8af9d': '#4a443c', '#df9286': '#7c3f37', '#8cc091': '#3e6a44',
   '#fbf9f4': '#8e8578', '#dcc49c': '#66583f', '#e2b43c': '#b38c2c', '#bfb6a5': '#433d36',
+  '#e0c48e': '#6d5a34', '#3b2f23': '#efe4d2', '#fffaf1': '#1d1a17',
   '#bdb4a3': '#4c463e', '#aaa294': '#38332d', '#8a8377': '#9a9184', '#e6ddcc': '#57514a', '#e8c14a': '#b8902e',
   // the sky in 3D (main.js)
   '#cfe0ea': '#161d27',

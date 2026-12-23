@@ -88,7 +88,7 @@ const DOWNTOWN = [-79.383, 43.652];
 const SERVICE_TO_ROAD = [3, 0, 1, 2, 3]; // service period -> road period (roads.js PERIODS)
 // Streetcars on their own right-of-way (Harbourfront, Spadina, St. Clair), and LRT: no car traffic in their way.
 const OWN_WAY = new Set(['509', '510', '512']);
-const ownWay = (line) => line.mode === 'lrt' || OWN_WAY.has(line.id);
+export const ownWay = (line) => line.mode === 'lrt' || OWN_WAY.has(line.id);
 export const DETOUR = 1.3; // street distance per straight-line metre
 // Generalized minutes per real minute: walking (2× in sparse areas, 1.5× in dense ones: walkWeights), waiting, time
 // on board a train (subway, LRT, GO; buses and streetcars 1×), plus minutes per boarding.
@@ -361,7 +361,7 @@ export function attachRoads(net, roads) {
 }
 
 // Which way a road runs along each of its edges (1: along a->b), found once.
-function roadFwd(net, road) {
+export function roadFwd(net, road) {
   if (road.fwd) return road.fwd;
   const { a, b } = net.streets;
   const { edges } = road;

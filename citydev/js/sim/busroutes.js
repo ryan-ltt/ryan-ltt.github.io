@@ -16,6 +16,7 @@
 // (or its own, inbound-only), and adding or removing a stop by key changes both platforms. A street stop's id is
 // its street node, so routes crossing at an intersection share the stop there.
 
+import { mayDrive } from './playerstreets.js';
 import { Heap } from './roads.js';
 
 const CLASS_FACTOR = { motorway: 1, trunk: 1, primary: 1, secondary: 1, tertiary: 1.05, unclassified: 1.2,
@@ -73,13 +74,14 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
   for (let i = 0; i < N; i++) { lon[i] = streets.nodes[2 * i] / 1e5; lat[i] = streets.nodes[2 * i + 1] / 1e5; }
   const trail = streets.classes.indexOf('trail');
   const use = (k) => E.cls[k] !== trail;
+  const drive = (k, fwd) => !oneWays || mayDrive(E.oneway[k], fwd) || E.contra?.[k] === 1; // (or in a contraflow lane)
   // Directed slots (one-way streets one way) for routing; incident edges (both ways) for names and junctions.
   const deg = new Int32Array(N + 1);
   const inc0 = new Int32Array(N + 1);
   for (let k = 0; k < E.a.length; k++) {
     if (!use(k)) continue;
-    deg[E.a[k] + 1]++;
-    if (!E.oneway[k] || !oneWays) deg[E.b[k] + 1]++;
+    if (drive(k, 1)) deg[E.a[k] + 1]++;
+    if (drive(k, 0)) deg[E.b[k] + 1]++;
     inc0[E.a[k] + 1]++;
     inc0[E.b[k] + 1]++;
   }
@@ -96,9 +98,9 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
     const kmh = Math.max(10, E.kmh[k]);
     vmax = Math.max(vmax, kmh);
     const t = ((E.len[k] / 1000 / kmh) * 60) * (CLASS_FACTOR[streets.classes[E.cls[k]]] ?? 1.5);
-    let e = fill[E.a[k]]++;
-    to[e] = E.b[k]; edge[e] = k; w[e] = t;
-    if (!E.oneway[k] || !oneWays) { e = fill[E.b[k]]++; to[e] = E.a[k]; edge[e] = k; w[e] = t; }
+    let e;
+    if (drive(k, 1)) { e = fill[E.a[k]]++; to[e] = E.b[k]; edge[e] = k; w[e] = t; }
+    if (drive(k, 0)) { e = fill[E.b[k]]++; to[e] = E.a[k]; edge[e] = k; w[e] = t; }
     inc[ifill[E.a[k]]++] = k;
     inc[ifill[E.b[k]]++] = k;
   }

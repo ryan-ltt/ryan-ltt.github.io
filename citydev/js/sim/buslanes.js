@@ -14,6 +14,8 @@
 // In force: by road period (roads.js PERIODS: 0 morning rush, 1 midday, 2 evening rush, 3 evening and night) and
 // kind of day, a mask: 1, 2, 4 those weekday periods, 8 evenings and weekends too.
 
+import { mayDrive } from './playerstreets.js';
+
 export const HOURS = { all: 15, rush: 5 };
 const ROW = 256;
 const INNER_F = 512;
@@ -31,6 +33,8 @@ export function laneState(E, list = [], origin = null) {
   const pieces = new Map();
   if (origin) for (let k = 0; k < origin.length; k++) if (origin[k] >= 0 && origin[k] !== k) pieces.set(origin[k], [...(pieces.get(origin[k]) ?? []), k]);
   const each = (k) => [k, ...(pieces.get(k) ?? [])];
+  // A way traffic runs (a lane against a street made one-way since is gone, but for its contraflow lane).
+  const open = (k, fwd) => mayDrive(E.oneway?.[k], fwd) || E.contra?.[k] === 1;
   const st = { hrs: new Uint8Array(2 * n), inner: new Uint8Array(2 * n), loss: new Uint8Array(2 * n), park: new Uint8Array(2 * n),
     only: new Uint8Array(n), n: 0,
     bike: new Uint8Array(2 * n), // a bike lane of yours that way: streets.json BIKE index (2 painted, 3 protected)
@@ -44,7 +48,7 @@ export function laneState(E, list = [], origin = null) {
       if (!h) continue;
       const row = (h & ROW) !== 0;
       for (const [i, m, inner] of [[2 * k, h & 15, h & INNER_F], [2 * k + 1, (h >> 4) & 15, h & INNER_B]]) {
-        if (!m) continue;
+        if (!m || !open(k, i === 2 * k)) continue;
         st.hrs[i] = m;
         st.inner[i] = row || inner ? 1 : 0;
         st.loss[i] = row ? 0 : 1;
@@ -55,7 +59,7 @@ export function laneState(E, list = [], origin = null) {
     if (s.type === 'buslane') {
       for (const [k0, f] of s.ways ?? []) {
         for (const k of each(k0)) {
-          if (k >= n) continue;
+          if (k >= n || !mayDrive(E.oneway?.[k], f)) continue;
           const i = 2 * k + (f ? 0 : 1);
           st.hrs[i] |= HOURS[s.hours] ?? 15;
           if (s.lane === 'parking') st.park[i] = 1;
@@ -86,6 +90,16 @@ export function laneState(E, list = [], origin = null) {
         st.only[k] = 1;
         for (const i of [2 * k, 2 * k + 1]) { st.hrs[i] = 15; st.inner[i] = 1; }
       }
+    }
+  }
+  // Contraflow lanes on streets you made one-way: transit's all day (and no traffic lane lost: it's in the lane counts).
+  if (E.contra) {
+    for (let k = 0; k < n; k++) {
+      if (!E.contra[k]) continue;
+      const i = 2 * k + (E.oneway[k] === 1 ? 1 : 0);
+      st.hrs[i] = 15;
+      st.inner[i] = 1;
+      st.loss[i] = 0;
     }
   }
   for (let i = 0; i < 2 * n; i++) if (st.hrs[i] || st.bike[i]) st.n++;

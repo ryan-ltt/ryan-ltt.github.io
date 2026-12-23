@@ -21,7 +21,7 @@ const HINTS = {
   grade: 'Click a stretch of track (between two points) to make it the grade chosen. Tunnels cost most but ignore what’s above; on the surface and elevated, dense areas cost up to twice as much.',
 };
 export const planChip = (p) => chip({ ref: p.ref, mode: p.mode, colour: p.colour });
-export const years = (days) => `${(days / 28).toFixed(1)} years`;
+export const years = (days) => (days < 14 ? `${Math.ceil(days)} day${days > 1 ? 's' : ''}` : `${(days / 28).toFixed(1)} years`);
 const km = (x) => `${x.toFixed(1)} km`;
 
 // What a plan costs and gives, as rows for the palette's details and the plan's panel.

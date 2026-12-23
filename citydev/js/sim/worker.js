@@ -55,7 +55,7 @@ import { accessJob, accessJobSteps } from './access.js';
 import { develop, makeGrowth, underLot } from './growth.js';
 import { applyGrades, applyPriority, busStretchMinutes, carPriority, freeAt, roadSignals, signalDelays } from './transit.js';
 import { laneFree, laneState } from './buslanes.js';
-import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
+import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, ownWay, roadFwd, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, setPlayerLines, setWalkDetours, stopsNear, Trains, walkMetres, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { buildWalkGraph, decodeDetours, FAR_M, walkDetourJob } from './walk.js';
 import { chooseTrip, destCost, KNOBS, MODES, setBikeParks, setHubStops, setUpTravel, transitFrom } from './travel.js';
@@ -353,6 +353,7 @@ async function boot() {
   else console.warn('walk.json missing or built for other streets: walks are the straight line × 1.3');
   streetsData = streets;
   useWalkStreets();
+  calmWalks(busStreets);
   net = buildNetwork(rail, city.kx, city.ky, walking.at);
   railData = rail;
   roads = buildRoads(playerStreets.length ? busStreets : streets, city, gateways.gateways);
@@ -446,6 +447,7 @@ async function boot() {
     minute,
   });
   postTraffic();
+  postTransitWays();
   booted = true;
   setInterval(tick, TICK_MS);
   setInterval(() => { if (paused) frame(); }, 250); // one last frame on pause (frame() sends it once)
@@ -772,6 +774,62 @@ function useWalkStreets() {
   setWalkDetours(walkDetours, walking.zoneAt);
 }
 
+// Walking near streets you calmed (M7 stage 4): each zone within CALM_NEAR_M of one counts its walks for up to
+// CALM_WALK less, by the share of its street length there that is calmer (a street 20 km/h slower, or with traffic
+// calming, in full).
+const CALM_NEAR_M = 450;
+const CALM_WALK = 0.1;
+let walkingBase = null; // each zone's own weight
+function calmWalks(g) {
+  const E = g.edges;
+  walkingBase ??= walking.zone.slice();
+  walking.zone.set(walkingBase);
+  if (!E.kmh0) return;
+  const mid = (k) => [((g.nodes[2 * E.a[k]] + g.nodes[2 * E.b[k]]) / 2e5) * city.kx, ((g.nodes[2 * E.a[k] + 1] + g.nodes[2 * E.b[k] + 1]) / 2e5) * city.ky];
+  const gain = (k) => Math.min(1, (E.calm[k] ? 1 : 0) + Math.max(0, E.kmh0[k] - E.kmh[k]) / 20);
+  const calm = [];
+  for (let k = 0; k < E.a.length; k++) if (E.kmh0[k] && !g.skip?.[k] && gain(k) > 0) calm.push(mid(k));
+  const near = [];
+  for (let z = 0; z < city.nz; z++) if (calm.some(([x, y]) => Math.hypot(x - city.zx[z], y - city.zy[z]) < CALM_NEAR_M)) near.push([z, 0, 0]);
+  if (!near.length) return;
+  const slow = ['motorway', 'trail'].map((c) => g.classes.indexOf(c));
+  for (let k = 0; k < E.a.length; k++) {
+    if (slow.includes(E.cls[k]) || g.skip?.[k]) continue;
+    const [x, y] = mid(k);
+    for (const n of near) {
+      if (Math.hypot(x - city.zx[n[0]], y - city.zy[n[0]]) >= CALM_NEAR_M) continue;
+      n[1] += E.len[k];
+      if (E.kmh0[k]) n[2] += E.len[k] * gain(k);
+    }
+  }
+  for (const [z, all, c] of near) if (all) walking.zone[z] *= 1 - CALM_WALK * (c / all);
+}
+
+// The ways along the city's streets (edge × 2, + 1 driven from its b end) the lines on them run, for the one-way tool:
+// [[way, [line ids], 1 if streetcars run it]]. Not lines on tracks of their own beside the traffic.
+function postTransitWays() {
+  const out = new Map();
+  const rails = new Set();
+  const { origin } = busGraph.streets;
+  const n = streetsData.edges.a.length;
+  for (const sv of net.services) {
+    const line = net.lines[sv.line];
+    if (line.retired || !sv.road?.edges || (line.mode !== 'bus' && line.mode !== 'streetcar') || ownWay(line)) continue;
+    const fwd = roadFwd(net, sv.road);
+    sv.road.edges.forEach((e, i) => {
+      const k = origin ? origin[e] : e;
+      if (k < 0 || k >= n) return;
+      for (const f of sv.dirs.length > 1 ? [fwd[i], 1 - fwd[i]] : [fwd[i]]) {
+        const w = 2 * k + (f ? 0 : 1);
+        if (!out.has(w)) out.set(w, new Set());
+        out.get(w).add(line.id);
+        if (line.mode === 'streetcar') rails.add(w);
+      }
+    });
+  }
+  postMessage({ type: 'transitWays', ways: [...out].map(([w, ids]) => [w, [...ids], rails.has(w) ? 1 : 0]) });
+}
+
 // Bike times on your streets, lanes and car-free streets, in the background (the last ones are used until then).
 function startBikeJob() {
   bikeJobState = job(bikeJob(bikeStreets, city, lanes, winterClearing), city.nz + 16);
@@ -789,6 +847,7 @@ function rebuildStreets() {
   lanes = laneState(full.edges, playerStreets, full.origin);
   bikeStreets = full;
   startBikeJob();
+  calmWalks(full);
   transitCache.clear();
   postMessage({ type: 'signals', signals: signalsForMap(net.signals) });
   const old = roads;
@@ -804,6 +863,7 @@ function rebuildStreets() {
   useRoadJob();
   postMessage({ type: 'trafficEdges', edges: roads.simEdges, playerFrom: full.playerFrom ?? full.edges.a.length, playerGeom: playerGeom(full) });
   postTraffic();
+  postTransitWays();
 }
 
 function postTraffic() {
@@ -900,6 +960,7 @@ function setLines(defs, suspend) {
   startTransitJob(transitOcc, true);
   const rows = servicePaths(added);
   postMessage({ type: 'network', lines: lineInfo(), rows: added, ...rows }, [rows.paths.buffer, rows.sides.buffer]);
+  postTransitWays();
 }
 
 // ---------------- projections (SPEC §7.13, M4 stage 6): the ghost bar while a route is drawn
