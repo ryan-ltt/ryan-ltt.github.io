@@ -180,7 +180,7 @@ export class Contracts {
   save() {
     try {
       localStorage.setItem(KEY, JSON.stringify({ version: 1, nextId: this.nextId, board: this.board, held: this.held,
-        done: this.done.slice(0, 30), checks: this.checks, standing: this.standing, cooldown: this.cooldown,
+        done: this.done.filter((c, i) => i < 30 || c.attached), checks: this.checks, standing: this.standing, cooldown: this.cooldown,
         neglect: this.neglect, motionCooldown: this.motionCooldown, completed: this.completed, log: this.log.slice(0, 40),
         seenDay: this.seenDay, tutorial: this.tutorial, day: this.day, eventCooldown: this.eventCooldown,
         leftDays: this.leftDays }));
@@ -805,7 +805,7 @@ export class Contracts {
 
   finish(c, status, why = '') {
     this.held.splice(this.held.indexOf(c), 1);
-    c.attached = null; // a grant stops with its contract
+    if (status !== 'completed') c.attached = null; // a grant stops with a failed contract; a met one's pays on until its projects are built
     c.status = status;
     c.why = why;
     this.done.unshift(c);
@@ -1593,11 +1593,14 @@ export class Contracts {
     return all ? done / all : 0;
   }
 
+  // The contracts with a grant still paying: those held, and those met before their projects were built.
+  get granting() { return [...this.held, ...this.done].filter((c) => c.attached); }
+
   // Attach a rail plan to a held rapid-transit contract, with any it has. What is left of the grant is paid over
   // what is left to build of them all, from now (grantP: their share built now).
   attach(id, planId, P) {
     const c = this.held.find((x) => x.id === id);
-    if (!c?.grant || this.held.some((x) => x.attached?.includes(planId))) return false;
+    if (!c?.grant || this.granting.some((x) => x.attached.includes(planId))) return false;
     c.attached = [...(c.attached ?? []), planId];
     c.grantFor = [...new Set([...(c.grantFor ?? []), planId])];
     c.grantP = Math.min(this.builtShare(c, P), 0.999);
@@ -1607,7 +1610,7 @@ export class Contracts {
   }
 
   detach(id, planId, P) {
-    const c = this.held.find((x) => x.id === id);
+    const c = this.granting.find((x) => x.id === id);
     if (!c?.attached?.includes(planId)) return;
     c.attached = c.attached.filter((x) => x !== planId);
     if (!c.attached.length) c.attached = null;
@@ -1619,8 +1622,7 @@ export class Contracts {
   // Each midnight after the work: pay grants for the work done on attached projects (builtShare). A plan gone or no
   // longer being built is detached.
   grantDay(P, nameOf) {
-    for (const c of this.held) {
-      if (!c.attached) continue;
+    for (const c of this.granting) {
       for (const pid of c.attached.filter((x) => P.progressOf(x) === null)) {
         this.detach(c.id, pid, P);
         this.note(c.attached ? `"${c.title}": a project was dropped, so the grant goes to the others`

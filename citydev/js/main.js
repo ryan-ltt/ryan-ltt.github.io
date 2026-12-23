@@ -2333,7 +2333,7 @@ async function boot() {
   };
   const cancelProject = (p) => {
     retireBus(p);
-    for (const c of contracts.held.filter((x) => x.attached?.includes(p.id))) {
+    for (const c of contracts.granting.filter((x) => x.attached.includes(p.id))) {
       contracts.detach(c.id, p.id, grantBasis);
       contracts.note(c.attached ? `"${c.title}": ${titleOf(p)} was cancelled, so the grant goes to the rest`
         : `"${c.title}": its project was cancelled, so the grant stopped (${money(c.grantPaid)} kept)`, c.issuer, 0, { id: c.id, tone: 'warn' });
@@ -2369,7 +2369,7 @@ async function boot() {
   // also takes changes to the crowded line itself (player's call, 2026-12-17: re-grading Line 5 relieves it).
   railInfo = (c) => {
     if (!c.grant) return null;
-    const taken = new Set(contracts.held.flatMap((x) => x.attached ?? []));
+    const taken = new Set(contracts.granting.flatMap((x) => x.attached));
     const changes = c.family === 'relief'
       ? plans.plans.filter((p) => p.kind === 'change' && p.line === c.line && !p.project?.built && !taken.has(p.id))
         .map((p) => ({ id: p.id, name: titleOf(p), ok: true, why: '' }))
