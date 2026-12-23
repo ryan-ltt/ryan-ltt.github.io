@@ -10,7 +10,8 @@
 import { dateOf, DAYS, SEASONS } from '../sim/calendar.js';
 import { VEHICLES } from './network.js';
 
-import { DEFAULT_FARES, normalizeFares } from '../sim/fares.js';
+import { DEFAULT_FARES, normalizeFares, SHARE_RIDE } from '../sim/fares.js';
+import { SHARE } from './bikeshare.js';
 
 const KEY = 'citydev.finance.v1';
 
@@ -32,7 +33,7 @@ export const ECONOMY = {
 
 // Cost groups shown in the books, in order.
 export const GROUPS = [['rapid', 'Subway and LRT'], ['streetcar', 'Streetcars'], ['regional', 'GO and UP Express'],
-  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet'], ['agency', 'In-house team'], ['streets', 'Winter clearing']];
+  ['bus', 'Your buses'], ['upkeep', 'Stations and fleet'], ['agency', 'In-house team'], ['streets', 'Winter clearing'], ['bikeshare', 'Running bike share']];
 
 export class Finance {
   // rail: rail.json (for line modes and stations); routeOf(id): the player's route with that id, or null.
@@ -100,7 +101,7 @@ export class Finance {
   }
 
   // A day's books from the simulation's figures (a 'ledger' or the live 'money' of stats), booked × 365/28:
-  // {day, trips, fares, subsidy, costs: {group: dollars}, bought, net}.
+  // {day, trips, fares, subsidy, share, costs: {group: dollars}, bought, net}.
   bookOf(m, day) {
     const S = ECONOMY.bookScale;
     const costs = Object.fromEntries(GROUPS.map(([g]) => [g, 0]));
@@ -112,10 +113,12 @@ export class Finance {
     costs.upkeep = (this.stationsYear + (this.newStationsYear ?? 0) + buses * ECONOMY.busYear) / 28;
     costs.agency = (this.teamYear?.() ?? 0) / 28; // the in-house team's salaries (team.js), set by main
     costs.streets = this.winterClearing ? (this.clearKm * ECONOMY.clearKmYear) / 28 : 0;
+    costs.bikeshare = ((this.shareDocks?.() ?? 0) * SHARE.dockYear) / 28; // set by main
+    const share = (m.share ?? 0) * SHARE_RIDE * S; // bike share's memberships and rides
     const fares = m.fares * S;
     const subsidy = m.trips * ECONOMY.subsidyPerTrip * (this.subsidyScale ?? 1) * S; // × City standing (stage 5)
     const cost = Object.values(costs).reduce((a, b) => a + b, 0);
-    return { day, trips: m.trips, fares, subsidy, costs, cost, net: fares + subsidy - cost };
+    return { day, trips: m.trips, fares, subsidy, share, costs, cost, net: fares + subsidy + share - cost };
   }
 
   // The day that ended: book it and move the cash.
@@ -222,10 +225,10 @@ export class Finance {
       const d = dateOf(b.day * 1440);
       return d.year === at.year && (which === 'year' || d.season === at.season);
     };
-    const t = { days: 0, fares: 0, subsidy: 0, cost: 0, bought: 0, built: 0, contracts: 0, grants: 0, capture: 0, rent: 0, invested: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
+    const t = { days: 0, fares: 0, subsidy: 0, share: 0, cost: 0, bought: 0, built: 0, contracts: 0, grants: 0, capture: 0, rent: 0, invested: 0, net: 0, costs: Object.fromEntries(GROUPS.map(([g]) => [g, 0])) };
     for (const b of this.days.filter(same)) {
       t.days++;
-      for (const k of ['fares', 'subsidy', 'cost', 'net']) t[k] += b[k];
+      for (const k of ['fares', 'subsidy', 'share', 'cost', 'net']) t[k] += b[k];
       t.bought += b.bought ?? 0;
       t.built += b.built ?? 0;
       t.contracts += b.contracts ?? 0;
@@ -240,8 +243,8 @@ export class Finance {
   }
 }
 
-// Operating recovery (SPEC §8): fares and subsidy over running costs.
-export const recovery = (b) => (b.cost ? (b.fares + b.subsidy) / b.cost : 0);
+// Operating recovery (SPEC §8): fares, subsidy and bike share's income over running costs.
+export const recovery = (b) => (b.cost ? (b.fares + b.subsidy + b.share) / b.cost : 0);
 
 // "$412M", "$1.2B", "−$3.4M", "$850k".
 export function money(x, signed = false) {

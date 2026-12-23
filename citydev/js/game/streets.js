@@ -118,6 +118,34 @@ const around = (grid, lon, lat, r = 1) => {
   return out;
 };
 
+// Where a bike share station would stand for a click at (lon, lat): beside the nearest street within SNAP_DOCK_M (not a
+// highway or a ramp), on the side clicked, named by it and the street it crosses nearest: {lon, lat, name}, or null.
+export const SNAP_DOCK_M = 40;
+export function dockSpot(lon, lat) {
+  if (!baseNow) return null;
+  let best = null;
+  for (const [a, b, na, nb, name, cls, k, m0, total] of around(baseNow.segs, lon, lat, 2)) {
+    if (cls === 'motorway' || cls === 'trunk') continue;
+    const dx = (b[0] - a[0]) * KX;
+    const dy = (b[1] - a[1]) * KY;
+    const len2 = dx * dx + dy * dy || 1e-9;
+    const px = (lon - a[0]) * KX;
+    const py = (lat - a[1]) * KY;
+    const t = Math.max(0, Math.min(1, (px * dx + py * dy) / len2));
+    const d = Math.hypot(px - t * dx, py - t * dy);
+    if (d > SNAP_DOCK_M || (best && d >= best.d)) continue;
+    const L = Math.sqrt(len2);
+    const side = dx * py - dy * px >= 0 ? 1 : -1; // left of a→b, or right
+    const x = t * dx - (side * dy * 8) / L;
+    const y = t * dy + (side * dx * 8) / L;
+    best = { d, name, k, end: m0 + t * L < total / 2 ? na : nb, lon: +(a[0] + x / KX).toFixed(6), lat: +(a[1] + y / KY).toFixed(6) };
+  }
+  if (!best) return null;
+  const cross = (baseNow.adj.get(best.end) ?? []).map((j) => baseNow.names[baseNow.E.name[j]]).find((x) => x && x !== best.name);
+  const at = best.name === 'a street' ? 'Side street' : best.name;
+  return { lon: best.lon, lat: best.lat, name: cross ? `${at} / ${cross}` : at };
+}
+
 // Your opened streets' points, as junctions to join: [[key "S3:2", lon, lat]].
 const openPoints = (opened) => opened.flatMap((p) => p.points.map((pt, i) => [`${p.id}:${i}`, pt[0], pt[1]]));
 

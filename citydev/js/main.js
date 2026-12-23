@@ -1,7 +1,7 @@
 // CityDev: the Toronto map with the inherited rail network, the zones, and the people simulation (in a worker).
 
 import { loadBasemapStyle, firstSymbolLayer } from './map/basemap.js';
-import { setTheme, themeMap, themeStyle } from './map/theme.js';
+import { setTheme, themed, themeMap, themeStyle } from './map/theme.js';
 import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, railGeoJSON, STATION_LAYERS } from './map/layers.js';
 import { addZones, DENSITY_MODES, densityInfo, refreshZones, selectZone, setDensity, setLandValue, setPresence, setStranded, zoneAt } from './map/zones.js';
 import { DEV, Developments, stageText, USES } from './game/developments.js';
@@ -40,6 +40,9 @@ import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.
 import { showStreet, StreetEditor, streetChip, streetName } from './ui/streettool.js';
 import { baseReady, bikeParksForSim, clearableKm, evaluateStreetPlan, NOT_STREETS, linkReached, waysLine, loadBaseStreets, setBikeParkStations, setTransitWays, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
 import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
+import { BikeShare } from './game/bikeshare.js';
+import { addDockLayers, DOCK_BANDS, DOCK_FULL, DOCK_LAYER } from './map/bikeshare.js';
+import { BikeTool } from './ui/biketool.js';
 import { addLaneLayers, drawLanes, setOwnLanes, setStreetChanges } from './map/lanes.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
@@ -206,6 +209,7 @@ async function boot() {
   addPlanLayers(map, 'station-connectors-outline');
   addStreetLayers(map, 'bus-routes-casing');
   addContractLayers(map);
+  addDockLayers(map, 'station-markers'); // (over the people)
   const network = new Network(); // the player's bus routes, autosaved
   const finance = new Finance(rail, (id) => network.get(id)); // cash and the bus fleet, autosaved
   // Land value (SPEC §6.4, M6 stage 1): each zone's worth follows its transit access, measured weekly by the worker.
@@ -1271,7 +1275,42 @@ async function boot() {
     const id = plans.nextId('S');
     loadBaseStreets().then(() => streetEditor.open({ id, kind: 'street', ref: id.slice(1), name: '', type: 'local', points: [] }, true));
   };
-  const building = () => editor.active || railEditor.active || changeEditor.active || streetEditor.active;
+  // Bike share (M7 stage 5): its stations, the tool that changes them, and how much each is used (asked every few
+  // seconds while they are shown).
+  const bikeShare = new BikeShare();
+  finance.shareDocks = () => bikeShare.docks;
+  let coverReq = 0;
+  const coverReplies = new Map();
+  const bikeTool = new BikeTool(map, document.getElementById('palette'), {
+    share: bikeShare,
+    available: () => finance.available,
+    cover: (list) => new Promise((resolve) => {
+      coverReplies.set(++coverReq, resolve);
+      sim?.postMessage({ type: 'shareCover', req: coverReq, list });
+    }),
+    onSave: (changes, price) => {
+      if (price.cost > 0 && !finance.build(price.cost)) return false;
+      bikeShare.apply(changes);
+      sim?.postMessage({ type: 'bikeShare', list: bikeShare.forSim() });
+      const what = [price.opened && `${price.opened} opened`, price.resized && `${price.resized} resized`, price.removed && `${price.removed} removed`].filter(Boolean).join(', ');
+      const P = STANDING.bikeshare;
+      const d = Math.max(-STANDING.lanes.max, Math.min(STANDING.lanes.max, Math.trunc(+((price.opened * P.opened + price.removed * P.removed) * 10).toFixed(6)) / 10)); // (cut, not rounded: one at a time gains no more than all at once)
+      if (d) contracts.adjust('community', d, `Bike share stations: ${what}`);
+      contracts.note(`Bike share stations: ${what}${price.cost ? ` (${money(price.cost)})` : ''}. Riders can use them now.`);
+      showMoney();
+      return true;
+    },
+    onClose: () => clear(),
+  });
+  window.citydev.bikeTool = bikeTool;
+  const askShare = () => { if (bikeTool.active || bikeTool.shown) sim?.postMessage({ type: 'shareUse' }); };
+  setInterval(askShare, 5000);
+  const openBikeShare = (id = null) => {
+    if (building()) return;
+    clear();
+    Promise.all([bikeShare.ready, loadBaseStreets()]).then(() => { if (!building()) { bikeTool.open(id); askShare(); } });
+  };
+  const building = () => editor.active || railEditor.active || changeEditor.active || streetEditor.active || bikeTool.active;
   const selectPlan = (id) => {
     const p = plans.get(id);
     if (building() || !p) return;
@@ -1721,6 +1760,7 @@ async function boot() {
   document.getElementById('tool-lrt').onclick = () => newPlan('lrt');
   document.getElementById('tool-housing').onclick = () => startHousing();
   document.getElementById('tool-street').onclick = () => newStreet();
+  document.getElementById('tool-bikeshare').onclick = () => openBikeShare();
   window.citydev.plans = plans;
   window.citydev.railEditor = railEditor;
 
@@ -3108,6 +3148,23 @@ async function boot() {
   };
   btnCalls.onclick = toggleCalls;
 
+  // Bike share stations, by how busy they are; a click on one opens the tool on it.
+  const btnDocks = document.getElementById('overlay-docks');
+  btnDocks.onclick = () => {
+    bikeTool.shown = !bikeTool.shown;
+    btnDocks.setAttribute('aria-pressed', String(bikeTool.shown));
+    document.getElementById('docks-legend').hidden = !bikeTool.shown;
+    bikeShare.ready.then(() => { bikeTool.draw(); askShare(); });
+  };
+  const dockLegend = () => {
+    const colours = DOCK_BANDS.map(([, c]) => themed(c));
+    btnDocks.querySelector('.ov-swatch').style.background = gradient([...colours, DOCK_FULL]);
+    document.getElementById('docks-scale').style.background = gradient(colours);
+  };
+  dockLegend();
+  new MutationObserver(dockLegend).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+  document.getElementById('docks-full').style.background = DOCK_FULL;
+
   // Lines are thin: hit-test a small box around the pointer.
   const hit = (point) => {
     const box = [[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]];
@@ -3127,6 +3184,8 @@ async function boot() {
     if (plan.length) return { plan: plan[0].properties.plan };
     const street = map.queryRenderedFeatures(box, { layers: [STREET_LAYER, 'player-streets-plans'] });
     if (street.length) return { plan: street[0].properties.id };
+    const dock = bikeTool.shown && map.queryRenderedFeatures(box, { layers: [DOCK_LAYER] });
+    if (dock.length) return { dock: dock[0].properties.id };
     const bus = map.queryRenderedFeatures(box, { layers: BUS_LAYERS });
     if (bus.length) return { bus: bus[0].properties.line };
     if (!density && map.getZoom() >= 14) {
@@ -3141,6 +3200,7 @@ async function boot() {
     if (railEditor.active) return railEditor.click(e);
     if (changeEditor.active) return changeEditor.click(e);
     if (streetEditor.active) return streetEditor.click(e);
+    if (bikeTool.active) return bikeTool.click(e);
     const h = hit(e.point);
     if (!h) {
       const zone = density ? zoneAt(map, e.point) : null;
@@ -3151,6 +3211,7 @@ async function boot() {
     else if (h.newStation) selectNewStation(h.newStation, h.line);
     else if (h.dev) selectDev(h.dev);
     else if (h.busStop) selectStop(h.busStop);
+    else if (h.dock) openBikeShare(h.dock);
     else if (h.bus) selectBus(h.bus);
     else if (h.plan) selectPlan(h.plan);
     else if (h.bld) selectBuilding(h.bld);
@@ -3167,13 +3228,14 @@ async function boot() {
     if (railEditor.active) return railEditor.hover(e);
     if (changeEditor.active) return changeEditor.hover(e);
     if (streetEditor.active) return streetEditor.hover(e);
+    if (bikeTool.active) return bikeTool.hover(e);
     if (e.originalEvent.buttons || map.isMoving()) return; // (dragging: looking up what is under it each time costs frames)
     map.getCanvas().style.cursor = hit(e.point) || (density && zoneAt(map, e.point) !== null) ? 'pointer' : '';
   });
   document.addEventListener('keydown', (e) => {
     if (e.target.closest?.('input, select, textarea')) return;
     if (building()) {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : streetEditor.active ? streetEditor : changeEditor).undo(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : streetEditor.active ? streetEditor : bikeTool.active ? bikeTool : changeEditor).undo(); }
       return;
     }
     if (e.key === 'Escape' && ba.on) { endBeforeAfter(); return; }
@@ -3278,6 +3340,7 @@ async function boot() {
   }
   sim.postMessage({ type: 'fares', policy: finance.fares, now: true });
   sim.postMessage({ type: 'winterClearing', on: finance.winterClearing });
+  bikeShare.ready.then(() => sim.postMessage({ type: 'bikeShare', list: bikeShare.forSim() }));
   sendSettings();
   window.citydev.sim = sim; // console: citydev.sim.postMessage({ type: 'speed', value: 2000 }) to test ahead
   let simInfo = null;
@@ -3367,6 +3430,13 @@ async function boot() {
       if (el) el.textContent = `${m.used} now, ${m.peak} at most today${m.peak >= m.spaces ? ': it filled up' : ''}`;
     } else if (m.type === 'devPeople') {
       devPeopleSection(m);
+    } else if (m.type === 'shareUse') {
+      bikeShare.setUse(m.rows);
+      bikeTool.draw();
+      bikeTool.refresh();
+    } else if (m.type === 'shareCover') {
+      coverReplies.get(m.req)?.(m);
+      coverReplies.delete(m.req);
     } else if (m.type === 'place') {
       placeReplies.get(m.req)?.(m.name);
       placeReplies.delete(m.req);

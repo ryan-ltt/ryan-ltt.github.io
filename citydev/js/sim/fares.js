@@ -57,7 +57,8 @@ export function normalizeFares(p = {}) {
 }
 
 const AGE_UNDER5 = 0;
-const AGE_SCHOOL = 1;
+export const AGE_SCHOOL = 1;
+export const SHARE_RIDE = 2.2; // dollars a bike share ride, memberships and single rides together (2025: $17.1M over 7.8M rides)
 const AGE_TEEN = 2;
 const AGE_SENIOR = 5;
 const ROLE_CAMPUS = 3;

@@ -17,6 +17,8 @@
 //                that distance keep that share of their capacity, from the next car assignment; roads.js)
 //               {type: 'events', events}  (big events: [{day, lon, lat, zone, start, end, fans}], trips.js; a day's
 //                fans are planned the evening before)
+//               {type: 'bikeShare', list}  (your bike share stations; 'shareUse': their rides; 'shareCover', req, list:
+//                who lives and works near these)
 //               {type: 'settings', dest, frames}  (frames: motion updates a second, 20, 10 or 5; dest: how people weigh where to go, 'time' or 'logsum', or 'distance' as
 //                before them (tests): from the next day planned; travel.js destCost)
 // Messages out: {type: 'ready', anchor, ...}
@@ -58,7 +60,7 @@ import { laneFree, laneState } from './buslanes.js';
 import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, ownWay, roadFwd, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, setPlayerLines, setWalkDetours, stopsNear, Trains, walkMetres, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { buildWalkGraph, decodeDetours, FAR_M, walkDetourJob } from './walk.js';
-import { chooseTrip, destCost, KNOBS, MODES, setBikeParks, setHubStops, setUpTravel, transitFrom } from './travel.js';
+import { chooseTrip, destCost, KNOBS, linkShare, MODES, setBikeParks, setBikeShare, setHubStops, setUpTravel, transitFrom } from './travel.js';
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, Flows, laneArcs, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, stretchMinutes, worstStretches } from './roads.js';
 import { edgeCoords, withPlayerStreets } from './playerstreets.js';
 import { mulberry32 } from './rng.js';
@@ -122,7 +124,7 @@ function sizeHour(H) {
   for (const k of STOP_KEYS) H[k] = growTo(H[k], net.stops.length);
 }
 function newHour(hour) {
-  const H = { hour, mins: 0, fares: 0, trips: 0, packed: null };
+  const H = { hour, mins: 0, fares: 0, trips: 0, share: 0, packed: null };
   for (const k of [...LINE_KEYS, ...STOP_KEYS]) H[k] = new Float64Array(0);
   sizeHour(H);
   return H;
@@ -169,7 +171,7 @@ function packHours() {
     const stops = [];
     const sv = [];
     for (let s = 0; s < H.sb.length; s++) if (H.sb[s] || H.sd[s]) { stops.push(net.stops[s].id); sv.push(H.sb[s], H.sd[s]); }
-    const p = { hour: H.hour, mins: H.mins, fares: H.fares, trips: H.trips, lines: [...lineAt.keys()], lv: Float32Array.from(lv),
+    const p = { hour: H.hour, mins: H.mins, fares: H.fares, trips: H.trips, share: H.share, lines: [...lineAt.keys()], lv: Float32Array.from(lv),
       stops, sv: Float32Array.from(sv) };
     if (k > 0) H.packed = p;
     return p;
@@ -190,6 +192,7 @@ function restoreHours(saved) {
     H.mins = Math.min(60, H.mins + p.mins);
     H.fares += p.fares;
     H.trips += p.trips;
+    H.share += p.share ?? 0;
     p.lines.forEach((id, j) => {
       const i = lineIdx.get(id);
       if (i !== undefined) LINE_KEYS.forEach((key, q) => { H[key][i] += p.lv[j * LINE_KEYS.length + q]; });
@@ -239,8 +242,8 @@ const batches = []; // planned days: {day, trips, next}
 let planning = null; // tomorrow's plan in progress: a job with {day}
 let frozen = false; // the last frame before a pause has been sent
 let moving = []; // trips on a walk, bike or car leg
-let money = null; // today so far: {fares, trips, vh (vehicle-minutes by line index)}
-const newMoney = () => ({ fares: 0, trips: 0, vh: new Float64Array(net?.lines.length ?? 0) });
+let money = null; // today so far: {fares, trips, share (bike share rides), vh (vehicle-minutes by line index)}
+const newMoney = () => ({ fares: 0, trips: 0, share: 0, vh: new Float64Array(net?.lines.length ?? 0) });
 let where; // zone each agent is in now (-1 outside the city, -2 travelling)
 let travelling; // 1 while an agent is on a trip
 const deferred = new Map(); // agent -> trips due while still travelling
@@ -288,6 +291,8 @@ let bikeJobState = null;
 let bikeDeadline = 0;
 let bikeStreets = null; // the streets bikes ride (with yours and those outside: the lanes' edges)
 let winterClearing = false; // protected lanes and trails cleared of snow (finance setting)
+let bikeShareList = null; // your bike share stations: [{id, lon, lat, docks}] (travel.js setBikeShare); until sent, the city's
+let shareRestored = null; // the day's counts so far at each, saved with the game
 let bikeParkList = []; // your bike parking: [{lon, lat, stop}] (travel.js setBikeParks)
 let walking = null; // how much walking counts, by zone (transit.js walkWeights)
 let growth = null; // developments' buildings and who has moved in (growth.js)
@@ -387,7 +392,9 @@ async function boot() {
   runJob(transitJob, 0, true);
   paths = transitJob.result;
   transitJob = null;
-  travel = setUpTravel(city, net, bikeshare, busStreets.hubs ?? []);
+  travel = setUpTravel(city, net, busStreets.hubs ?? []);
+  bikeShareList ??= bikeshare.stations.map((s, k) => ({ id: `B${k}`, lon: s[1], lat: s[2], docks: s[3] }));
+  setBikeShare(travel, bikeShareList);
   setHubStops(travel);
   setBikeParks(travel, bikeParkList);
   travel.Z = roads.Z;
@@ -954,7 +961,7 @@ function setDestMethod(method) {
 function setLines(defs, suspend) {
   const { added, retired } = setPlayerLines(net, withStreets(defs), suspend);
   if (net.signals?.priority?.size) refreshPriority(); // (more or fewer buses calling for priority)
-  if (travel) { setHubStops(travel); setBikeParks(travel, bikeParkList); }
+  if (travel) { setHubStops(travel); setBikeParks(travel, bikeParkList); linkShare(travel); }
   trains.start(minute, added);
   for (const r of trains.retire(retired)) reroute(r, minute);
   startTransitJob(transitOcc, true);
@@ -1029,6 +1036,7 @@ function tick() {
     countRiders(); // the day's counts start again from 0
     trains.newDay();
     for (const p of travel.bikeParks) p.peak = p.used;
+    for (const s of travel.share.list) Object.assign(s, { before: s.rides, missedBefore: s.missed, rides: 0, missed: 0 });
     if (counted) for (const c of Object.values(counted)) c.fill(0);
   }
   roadTick();
@@ -1110,8 +1118,13 @@ function startTrip(b, j, time) {
   }
   travelling[agent] = 1;
   where[agent] = -2;
+  travel.now = time;
   const choice = chooseTrip(travel, paths, t, j, rng);
   modesToday[choice.mode] += K;
+  if (choice.share) {
+    money.share += K;
+    if (hours[0]) hours[0].share += K;
+  }
   if (choice.fare !== undefined) {
     money.fares += choice.fare * K;
     money.trips += K;
@@ -1748,9 +1761,11 @@ function stats() {
   const vehicleHours = {};
   let fares = 0;
   let trips = 0;
+  let share = 0;
   for (const H of hours) {
     fares += H.fares;
     trips += H.trips;
+    share += H.share;
     net.lines.forEach((l, i) => { if (H.vh[i]) vehicleHours[l.id] = (vehicleHours[l.id] ?? 0) + H.vh[i] / 60; });
   }
   postMessage({
@@ -1758,7 +1773,7 @@ function stats() {
     lines,
     span: span24(),
     modes: Object.fromEntries(MODES.map((m, i) => [m, modesToday[i]])),
-    money: money && { fares, trips, vehicleHours },
+    money: money && { fares, trips, share, vehicleHours },
   });
 }
 
@@ -1929,7 +1944,7 @@ function postLedger(day) {
       });
     });
   });
-  postMessage({ type: 'ledger', day, kind: kindOf(day * DAY_MIN), fares: money.fares, trips: money.trips, vehicleHours: hoursByLine(),
+  postMessage({ type: 'ledger', day, kind: kindOf(day * DAY_MIN), fares: money.fares, trips: money.trips, share: money.share, vehicleHours: hoursByLine(),
     capped: travel.counts.capped((travel.fares ?? normalizeFares()).cap) * K, lines });
 }
 
@@ -1945,7 +1960,8 @@ function daySnapshot() {
   net.lines.forEach((l, i) => add(l.id, trains.boardings[i] ?? 0, trains.leftBehind[i] ?? 0, money.vh[i] ?? 0));
   if (restored?.day === today) for (const [id, r] of Object.entries(restored.lines)) add(id, r.boardings, r.leftBehind, r.vh);
   return { day: today, trips: tripLog.copy(), devs: [...devTrips], events: [...eventTrips], gates: gateIn ? [...gateIn] : null,
-    fares: money.fares, paid: money.trips, modes: [...modesToday], lines, hours: packHours() };
+    fares: money.fares, paid: money.trips, share: money.share,
+    docks: travel.share.list.filter((s) => s.rides || s.missed || s.before || s.missedBefore).map((s) => [s.id, s.rides, s.missed, s.before, s.missedBefore]), modes: [...modesToday], lines, hours: packHours() };
 }
 
 function restoreDay(s) {
@@ -1960,8 +1976,44 @@ function restoreDay(s) {
   }
   money.fares += s.fares;
   money.trips += s.paid;
+  money.share += s.share ?? 0;
+  const docks = new Map((s.docks ?? []).map((r) => [r[0], r]));
+  for (const q of travel.share.list) {
+    const r = docks.get(q.id);
+    if (r) { q.rides += r[1]; q.missed += r[2]; q.before = r[3]; q.missedBefore = r[4]; }
+  }
   s.modes.forEach((v, i) => { modesToday[i] += v; });
   restored = { day: s.day, lines: s.lines };
+}
+
+// The share of residents, and of the jobs they and commuters have, within a walk of these bike share stations
+// ([[lon, lat], …]): {homes, jobs}, 0–1.
+function shareCover(list) {
+  const R = KNOBS.bikeShareM;
+  const grid = new Map();
+  const cell = (x, y) => Math.floor(x / R) * 100003 + Math.floor(y / R);
+  for (const [lon, lat] of list) {
+    const p = [lon * net.kx, lat * net.ky];
+    const key = cell(...p);
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(p);
+  }
+  const near = new Int8Array(city.blon.length).fill(-1); // by building
+  const at = (b) => {
+    if (near[b] >= 0) return near[b];
+    const x = city.blon[b] * net.kx;
+    const y = city.blat[b] * net.ky;
+    near[b] = 0;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const p of grid.get(cell(x + R * i, y + R * j)) ?? []) if (Math.hypot(p[0] - x, p[1] - y) < R) near[b] = 1;
+    return near[b];
+  };
+  const A = city.agents;
+  const n = [0, 0, 0, 0];
+  for (let i = 0; i < A.n; i++) {
+    if (A.home[i] >= 0) { n[0]++; n[1] += at(A.home[i]); }
+    if (A.anchor[i] >= 0 && (A.role[i] === 1 || A.role[i] === 5)) { n[2]++; n[3] += at(A.anchor[i]); }
+  }
+  return { homes: n[1] / Math.max(1, n[0]), jobs: n[3] / Math.max(1, n[2]) };
 }
 
 // The day's finished trips (triplog.js), K people each.
@@ -1989,6 +2041,12 @@ onmessage = (e) => {
   if (m.type === 'clock') clockSet(m.minute);
   if (m.type === 'trafficWatch') watched = m.list;
   if (m.type === 'bikeParks') { bikeParkList = m.list; if (travel) setBikeParks(travel, bikeParkList); }
+  if (m.type === 'bikeShare') { bikeShareList = m.list; if (travel) setBikeShare(travel, bikeShareList); }
+  // Each bike share station's rides (out and in) and people turned away, today and yesterday.
+  if (m.type === 'shareUse' && travel) {
+    postMessage({ type: 'shareUse', rows: travel.share.list.map((s) => [s.id, s.rides, s.missed, s.before, s.missedBefore]) });
+  }
+  if (m.type === 'shareCover' && city) postMessage({ type: 'shareCover', req: m.req, ...shareCover(m.list) });
   if (m.type === 'bikeParkUse' && travel) {
     const p = travel.bikeParks.find((q) => q.ids.includes(m.id));
     if (p) postMessage({ type: 'bikeParkUse', id: m.id, used: p.used * K, peak: p.peak * K, spaces: p.room * K });

@@ -109,6 +109,10 @@
           <b>Street</b>
           <span>Lay a new street, or change one: lanes for buses and bikes, one-way, a lower speed limit, traffic calming.</span>
         </button>
+        <button class="tool-card" id="tool-bikeshare">
+          <b>Bike share</b>
+          <span>Add, resize or remove stations of the city's shared bikes, so people without a bike can cycle, or ride to a station.</span>
+        </button>
         <button class="tool-card" id="tool-housing">
           <b>Public housing</b>
           <span>Build homes of your own within 500 m of a subway or LRT station, or a GO station with trains every 15 min all day. No developer pays in: you pay 120% of the cost and keep the (lower) rent.</span>
@@ -184,6 +188,7 @@
       <div id="density-options"></div>
       <div class="group-title">Streets</div>
       <button class="overlay-row" id="overlay-traffic" aria-pressed="false"><i class="ov-swatch" id="traffic-swatch"></i><span>Traffic</span><kbd>T</kbd></button>
+      <button class="overlay-row" id="overlay-docks" aria-pressed="false"><i class="ov-swatch"></i><span>Bike share stations</span></button>
       <div class="group-title">Vehicles</div>
       <button class="overlay-row" id="overlay-calls" aria-pressed="true" title="Zoom in to see them"><i class="ov-calls"><b>+</b><b>−</b></i><span>On and off at stops</span><kbd>N</kbd></button>
     </section>
@@ -206,6 +211,12 @@
       <div class="legend-title">Traffic <span id="traffic-period"></span></div>
       <div class="legend-scale" id="traffic-scale"></div>
       <div class="legend-ends"><span>Free flowing</span><span>3½× slower</span></div>
+    </div>
+    <div id="docks-legend" class="legend-part" hidden>
+      <div class="legend-title">Bike share: rides a dock, a day</div>
+      <div class="legend-scale" id="docks-scale"></div>
+      <div class="legend-ends"><span>0</span><span>9 or more</span></div>
+      <div class="legend-row"><span class="legend-swatch"><i class="sw person" id="docks-full"></i></span><span>Turned 1 in 10 or more away</span></div>
     </div>
     <div id="map-legend" class="legend-part"></div>
   </div>

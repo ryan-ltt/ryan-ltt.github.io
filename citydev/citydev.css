@@ -474,6 +474,8 @@ kbd {
 }
 #dock:not([hidden]) ~ #palette { left: 470px; }
 .pal-row { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.pal-row[hidden] { display: none; }
+.dock-count { align-self: center; }
 .pal-row + .pal-row { margin-top: 8px; }
 .pal-stats { flex: 1; min-width: 220px; color: var(--ink-soft); line-height: 1.4; }
 .pal-stats b { color: var(--ink); font-weight: 800; }

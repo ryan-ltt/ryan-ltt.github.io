@@ -24,6 +24,7 @@ function booksTable(cols) {
     <tbody>
       ${row('Fares', (b) => cell(money(b.fares)))}
       ${row('City subsidy', (b) => cell(money(b.subsidy)))}
+      ${row('Bike share rides', (b) => cell(money(b.share)))}
       ${groups.map(([g, label]) => row(label, (b) => cell(money(-b.costs[g]), 'neg'))).join('')}
       ${row('Running', (b) => cell(money(b.net, true), b.net < 0 ? 'neg' : 'pos'), 'total')}
       ${cols.some(([, , b]) => b.contracts) ? row('Contracts', (b) => cell(b.contracts ? money(b.contracts, true) : '—', b.contracts < 0 ? 'neg' : 'pos')) : ''}
@@ -60,10 +61,11 @@ export function renderOverview(el, fin, live) {
       <button data-clear aria-pressed="${fin.winterClearing}">${fin.winterClearing ? 'On' : 'Off'}</button></div>
     ${today ? `<dl class="fin">
         <dt>Last 24 hours: fares and subsidy</dt><dd>${money(today.fares + today.subsidy)}</dd>
-        <dt>Last 24 hours: vehicles running</dt><dd class="neg">${money(-(today.cost - today.costs.upkeep))}</dd>
+        <dt>Last 24 hours: bike share, ${Math.round(live.share ?? 0).toLocaleString('en-CA')} rides</dt><dd>${money(today.share)}</dd>
+        <dt>Last 24 hours: vehicles running</dt><dd class="neg">${money(-(today.cost - today.costs.upkeep - today.costs.bikeshare))}</dd>
       </dl>` : ''}
     <p class="fin-note">Each day is booked × 365/28 at midnight, so a 28-day year adds up to a real year. Recovery is
-      fares and subsidy over running costs: about 85% for the network you inherit, 120–125% for a skilled one.
+      fares, subsidy and bike share rides over running costs: about 85% for the network you inherit, 120–125% for a skilled one.
       Contracts, the main income for building, come later in M4; until then the credit limit can't end the game.</p>`);
 }
 

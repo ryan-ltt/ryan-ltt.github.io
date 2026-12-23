@@ -192,6 +192,7 @@ export const STANDING = {
     calm: { drivers: -0.4, community: 0.5 },
     max: 8,
   },
+  bikeshare: { opened: 0.05, removed: -0.1 }, // Community, per bike share station (M7 stage 5)
   slotsPer: 3, // one more contract slot for each this many completed…
   maxSlots: 6, // …up to this
 };
