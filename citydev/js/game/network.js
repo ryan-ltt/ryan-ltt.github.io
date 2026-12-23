@@ -3,7 +3,7 @@
 //
 // A route: {id, ref, name, colour, vehicle, headways, padding (PADDING key), waypoints, removed, added (the player's stop changes, see
 // busroutes.js), dirs: [{path, lengthM, stops: [{id, key, name, lon, lat, m}], edges, ends}] (outbound,
-// inbound; the street edges driven, for road times), count, runMin (weekday minutes end to end, [out, back] per
+// inbound; the street edges driven, for road times, found again by its path when the streets change: busroutes.js refit), count, runMin (weekday minutes end to end, [out, back] per
 // service period, estimated when drawn)}.
 
 import { LAYOVER_MIN, MODE, PADDING, SERVICE_PERIODS } from '../sim/transit.js';
@@ -119,8 +119,8 @@ export function shortage(routes, fleet) {
   return out;
 }
 
-// A route not routed yet (being drawn): it doesn't run.
-export const needsRouting = (r) => !r.dirs?.length || !r.dirs[0].edges;
+// A route not routed yet (being drawn), or with no way round a street removed since (broken): it doesn't run.
+export const needsRouting = (r) => !r.dirs?.length || !r.dirs[0].edges || !!r.broken;
 
 export function lineDef(r, scale = null) { // scale: {kind: [fraction of the timetable run, per period]}
   const tripsPerHour = {};

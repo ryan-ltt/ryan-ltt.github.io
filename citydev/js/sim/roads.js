@@ -26,7 +26,7 @@
 // transit-only street is driven only to reach it (a penalty in the searches).
 
 import { laneCapShare } from './buslanes.js';
-import { mayDrive } from './playerstreets.js';
+import { CLEARED, lostWay, mayDrive, reach } from './playerstreets.js';
 
 export const PERIODS = [
   { id: 'am', label: 'Morning rush', from: 6, to: 10, peak: 1.3, background: 0.15 },
@@ -88,6 +88,15 @@ export function buildRoads(streets, city, gateways) {
     const city = new Uint8Array(N);
     for (let k = 0; k < P0; k++) if (sim[k]) city[root(E.a[k])] = 1;
     for (let k = P0; k < E.a.length; k++) if (sim[k] && !city[root(E.a[k])]) sim[k] = 0;
+  }
+
+  // Roads cut off from the rest by a street removed carry no simulated traffic (local traffic only).
+  if (streets.removed) {
+    const W = streets.removed;
+    const g = { nodes: streets.nodes, edges: E };
+    const was = reach(g, (k) => !streets.skip?.[k] && SIMULATED.includes(streets.classes[W.cls[k]]), W.oneway);
+    const now = reach(g, (k) => sim[k] === 1);
+    for (let k = 0; k < E.a.length; k++) if (sim[k] && lostWay(E, k, was, now)) sim[k] = 0;
   }
 
   // Directed arcs of the simulated roads.
@@ -725,7 +734,7 @@ export function* bikeJob(streets, city, st = null, cleared = false) {
   const classes = streets.bikeClasses;
   for (let k = 0; k < E.a.length; k++) {
     const c = streets.classes[E.cls[k]];
-    if (c === 'motorway' || c === 'trunk') continue;
+    if (c === 'motorway' || c === 'trunk' || c === CLEARED) continue;
     const car = st?.carfree?.[k] ?? 0; // 1 pedestrian street (bikes walked), 2 cycling street
     for (const fwd of [1, 0]) {
       const lane = classes[Math.max(E.bike[k], st?.bike?.[2 * k + (fwd ? 0 : 1)] ?? 0)];

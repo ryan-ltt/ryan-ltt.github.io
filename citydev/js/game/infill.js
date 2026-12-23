@@ -5,6 +5,34 @@
 
 import { INFILL } from './contractdata.js';
 
+// A building on land you cleared (game/demolish.js, a site): homes, somewhere on it that is clear of the others. Resolves to it, or
+// null if there is no room left.
+export async function buildOnCleared(D, site, nameOf, rng = Math.random, avoid = []) {
+  const { kx, ky } = D.zones.hex;
+  const rings = site.area ? [site.area] : site.rings;
+  const homes = round10(Math.max(20, Math.min(400, (Math.min(4000, site.m2) * 1.8) / 85)));
+  for (let t = 0; t < 10; t++) {
+    const ring = rings[Math.floor(rng() * rings.length)];
+    const xs = ring.map((p) => p[0]);
+    const ys = ring.map((p) => p[1]);
+    const lon = lerp([Math.min(...xs), Math.max(...xs)], rng());
+    const lat = lerp([Math.min(...ys), Math.max(...ys)], rng());
+    const brief = { use: 'homes', homes, seed: `D${D.next}`, lon, lat };
+    const p = await D.plan(brief);
+    if (D.clash(p, avoid)) continue;
+    const lot = D.hooks.ring(p).slice(0, 4).reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]);
+    if (!rings.some((g) => near(lot, g, kx, ky))) continue;
+    return D.add({ ...brief, name: `New homes, ${nameOf(site.zone)}`, announceDays: INFILL.announceDays, source: 'Infill', infill: true });
+  }
+  return null;
+}
+// Is a point in a ring, or within 15 m of its corners' box (a lot faces the street, so a small one sits a little off)?
+function near([lon, lat], ring, kx, ky) {
+  const xs = ring.map((p) => p[0]);
+  const ys = ring.map((p) => p[1]);
+  return lon >= Math.min(...xs) - 15 / kx && lon <= Math.max(...xs) + 15 / kx && lat >= Math.min(...ys) - 15 / ky && lat <= Math.max(...ys) + 15 / ky;
+}
+
 const lerp = ([a, b], t) => a + (b - a) * t;
 const round10 = (x) => Math.max(10, Math.round(x / 10) * 10);
 

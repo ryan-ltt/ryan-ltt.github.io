@@ -147,10 +147,91 @@ export function edgeCoords(g, k) {
 // base: a street graph (streets.json, or with outside.json's streets: busroutes.js withOutside). list: your opened
 // streets in order, [{id, type, name, pts: [[lon, lat]], joins: [node | "S3:2" | null]}]. The result marks the
 // streets outside the city and the city streets split by a junction of yours (`skip`) for the roads, where yours
-// start (`playerFrom`), the city street each edge is (a piece of) (`origin`, -1 for yours), and the street, the city's
-// or yours, that each piece is of (`whole`, -1 for one not split).
+// start (`playerFrom`), the city street each edge is (a piece of) (`origin`, -1 for yours), the street, the city's
+// or yours, that each piece is of (`whole`, -1 for one not split), and the stretch of yours it is (`ownOf`, "S3:2").
 // Plans of kind 'street' that build no street of their own.
-const NOT_BUILT = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'oneway', 'speed', 'calm']);
+const NOT_BUILT = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'oneway', 'speed', 'calm', 'remove']);
+
+// Streets removed (M7 stage 7): {type: 'remove', edges (the city's), own (stretches of yours, "S3:2"), twoway (one-way streets
+// they left with no way in or out: two-way now), land: 'green' | 'clear'}.
+// None is taken out of the graph, so nothing is renumbered: a green strip's become trails (walked and cycled), cleared
+// land's a class of their own that nothing uses. The graph's `removed`: {mark (per edge, 1 green, 2 cleared), cls, oneway
+// (as they were)}. `noBus`: car-free streets closed to buses too.
+export const CLEARED = 'cleared';
+export function removedStreets(list) {
+  const city = new Map(); // edge -> 1 | 2
+  const own = new Map(); // "S3:2" -> 1 | 2
+  const twoway = new Set();
+  for (const s of list) {
+    if (s.type !== 'remove') continue;
+    for (const k of s.twoway ?? []) twoway.add(k);
+    for (const k of s.edges ?? []) city.set(k, s.land === 'clear' ? 2 : 1);
+    for (const j of s.own ?? []) own.set(j, s.land === 'clear' ? 2 : 1);
+  }
+  return { city, own, twoway };
+}
+function takeAway(g, list) {
+  const { city, own, twoway } = removedStreets(list);
+  const shut = new Set(list.flatMap((s) => (s.type === 'carfree' && s.closed ? s.edges : [])));
+  const n = g.edges.a.length;
+  if (shut.size) g.noBus = Uint8Array.from({ length: n }, (_, k) => (shut.has(g.origin[k]) ? 1 : 0));
+  if (!city.size && !own.size) return g;
+  const E = g.edges;
+  g.removed = { mark: new Uint8Array(n), cls: E.cls.slice(), oneway: E.oneway.slice() };
+  const trail = g.classes.indexOf('trail');
+  g.classes = [...g.classes, CLEARED];
+  for (let k = 0; k < n; k++) {
+    const m = g.origin[k] >= 0 ? city.get(g.origin[k]) : own.get(g.ownOf[k]);
+    if (!m && twoway.has(g.origin[k])) E.oneway[k] = 0;
+    if (!m) continue;
+    g.removed.mark[k] = m;
+    E.cls[k] = m === 1 ? trail : g.classes.length - 1;
+    E.oneway[k] = 0;
+    E.bike[k] = m === 1 ? g.bikeClasses.indexOf('trail') : 0;
+  }
+  return g;
+}
+
+// Which nodes cars reach from the network's middle (F) and reach it from (R), over the streets use(k) allows: {F, R}
+// (Uint8 per node). oneway: each street's, as driven.
+export function reach(g, use, oneway = g.edges.oneway) {
+  const E = g.edges;
+  const N = g.nodes.length / 2;
+  const start = new Int32Array(N + 1);
+  const ks = [];
+  for (let k = 0; k < E.a.length; k++) if (use(k)) { ks.push(k); start[E.a[k] + 1]++; start[E.b[k] + 1]++; }
+  for (let i = 0; i < N; i++) start[i + 1] += start[i];
+  const fill = start.slice(0, N);
+  const at = new Int32Array(start[N]);
+  for (const k of ks) { at[fill[E.a[k]]++] = k; at[fill[E.b[k]]++] = k; }
+  let live = 0;
+  for (let i = 0; i < N; i++) if (start[i + 1] > start[i]) live++;
+  const go = (from, back) => {
+    const seen = new Uint8Array(N);
+    const queue = [from];
+    seen[from] = 1;
+    for (let q = 0; q < queue.length; q++) {
+      const n = queue[q];
+      for (let i = start[n]; i < start[n + 1]; i++) {
+        const k = at[i];
+        const fwd = (E.a[k] === n) !== back;
+        const m = E.a[k] === n ? E.b[k] : E.a[k];
+        if (!seen[m] && mayDrive(oneway[k], fwd)) { seen[m] = 1; queue.push(m); }
+      }
+    }
+    return [seen, queue.length];
+  };
+  for (let t = 0; t < 20 && t < ks.length; t++) { // (a node of the main network: most others are reached from it)
+    const n = E.a[ks[Math.floor(((t + 0.5) * ks.length) / 20)]];
+    const [F, nF] = go(n, false);
+    if (nF < live / 2) continue;
+    const [R, nR] = go(n, true);
+    if (nR >= live / 2) return { F, R };
+  }
+  return { F: new Uint8Array(N).fill(1), R: new Uint8Array(N).fill(1) };
+}
+// Was street k of more use before: could cars get to an end of it, or away, that they can't now?
+export const lostWay = (E, k, was, now) => [E.a[k], E.b[k]].some((n) => was.F[n] + was.R[n] > now.F[n] + now.R[n]);
 
 export function withPlayerStreets(base, list) {
   const B = base.edges;
@@ -173,6 +254,7 @@ export function withPlayerStreets(base, list) {
   const split = new Set(); // edges replaced (for the roads) by their pieces
   const origin = []; // of each added edge
   const whole = []; // and the street it is a piece of, the city's or yours (-1: a whole one)
+  const ownOf = []; // and the stretch of yours it is, or is a piece of ("S3:2")
   // A street's pieces so far (a city street's, or a stretch of yours: segEdge), [{t0, t1, e (the edge), line
   // (ints)}], cut at t: the junction's node.
   const pieces = new Map();
@@ -207,6 +289,7 @@ export function withPlayerStreets(base, list) {
       geom.push(g);
       origin.push(k < nB ? k : origin[k - nB]);
       whole.push(k);
+      ownOf.push(k < nB ? undefined : ownOf[k - nB]);
       return { t0, t1, e: edges.a.length - 1, line };
     };
     split.add(p.e);
@@ -226,6 +309,7 @@ export function withPlayerStreets(base, list) {
       geom.push([]);
       origin.push(-1);
       whole.push(-1);
+      ownOf.push(undefined);
       return edges.a.length - 1;
     };
     const both = new Map(); // a point on a divided road: the junction on each carriageway
@@ -254,13 +338,14 @@ export function withPlayerStreets(base, list) {
     };
     for (let i = 1; i < ids.length; i++) {
       const e = link(nearest(i - 1, i), nearest(i, i - 1));
-      if (e >= 0) segEdge.set(`${s.id}:${i - 1}`, e);
+      if (e >= 0) { segEdge.set(`${s.id}:${i - 1}`, e); ownOf[e - nB] = `${s.id}:${i - 1}`; }
     }
   }
   const n = edges.a.length;
   const from = Int32Array.from({ length: n }, (_, k) => (k < nB ? k : origin[k - nB]));
   const busOnly = base.busOnly ? Uint8Array.from({ length: n }, (_, k) => (from[k] >= 0 ? base.busOnly[from[k]] : 0)) : undefined;
   const skip = Uint8Array.from({ length: n }, (_, k) => ((k >= cityEdges && k < nB) || split.has(k) ? 1 : 0));
-  return { ...base, nodes, edges, geom, names, busOnly, skip, playerFrom: nB, origin: from,
-    whole: Int32Array.from({ length: n }, (_, k) => (k < nB ? -1 : whole[k - nB])) };
+  return takeAway({ ...base, nodes, edges, geom, names, busOnly, skip, playerFrom: nB, origin: from,
+    whole: Int32Array.from({ length: n }, (_, k) => (k < nB ? -1 : whole[k - nB])),
+    ownOf: Array.from({ length: n }, (_, k) => (k < nB ? undefined : ownOf[k - nB])) }, list);
 }

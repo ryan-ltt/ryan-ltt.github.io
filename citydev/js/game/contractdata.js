@@ -190,7 +190,7 @@ export const STANDING = {
     oneway: { drivers: 0.3, community: -0.3 },
     twoway: { drivers: -0.3, community: 0.3 },
     speed: { drivers: -0.4, community: 0.3 },
-    calm: { drivers: -0.4, community: 0.5 },
+    calm: { drivers: -0.4, community: 0.5 }, // (a street removed: streets.js REMOVE and REMOVED_LAND)
     max: 8,
   },
   bikeshare: { opened: 0.05, removed: -0.1 }, // Community, per bike share station (M7 stage 5)

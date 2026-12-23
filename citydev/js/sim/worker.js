@@ -3,6 +3,8 @@
 // Messages in:  {type: 'speed', value}  ·  {type: 'pause', value}
 //               {type: 'route', req, waypoints, removed, added}  (a bus route through these [lon, lat] points
 //                for the route tool, with the stop keys the player removed and junction ids added)
+//               {type: 'refit', routes: [{id, dirs, removed, added, broken}]}  (your bus routes, found again on the
+//                streets as they are now: busroutes.js refit)
 //               {type: 'place', req, lon, lat, bearing}  (a name for a new station there: the cross street)
 //               {type: 'stop', id}  (live numbers for a stop's panel)
 //               {type: 'vehicle', id}  (what a vehicle is doing, for its panel: vehicleInfo)
@@ -42,6 +44,9 @@
 //                events: [event day, fans' trips, by transit] for event days today and yesterday, agents)
 //               {type: 'stop', id, waiting, boardings, lines}  (people waiting now, boarded today, line ids)
 //               {type: 'vehicle', id, ...}  (vehicleInfo; {id, gone} once it is back at the depot)
+//               {type: 'refit', rows}  (the routes that changed: {id, dirs, count, runMin}, {id, error} with no way
+//                round, or {id, ok: true} for one sent as broken that runs again as it was)
+//               {type: 'transitWays', ways, tracks: [[city edge, line ids]]}  (tracks: streets with rails in them)
 //               {type: 'route', req, dirs: [{path, lengthM, stops, edges, ends}] (outbound, inbound), wpAt, choices,
 //                count, removed, added, runMin} or {type: 'route', req, error}  (runMin: weekday minutes end to
 //                end, [out, back] per service period)  (wpAt: each waypoint's index into the outbound path;
@@ -54,7 +59,7 @@
 import { buildPopulation, CATEGORIES, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
 import { accessJob, accessJobSteps } from './access.js';
-import { develop, makeGrowth, underLot } from './growth.js';
+import { demolish, develop, makeGrowth, underLot } from './growth.js';
 import { applyGrades, applyPriority, busStretchMinutes, carPriority, freeAt, roadSignals, signalDelays } from './transit.js';
 import { laneFree, laneState } from './buslanes.js';
 import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, ownWay, roadFwd, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
@@ -63,9 +68,9 @@ import { buildWalkGraph, decodeDetours, FAR_M, walkDetourJob } from './walk.js';
 import { chooseTrip, destCost, KNOBS, linkShare, MODES, setBikeParks, setBikeShare, setHubStops, setLots, setParking, setUpTravel, transitFrom } from './travel.js';
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, enterArcs, Flows, freightFlows, inRing, laneArcs, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, stretchMinutes,
   tollArcs, trucksPer, worstStretches } from './roads.js';
-import { edgeCoords, withPlayerStreets } from './playerstreets.js';
+import { CLEARED, edgeCoords, withPlayerStreets } from './playerstreets.js';
 import { mulberry32 } from './rng.js';
-import { buildBusGraph, withOutside, placeName, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
+import { buildBusGraph, withOutside, placeName, refit, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
 import { along, buildStreetPaths, sideAlong, streetPath as walkPath } from './streetpaths.js';
 import { normalizeFares, TripCounts } from './fares.js';
 import { TripLog } from './triplog.js';
@@ -523,20 +528,23 @@ async function boot() {
   postTraffic();
   postTransitWays();
   booted = true;
+  if (refitWaiting) refitRoutes(refitWaiting);
+  refitWaiting = null;
   setInterval(tick, TICK_MS);
   setInterval(() => { if (paused) frame(); }, 250); // one last frame on pause (frame() sends it once)
   setInterval(stats, STATS_MS);
 }
 
+const pendingDemos = new Map(); // buildings you demolished, emptied with the next (growth.js demolish)
 // Move people into developments (growth.js): between days' plans, so no plan holds stale building arrays. Tells
 // the game how each zone's residents and jobs changed.
 function applyDevs() {
-  if (!pendingDevs.size) return;
+  if (!pendingDevs.size && !pendingDemos.size) return;
   const A = city.agents;
   const zones = new Map();
   const cleared = [];
-  for (const d of pendingDevs.values()) {
-    const r = develop(growth, city, d);
+  for (const d of [...pendingDevs.values(), ...pendingDemos.values()]) {
+    const r = pendingDemos.has(d.id) ? demolish(growth, city, d) : develop(growth, city, d);
     if (r.cleared) cleared.push([d.id, r.cleared.res, r.cleared.jobs, r.cleared.buildings]);
     for (const [z, [res, jobs]] of r.zones) {
       const v = zones.get(z) ?? [0, 0];
@@ -550,6 +558,7 @@ function applyDevs() {
     }
   }
   pendingDevs.clear();
+  pendingDemos.clear();
   if (travel && zones.size) setParking(travel, parkSupply); // (more jobs want more parking)
   for (const [id, s] of growth.devs) {
     devDoors.add(doorKey(city.blon[s.b], city.blat[s.b]));
@@ -889,13 +898,15 @@ function useWalkStreets() {
   walkDetours = walkBase.slice();
   const n0 = streetsData.nodes.length / 2;
   const n1 = mine.nodes.length / 2;
-  if (n1 > n0) {
+  const gone = mine.removed ? [...new Set([...mine.removed.mark.keys()].filter((k) => mine.removed.mark[k]).flatMap((k) => [mine.edges.a[k], mine.edges.b[k]]))] : [];
+  if (n1 > n0 || gone.length) {
     const G = buildWalkGraph(mine, pathsData, city.kx, city.ky);
     const near = [];
+    const close = (z, i) => Math.hypot(G.x[i] - city.zx[z], G.y[i] - city.zy[z]) < FAR_M;
     for (let z = 0; z < city.nz; z++) {
-      for (let i = n0; i < n1; i++) {
-        if (Math.hypot(G.x[i] - city.zx[z], G.y[i] - city.zy[z]) < FAR_M) { near.push(z); break; }
-      }
+      let is = gone.some((i) => close(z, i));
+      for (let i = n0; i < n1 && !is; i++) is = close(z, i);
+      if (is) near.push(z);
     }
     const steps = walkDetourJob(G, city.zx, city.zy, walkDetours, near);
     while (!steps.next().done);
@@ -921,7 +932,7 @@ function calmWalks(g) {
   const near = [];
   for (let z = 0; z < city.nz; z++) if (calm.some(([x, y]) => Math.hypot(x - city.zx[z], y - city.zy[z]) < CALM_NEAR_M)) near.push([z, 0, 0]);
   if (!near.length) return;
-  const slow = ['motorway', 'trail'].map((c) => g.classes.indexOf(c));
+  const slow = ['motorway', 'trail', CLEARED].map((c) => g.classes.indexOf(c));
   for (let k = 0; k < E.a.length; k++) {
     if (slow.includes(E.cls[k]) || g.skip?.[k]) continue;
     const [x, y] = mid(k);
@@ -935,15 +946,26 @@ function calmWalks(g) {
 }
 
 // The ways along the city's streets (edge × 2, + 1 driven from its b end) the lines on them run, for the one-way tool:
-// [[way, [line ids], 1 if streetcars run it]]. Not lines on tracks of their own beside the traffic.
+// [[way, [line ids], 1 if streetcars run it]]. Not lines on tracks of their own beside the traffic. And every street with
+// rails in it, those too: [[edge, [line ids]]] (it can't be removed).
 function postTransitWays() {
   const out = new Map();
   const rails = new Set();
+  const tracks = new Map();
   const { origin } = busGraph.streets;
   const n = streetsData.edges.a.length;
   for (const sv of net.services) {
     const line = net.lines[sv.line];
-    if (line.retired || !sv.road?.edges || (line.mode !== 'bus' && line.mode !== 'streetcar') || ownWay(line)) continue;
+    if (line.retired || !sv.road?.edges) continue;
+    if (line.mode !== 'bus') {
+      for (const e of sv.road.edges) {
+        const k = origin ? origin[e] : e;
+        if (k < 0 || k >= n) continue;
+        if (!tracks.has(k)) tracks.set(k, new Set());
+        tracks.get(k).add(line.id);
+      }
+    }
+    if ((line.mode !== 'bus' && line.mode !== 'streetcar') || ownWay(line)) continue;
     const fwd = roadFwd(net, sv.road);
     sv.road.edges.forEach((e, i) => {
       const k = origin ? origin[e] : e;
@@ -956,8 +978,25 @@ function postTransitWays() {
       }
     });
   }
-  postMessage({ type: 'transitWays', ways: [...out].map(([w, ids]) => [w, [...ids], rails.has(w) ? 1 : 0]) });
+  postMessage({ type: 'transitWays', ways: [...out].map(([w, ids]) => [w, [...ids], rails.has(w) ? 1 : 0]), tracks: [...tracks].map(([k, ids]) => [k, [...ids]]) });
 }
+
+// Your bus routes found again on the streets as they are now (busroutes.js refit; asked for whenever the streets are sent):
+// 'refit' rows for those that changed, {id, dirs, count, runMin} or {id, error}, or {id, ok} for one flagged before that runs again.
+function refitRoutes(routes) {
+  const rows = [];
+  for (const r of routes) {
+    const f = refit(busGraph, r, railStops);
+    if (f?.error) rows.push({ id: r.id, error: f.error });
+    else if (f) rows.push({ id: r.id, ...f, runMin: runMinutes(f.dirs) });
+    else if (r.broken) rows.push({ id: r.id, ok: true });
+  }
+  if (rows.length) postMessage({ type: 'refit', rows });
+}
+// A route's minutes end to end each way on a weekday, per service period, in the traffic learned so far.
+const runMinutes = (dirs) => SERVICE_PERIODS.map((_, p) => dirs.map((d) => (d.stops.length < 2 ? 0
+  : roadRunMinutes(net, 'bus', { edges: d.edges, ends: d.ends, stopAt: d.stops.map((x) => x.m) }, 'weekday', p))));
+let refitWaiting = null; // asked for before the city is ready
 
 // Bike times on your streets, lanes and car-free streets, in the background (the last ones are used until then).
 function startBikeJob() {
@@ -1956,6 +1995,11 @@ function signalsForMap(P) {
       else if (E.len[k] - at < 35 && deg(E.b[k]) > 2) node[c] = E.b[k];
     }
   }
+  // (every street at it removed: no light)
+  const roadsAt = new Uint8Array(n);
+  for (const [v, c] of P.nodeSig) if (deg(v)) roadsAt[c] = 1;
+  for (const [k, list] of P.edgeSig) if (E.cls[k] < 8) for (const [, c] of list) roadsAt[c] = 1;
+  const bare = (c) => !roadsAt[c];
   const half = (k) => E.lanes[k] * 1.65 + 1; // (the road surface each side of an edge, with a little curb space)
   const put = (cx, cy, ux, uy, along, side, ph, c) => {
     pos.push(mercX(cx / kx) - AX, mercY(cy / ky) - AY, ux, -uy); // (Mercator y runs south)
@@ -1978,6 +2022,7 @@ function signalsForMap(P) {
   for (const [k, list] of P.edgeSig) for (const [, c] of list) if (!onEdge.has(k)) onEdge.set(k, c);
   const drawn = new Set();
   for (let c = 0; c < n; c++) {
+    if (bare(c)) continue;
     if (node[c] < 0) { // (partway along a street: the major road both ways)
       const ux = Math.cos(P.majB[c]);
       const uy = Math.sin(P.majB[c]);
@@ -2216,6 +2261,7 @@ onmessage = (e) => {
     streetsSet();
     if (booted && changed) rebuildStreets();
   }
+  if (m.type === 'refit') { if (booted) refitRoutes(m.routes); else refitWaiting = m.routes; }
   if (m.type === 'files') postMessage({ type: 'files', urls: [self.location.href, ...performance.getEntriesByType('resource').map((e) => e.name)] });
   if (m.type === 'restoreDay') { if (money) restoreDay(m.day); else pendingRestore = m.day; }
   if (m.type === 'restoreHours') { if (money) restoreHours(m.hours); else pendingHours = m.hours; }
@@ -2237,8 +2283,9 @@ onmessage = (e) => {
   // Developments' totals (game/developments.js); people move in before the next day is planned.
   if (m.type === 'events') { events = m.events; if (city) city.events = events; }
   if (m.type === 'develop') for (const d of m.devs) pendingDevs.set(d.id, d);
-  // A site being planned: who its lot would displace (main.js design panel).
-  if (m.type === 'underLot') postMessage({ type: 'underLot', req: m.req, ...(city ? underLot(growth, city, m.ring) : { pending: true }) });
+  if (m.type === 'demolish') for (const x of m.list) pendingDemos.set(x.id, x);
+  // A site being planned, or buildings to demolish (ring, sim, devs): who it would displace.
+  if (m.type === 'underLot') postMessage({ type: 'underLot', req: m.req, ...(growth ? underLot(growth, city, m) : { pending: true }) });
   if (m.type === 'lines' && city) { railStops = [...cityRailStops, ...(m.stations ?? [])]; setLines(m.lines, m.suspend ?? []); restoreLines(); }
   // The city's streetcar lines on the player's timetable (feedback after M6): {lineId: {weekday: [24], …}}; a line
   // left out goes back to its own service. Dispatch reads trips an hour as it goes, so it takes effect at once.
@@ -2385,10 +2432,7 @@ onmessage = (e) => {
     const added = m.added ?? [];
     const st = routeStops(busGraph, r, railStops, removed, added);
     const dirs = [[r.out, st.out], [r.back, st.back]].map(([d, stops]) => ({ path: d.path, lengthM: d.lengthM, stops, ...roadAlong(busGraph, d) }));
-    // End-to-end minutes each way on a weekday, per service period, in the traffic learned so far.
-    const runMin = SERVICE_PERIODS.map((_, p) => dirs.map((d) => (d.stops.length < 2 ? 0
-      : roadRunMinutes(net, 'bus', { edges: d.edges, ends: d.ends, stopAt: d.stops.map((x) => x.m) }, 'weekday', p))));
-    postMessage({ type: 'route', req: m.req, wpAt: r.out.wpAt, choices: st.choices, count: st.count, removed, added, dirs, runMin });
+    postMessage({ type: 'route', req: m.req, wpAt: r.out.wpAt, choices: st.choices, count: st.count, removed, added, dirs, runMin: runMinutes(dirs) });
   }
 
 };

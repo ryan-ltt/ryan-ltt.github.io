@@ -82,10 +82,11 @@ export class Developments {
     this.zones = zones;
     this.hooks = hooks;
     this.list = [];
+    this.gone = []; // those demolished (game/demolish.js): their people moved in, then out again, after a reload too
     this.next = 1;
     try {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null');
-      if (s?.version === 1) { this.list = s.list; this.next = s.next; }
+      if (s?.version === 1) { this.list = s.list; this.gone = s.gone ?? []; this.next = s.next; }
     } catch (e) {
       console.warn('Could not read the saved developments', e);
     }
@@ -95,11 +96,12 @@ export class Developments {
       d.massing = design({ use: d.use, ...d.brief, seed: d.seed ?? d.id });
       if (d.state === 'open') zones.dwellings[d.zone] += d.homes;
     }
+    for (const d of this.gone) d.massing = design({ use: d.use, ...d.brief, seed: d.seed ?? d.id });
   }
 
   save() {
-    const list = this.list.map(({ massing, ...d }) => d);
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, list, next: this.next }));
+    const bare = (l) => l.map(({ massing, ...d }) => d);
+    localStorage.setItem(KEY, JSON.stringify({ version: 1, list: bare(this.list), gone: bare(this.gone), next: this.next }));
   }
 
   get(id) { return this.list.find((d) => d.id === id); }
@@ -182,7 +184,20 @@ export class Developments {
       return true;
     };
     return this.list.find((o) => o.id !== d.id && Math.hypot((o.frame.lon - d.frame.lon) * kx, (o.frame.lat - d.frame.lat) * ky) < 700 && overlaps(box(this.hooks.ring(o))))
-      ?? avoid.find((ring) => overlaps(box(ring))) ?? null;
+      ?? avoid.find((ring) => overlaps(box(ring))) ?? (this.onKept(this.hooks.ring(d)) ? { name: 'a green space or a demolition' } : null);
+  }
+
+  // Does a lot reach onto land kept free (hooks.kept: green spaces, and demolitions going on)?
+  onKept(lot) {
+    const inside = ([x, y], P) => {
+      let c = false;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
+      return c;
+    };
+    const [a, b, c, d] = lot;
+    const pts = [];
+    for (let i = 0; i <= 6; i++) for (let j = 0; j <= 6; j++) pts.push([0, 1].map((k) => (a[k] * (6 - i) + b[k] * i) * (6 - j) / 36 + (d[k] * (6 - i) + c[k] * i) * j / 36));
+    return (this.hooks.kept?.() ?? []).some((ring) => Math.abs(ring[0][0] - a[0]) < 0.02 && (pts.some((p) => inside(p, ring)) || ring.some((p) => inside(p, [a, b, c, d]))));
   }
 
   // A site for a brief (plan's) as near its own as its lot is clear of the others, up to 240 m away; its own if none is.
@@ -252,6 +267,15 @@ export class Developments {
     this.list = this.list.filter((d) => d.id !== id);
     this.save();
     this.onChange?.();
+  }
+
+  // One demolished.
+  demolish(id) {
+    const d = this.get(id);
+    if (!d) return;
+    if (d.state === 'open') this.zones.dwellings[d.zone] -= d.homes;
+    this.gone.push(d);
+    this.drop(id);
   }
 
   remove(id) {

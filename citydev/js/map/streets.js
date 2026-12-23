@@ -53,6 +53,45 @@ export function addStreetLayers(map, before) {
   });
 }
 
+// Streets removed (M7 stage 7): the land over the base map's road, as wide as it draws it from afar and as the street was up
+// close: a green strip with its path, or bare ground. Under everything of ours (streets that cross it stay whole).
+const GONE_W = { big: [2.5, 3.5, 6, 26, 205], major: [1.5, 2, 4.5, 20, 158], minor: [0, 0, 2.5, 13, 102] };
+const goneWidth = ['interpolate', ['exponential', 2], ['zoom'], ...[7, 10, 13, 16, 19].flatMap((z, i) => [z,
+  ['match', ['get', 'w'], 'big', GONE_W.big[i], 'major', GONE_W.major[i], GONE_W.minor[i]]])];
+export function addRemovedLayers(map, before) {
+  map.addSource('removed-streets', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'removed-streets', type: 'line', source: 'removed-streets', filter: ['==', ['get', 'type'], 'land'], layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: { 'line-color': ['match', ['get', 'land'], 'green', '#dfe8d0', '#f7f2e8'], 'line-width': goneWidth } }, before); // (basemap.js park, residential)
+  map.addLayer({ id: 'removed-paths', type: 'line', source: 'removed-streets', minzoom: 13, filter: ['==', ['get', 'type'], 'path'],
+    layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#d9c9a3', 'line-width': width() } }, before);
+}
+const BIG = new Set(['motorway', 'trunk']);
+const MAJOR = new Set(['primary', 'secondary', 'tertiary']);
+const TRIM_M = 8; // kept clear of a street still there at its end
+// list: game/streets.js removedLines().
+export function setRemovedStreets(map, list) {
+  map.getSource('removed-streets')?.setData({ type: 'FeatureCollection',
+    features: list.flatMap((s) => [
+      line(trimmed(s.ll, s.ends), { type: 'land', land: s.land, w: BIG.has(s.cls) ? 'big' : MAJOR.has(s.cls) ? 'major' : 'minor' }),
+      ...(s.land === 'green' ? [line(s.ll, { type: 'path' })] : [])]) });
+}
+function trimmed(ll, ends) {
+  const kx = 111320 * Math.cos((43.7 * Math.PI) / 180);
+  const len = (a, b) => Math.hypot((a[0] - b[0]) * kx, (a[1] - b[1]) * 111132);
+  const total = ll.slice(1).reduce((t, p, i) => t + len(ll[i], p), 0);
+  const cut = (pts, by) => {
+    const out = pts.slice();
+    while (out.length > 2 && len(out[0], out[1]) <= by) { by -= len(out[0], out[1]); out.shift(); }
+    const f = Math.min(0.9, by / (len(out[0], out[1]) || 1));
+    out[0] = [out[0][0] + (out[1][0] - out[0][0]) * f, out[0][1] + (out[1][1] - out[0][1]) * f];
+    return out;
+  };
+  const by = Math.min(TRIM_M, total * 0.35);
+  let out = ends[0] ? cut(ll, by) : ll;
+  if (ends[1]) out = cut(out.slice().reverse(), by).reverse();
+  return out;
+}
+
 const line = (coords, props) => ({ type: 'Feature', properties: props, geometry: { type: 'LineString', coordinates: coords } });
 
 // items: [{id, type, state ('open' | 'plan'), ll, selected}] (being built: drawn by the works layers).

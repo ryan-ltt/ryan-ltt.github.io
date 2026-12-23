@@ -94,7 +94,7 @@ export class LineTable {
       <div class="ltable">
         <div class="lt-head">${COLUMNS.map(([c, label, title]) =>
           `<button data-sort="${c}" title="${(title?.[this.mode] ?? title) || 'Sort'}">${label}${arrow(c)}</button>`).join('')}</div>
-        ${rows.map((r) => `<button class="lt-row${r.id === this.selected ? ' selected' : ''}" data-row="${esc(r.id)}">
+        ${rows.map((r) => `<button class="lt-row${r.id === this.selected ? ' selected' : ''}" data-row="${esc(r.id)}"${r.broken ? ` title="Not running: ${esc(r.broken.toLowerCase())}"` : ''}>
           <span class="lt-name">${r.chip}<span>${esc(r.name)}</span></span>
           <span data-c="riders"></span><span data-c="left"></span><span data-c="running"></span>
           <span class="lt-full" data-c="full"><i></i><b></b></span><span data-c="ontime"></span></button>`).join('')}
@@ -116,6 +116,7 @@ export class LineTable {
       row.querySelector('[data-c="left"]').textContent = d ? fmt(d.left) : '—';
       const run = this.value(r, 'running');
       row.querySelector('[data-c="running"]').textContent = d ? (run > 0 && run < 9.95 ? run.toFixed(1) : fmt(run)) : '—';
+      if (r.broken) row.querySelector('[data-c="running"]').innerHTML = '<span class="neg">stopped</span>';
       const f = this.value(r, 'full');
       const cell = row.querySelector('[data-c="full"]');
       cell.querySelector('i').style.width = `${Math.min(100, f * 100)}%`;

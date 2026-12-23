@@ -12,6 +12,7 @@
 // The detours are worked out in the pipeline (pipeline/walk_detours.mjs → walk.json) for the city's own streets
 // and paths; streets you build redo the zones near them in the worker.
 
+import { CLEARED } from './playerstreets.js';
 import { Heap } from './roads.js';
 
 export const SECTORS = 8;
@@ -41,7 +42,8 @@ export function buildWalkGraph(streets, paths, kx, ky) {
   const E = streets.edges;
   const motorway = streets.classes.indexOf('motorway');
   const arcs = [];
-  for (let k = 0; k < E.a.length; k++) if (E.cls[k] !== motorway) arcs.push(E.a[k], E.b[k], E.len[k]);
+  const cleared = streets.classes.indexOf(CLEARED); // (streets removed)
+  for (let k = 0; k < E.a.length; k++) if (E.cls[k] !== motorway && E.cls[k] !== cleared) arcs.push(E.a[k], E.b[k], E.len[k]);
   if (paths) {
     const base = paths.streets; // its street node count: path nodes come after them
     const at = (n) => (n < base ? n : NS + n - base);

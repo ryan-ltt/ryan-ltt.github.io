@@ -78,8 +78,9 @@ export function linePhases(plan, ev, cuts = []) {
 export const changePhases = (ev, name, tunnel = 0) => [{ p: 0, from: name, to: '', cost: ev.cost, days: ev.days,
   workDays: Math.max(1, Math.ceil(ev.days)), tunnel }];
 
-// A phase as the team would build it now: {cost, days} (days may be fractional), with cuts {cost, time}.
-export const withTeam = (ph, cuts) => ({ cost: ph.cost * (1 - cuts.cost), days: Math.max(1, ph.workDays * (1 - cuts.time)) });
+// A phase as the team would build it now: {cost, days} (days may be fractional), with cuts {cost, time}, which leave alone what buys
+// buildings in its way (land).
+export const withTeam = (ph, cuts) => ({ cost: ph.cost - (ph.cost - (ph.land ?? 0)) * cuts.cost, days: Math.max(1, ph.workDays * (1 - cuts.time)) });
 
 // Where a phase is being built: {hatch: [[lon, lat]…] lines to draw, open: [lon, lat] points of open-air work
 // every sampleM, boxes: [lon, lat] station boxes and portals}.

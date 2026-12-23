@@ -7,7 +7,7 @@
 // playerstreets.js), else it is a new corner or dead end. Once open, the joins are fixed on the plan (`plan.opened =
 // {seq, joins}`), so the graph is the same each time the game loads.
 
-import { applyRules, edgeJoin, edgeJoins, MAX_LANES, mayDrive, RULE_FIELDS, STREET_KINDS, turnEdge, WIDEN, withPlayerStreets } from '../sim/playerstreets.js';
+import { applyRules, CLEARED, edgeJoin, edgeJoins, MAX_LANES, mayDrive, lostWay, reach, removedStreets, RULE_FIELDS, STREET_KINDS, turnEdge, WIDEN, withPlayerStreets } from '../sim/playerstreets.js';
 
 export { MAX_LANES, STREET_KINDS, WIDEN };
 export const SNAP_M = 30; // a point this close to a junction joins it
@@ -118,13 +118,21 @@ const around = (grid, lon, lat, r = 1) => {
   return out;
 };
 
+// Streets removed (M7 stage 7): what follows leaves them out. While a plan is worked out, those removed before it.
+let gone = removedStreets([]);
+export const setRemoved = (opened) => { gone = removedStreets(streetsForSim(opened)); };
+const segsNear = (lon, lat, r) => around(baseNow.segs, lon, lat, r).filter((s) => !gone.city.has(s[6]));
+const edgesAt = (n) => (baseNow.adj.get(n) ?? []).filter((k) => !gone.city.has(k));
+const ownGone = (p, i) => gone.own.has(`${p.id}:${i}`); // (the stretch of street p from its point i on)
+const ownLive = (p, i) => (i > 0 && !ownGone(p, i - 1)) || (i < p.points.length - 1 && !ownGone(p, i)); // (point i is still on a street)
+
 // Where a bike share station would stand for a click at (lon, lat): beside the nearest street within SNAP_DOCK_M (not a
 // highway or a ramp), on the side clicked, named by it and the street it crosses nearest: {lon, lat, name}, or null.
 export const SNAP_DOCK_M = 40;
 export function dockSpot(lon, lat) {
   if (!baseNow) return null;
   let best = null;
-  for (const [a, b, na, nb, name, cls, k, m0, total] of around(baseNow.segs, lon, lat, 2)) {
+  for (const [a, b, na, nb, name, cls, k, m0, total] of segsNear(lon, lat, 2)) {
     if (cls === 'motorway' || cls === 'trunk') continue;
     const dx = (b[0] - a[0]) * KX;
     const dy = (b[1] - a[1]) * KY;
@@ -141,13 +149,13 @@ export function dockSpot(lon, lat) {
     best = { d, name, k, end: m0 + t * L < total / 2 ? na : nb, lon: +(a[0] + x / KX).toFixed(6), lat: +(a[1] + y / KY).toFixed(6) };
   }
   if (!best) return null;
-  const cross = (baseNow.adj.get(best.end) ?? []).map((j) => baseNow.names[baseNow.E.name[j]]).find((x) => x && x !== best.name);
+  const cross = edgesAt(best.end).map((j) => baseNow.names[baseNow.E.name[j]]).find((x) => x && x !== best.name);
   const at = best.name === 'a street' ? 'Side street' : best.name;
   return { lon: best.lon, lat: best.lat, name: cross ? `${at} / ${cross}` : at };
 }
 
 // Your opened streets' points, as junctions to join: [[key "S3:2", lon, lat]].
-const openPoints = (opened) => opened.flatMap((p) => p.points.map((pt, i) => [`${p.id}:${i}`, pt[0], pt[1]]));
+const openPoints = (opened) => opened.flatMap((p) => p.points.map((pt, i) => [`${p.id}:${i}`, pt[0], pt[1]]).filter((_, i) => ownLive(p, i)));
 
 // The junction a point joins: a city node index, "S3:2", a new junction partway along a city street
 // ("k<edge>@<t>", t: how far along it, 0–1; on a divided road both carriageways, "k1@0.4|k2@0.6"), one partway
@@ -157,7 +165,7 @@ export function snapPoint(pt, opened = [], ramp = false) {
   let best = null;
   for (const [n, lon, lat] of baseNow ? around(baseNow.nodes, pt[0], pt[1]) : []) {
     const d = metres(pt, [lon, lat]);
-    if (d <= SNAP_M && (!best || d < best.d)) best = { d, join: n, at: [lon, lat] };
+    if (d <= SNAP_M && (!best || d < best.d) && edgesAt(n).length) best = { d, join: n, at: [lon, lat] };
   }
   for (const [key, lon, lat] of openPoints(opened)) {
     const d = metres(pt, [lon, lat]);
@@ -169,6 +177,7 @@ export function snapPoint(pt, opened = [], ramp = false) {
   for (const p of opened) {
     if (p.type === 'ramp' || ramp) continue;
     for (let j = 1; j < p.points.length; j++) {
+      if (ownGone(p, j - 1)) continue;
       const [a, b] = [p.points[j - 1], p.points[j]];
       const dx = (b[0] - a[0]) * KX;
       const dy = (b[1] - a[1]) * KY;
@@ -183,7 +192,7 @@ export function snapPoint(pt, opened = [], ramp = false) {
   // Partway along a block (never a motorway, but for a ramp: those are crossed over).
   const onSeg = (p, max) => {
     let near = null;
-    for (const [a, b, na, nb, name, cls, k, m0, total] of around(baseNow.segs, p[0], p[1])) {
+    for (const [a, b, na, nb, name, cls, k, m0, total] of segsNear(p[0], p[1])) {
       if ((cls === 'motorway' && !ramp) || !total) continue;
       const dx = (b[0] - a[0]) * KX;
       const dy = (b[1] - a[1]) * KY;
@@ -205,7 +214,7 @@ export function snapPoint(pt, opened = [], ramp = false) {
   if (one.cls === 'motorway') return { d: one.d, join, at: one.at, motorway: { name: one.name === 'a street' ? '' : one.name, dir: one.dir } };
   if (one.name && one.name !== 'a street') {
     let other = null;
-    for (const [a, b, na, nb, name, cls, k, m0, total] of around(baseNow.segs, one.at[0], one.at[1])) {
+    for (const [a, b, na, nb, name, cls, k, m0, total] of segsNear(one.at[0], one.at[1])) {
       if (name !== one.name || k === one.k || cls === 'motorway' || !total || [na, nb].some((n) => n === one.na || n === one.nb)) continue;
       const dx = (b[0] - a[0]) * KX;
       const dy = (b[1] - a[1]) * KY;
@@ -253,7 +262,7 @@ export function evaluateStreet(plan, opened = []) {
       const b = ll[i];
       const steps = Math.max(1, Math.ceil(metres(a, b) / 150));
       const cands = new Set();
-      for (let s = 0; s <= steps; s++) for (const g of around(baseNow.segs, a[0] + ((b[0] - a[0]) * s) / steps, a[1] + ((b[1] - a[1]) * s) / steps)) cands.add(g);
+      for (let s = 0; s <= steps; s++) for (const g of segsNear(a[0] + ((b[0] - a[0]) * s) / steps, a[1] + ((b[1] - a[1]) * s) / steps)) cands.add(g);
       for (const [c, d, na, nb, name, cls, k] of cands) {
         if (cls === 'motorway' || seen.has(name)) continue; // (a motorway is crossed over: no junction)
         if (joins[i - 1] === na || joins[i - 1] === nb || joins[i] === na || joins[i] === nb) continue;
@@ -262,6 +271,7 @@ export function evaluateStreet(plan, opened = []) {
       }
       for (const p of others) {
         for (let j = 1; j < p.points.length; j++) {
+          if (ownGone(p, j - 1)) continue;
           const ka = `${p.id}:${j - 1}`;
           const kb = `${p.id}:${j}`;
           const on = `${p.id}:${j - 1}@`; // (a junction partway along this stretch)
@@ -287,9 +297,13 @@ export function evaluateStreet(plan, opened = []) {
     });
   }
   const lengthKm = m / 1000;
-  const cost = lengthKm * K.perKm;
+  // The buildings in its way are bought and torn down (kept on the plan once work starts).
+  const takes = plan.opened || plan.project ? plan.takes ?? null : ll.length >= 2 ? inWay(ll, plan.type) : null;
+  if (takes === undefined) problems.push('Checking what is in its way…');
+  else if (takes?.blocked) problems.push(takes.blocked);
+  const cost = lengthKm * K.perKm + (takes?.cost ?? 0);
   const days = STREET_SETUP_DAYS + lengthKm * K.daysPerKm;
-  return { ll, joins, lengthKm, cost, days, problems, joined };
+  return { ll, joins, lengthKm, cost, days, problems, joined, takes };
 }
 
 // A stretch of one named road between two points on it (widenings, bus lanes, transit-only streets, signal priority):
@@ -297,12 +311,12 @@ export function evaluateStreet(plan, opened = []) {
 // first point), fwd (each driven along a->b going from the first point to the second), other (a divided road: the
 // other carriageway's one-way blocks beside it, Map edge -> 1 if it runs from the first point to the second), ll (its
 // line), name, kA, problems}.
-function roadStretch(points, ok, what) {
-  const { E, lines, adj } = baseNow;
+function roadStretch(points, ok, what, unnamed = false) { // unnamed: one block with no name will do
+  const { E, lines } = baseNow;
   // The pieces of road a point may pick: those that may be used within SNAP_M, the nearest on each edge.
   const near = (p) => {
     const out = new Map();
-    for (const [a, b, , , , , k] of around(baseNow.segs, p[0], p[1])) {
+    for (const [a, b, , , , , k] of segsNear(p[0], p[1])) {
       if (!ok(k)) continue;
       const dx = (b[0] - a[0]) * KX;
       const dy = (b[1] - a[1]) * KY;
@@ -315,37 +329,49 @@ function roadStretch(points, ok, what) {
   if (points.length < 2) return { problems: [] };
   const [cA, cB] = points.slice(0, 2).map(near);
   if (!cA.length || !cB.length) return { problems: [`Both ends must be on ${what}`] };
-  // Both ends on one road where they can be (a point at a corner is near the cross street too).
-  let pair = [cA[0][0], cB[0][0]];
-  let bestD = Infinity;
-  for (const [ka, da] of cA) for (const [kb, db] of cB) if (E.name[ka] && E.name[ka] === E.name[kb] && da + db < bestD) { bestD = da + db; pair = [ka, kb]; }
-  const [kA, kB] = pair;
+  // Both ends on one road where they can be (a point at a corner is near the cross street too), and one that runs on from
+  // the one to the other (a highway's two halves don't meet).
+  const pairs = cA.flatMap(([ka, da]) => cB.filter(([kb]) => E.name[ka] && E.name[ka] === E.name[kb]).map(([kb, db]) => [da + db, ka, kb]))
+    .sort((x, y) => x[0] - y[0]).slice(0, 8);
+  if (unnamed && cA[0][0] === cB[0][0] && !E.name[cA[0][0]]) pairs.unshift([0, cA[0][0], cA[0][0]]);
+  if (!pairs.length) return { problems: ['Both ends must be on the same named road'] };
+  let kA;
+  let kB;
+  let path = null;
+  // Block by block along the road (either way along a one-way piece: its other carriageway is taken in below).
+  const along = (from, to) => {
+    const dist = new Map();
+    const via = new Map();
+    const heap = [];
+    for (const n of [E.a[from], E.b[from]]) { dist.set(n, 0); heap.push([0, n]); }
+    const goal = new Set([E.a[to], E.b[to]]);
+    while (heap.length) {
+      heap.sort((x, y) => y[0] - x[0]);
+      const [d, n] = heap.pop();
+      if (d > dist.get(n)) continue;
+      if (goal.has(n)) {
+        const out = [];
+        for (let m = n; via.has(m); m = E.a[via.get(m)] === m ? E.b[via.get(m)] : E.a[via.get(m)]) out.unshift(via.get(m));
+        return out;
+      }
+      if (d > 30000) return null;
+      for (const k of edgesAt(n)) {
+        if (E.name[k] !== E.name[from] || !ok(k) || k === from) continue;
+        const m = E.a[k] === n ? E.b[k] : E.a[k];
+        const c = d + E.len[k];
+        if (c < (dist.get(m) ?? Infinity)) { dist.set(m, c); via.set(m, k); heap.push([c, m]); }
+      }
+    }
+    return null;
+  };
+  for (const [, ka, kb] of pairs) {
+    [kA, kB] = [ka, kb];
+    path = along(kA, kB);
+    if (path) break;
+  }
   const nameIdx = E.name[kA];
   const name = baseNow.names[nameIdx] || '';
-  if (!name || E.name[kB] !== nameIdx) return { problems: ['Both ends must be on the same named road'] };
-  // Block by block along the road (either way along a one-way piece: its other carriageway is taken in below).
-  const dist = new Map();
-  const via = new Map();
-  const heap = [];
-  for (const n of [E.a[kA], E.b[kA]]) { dist.set(n, 0); heap.push([0, n]); }
-  const goal = new Set([E.a[kB], E.b[kB]]);
-  let end = null;
-  while (heap.length) {
-    heap.sort((x, y) => y[0] - x[0]);
-    const [d, n] = heap.pop();
-    if (d > dist.get(n)) continue;
-    if (goal.has(n)) { end = n; break; }
-    if (d > 30000) break;
-    for (const k of adj.get(n) ?? []) {
-      if (E.name[k] !== nameIdx || !ok(k) || k === kA) continue;
-      const m = E.a[k] === n ? E.b[k] : E.a[k];
-      const c = d + E.len[k];
-      if (c < (dist.get(m) ?? Infinity)) { dist.set(m, c); via.set(m, k); heap.push([c, m]); }
-    }
-  }
-  if (end === null) return { name, problems: [`${name} does not run on unbroken between the two ends`] };
-  const path = [];
-  for (let n = end; via.has(n); n = E.a[via.get(n)] === n ? E.b[via.get(n)] : E.a[via.get(n)]) path.unshift(via.get(n));
+  if (!path) return { name, problems: [`${name} does not run on unbroken between the two ends`] };
   const main = [kA, ...path.filter((k) => k !== kA && k !== kB), ...(kA !== kB ? [kB] : [])];
   // Its line, block after block (and which way each block is driven going along it).
   let node = main.length > 1 ? (E.a[main[0]] === E.a[main[1]] || E.a[main[0]] === E.b[main[1]] ? E.b[main[0]] : E.a[main[0]]) : E.a[main[0]];
@@ -365,7 +391,7 @@ function roadStretch(points, ok, what) {
     const mid = p[Math.floor(p.length / 2)];
     const ux = (p.at(-1)[0] - p[0][0]) * KX;
     const uy = (p.at(-1)[1] - p[0][1]) * KY;
-    for (const [a, b, , , , , k2] of around(baseNow.segs, mid[0], mid[1])) {
+    for (const [a, b, , , , , k2] of segsNear(mid[0], mid[1])) {
       if (main.includes(k2) || other.has(k2) || E.name[k2] !== nameIdx || !E.oneway[k2] || !ok(k2)) continue;
       const vx = (b[0] - a[0]) * KX;
       const vy = (b[1] - a[1]) * KY;
@@ -432,7 +458,7 @@ export function evaluateWiden(plan, E) {
 // each carriageway crosses the road.
 export function interchangeRamps(pt, style) {
   if (!baseNow) return { error: 'The city’s streets are still loading' };
-  const near = around(baseNow.segs, pt[0], pt[1]).map(([a, b, , , name, cls, k]) => {
+  const near = segsNear(pt[0], pt[1]).map(([a, b, , , name, cls, k]) => {
     const dx = (b[0] - a[0]) * KX;
     const dy = (b[1] - a[1]) * KY;
     const L = Math.hypot(dx, dy) || 1;
@@ -507,15 +533,15 @@ export function evaluateGrade(plan, opened = []) {
   }
   if (!sig) return { ...none, problems: ['Click a junction with traffic signals'] };
   // The junction's nodes near the signal (a divided road meets it at two or more), its roads and their names.
-  const { E, classes, lines, adj } = baseNow;
+  const { E, classes, lines } = baseNow;
   const order = Object.keys(WIDEN);
-  const named = (n) => new Set((adj.get(n) ?? []).filter((k) => order.includes(classes[E.cls[k]]) && E.name[k]).map((k) => E.name[k])).size;
+  const named = (n) => new Set(edgesAt(n).filter((k) => order.includes(classes[E.cls[k]]) && E.name[k]).map((k) => E.name[k])).size;
   const near = around(baseNow.nodes, sig.p[0], sig.p[1]).filter(([n, lon, lat]) => metres(sig.p, [lon, lat]) < 45 && named(n) >= 2);
   if (!near.length) return { ...none, at: sig.p, ll: [sig.p], problems: ['It must be where two roads (not local streets) cross'] };
   const best = { at: [near.reduce((t, x) => t + x[1], 0) / near.length, near.reduce((t, x) => t + x[2], 0) / near.length] };
   const nodes = near.map(([n]) => n);
   const roads = new Map(); // name → [class rank, lanes, its longest edge out of the junction, node]
-  for (const n of nodes) for (const k of adj.get(n) ?? []) {
+  for (const n of nodes) for (const k of edgesAt(n)) {
     const name = baseNow.names[E.name[k]];
     const rank = order.indexOf(classes[E.cls[k]]);
     if (!name || rank < 0) continue;
@@ -641,7 +667,8 @@ export function evaluatePriority(plan) {
 // lane's), painted (fitted in: no lane taken) or protected (plan.bike: 'painted' | 'protected'); a protected lane takes
 // a traffic lane (a road diet: cars lose it) or the parking (plan.take: 'traffic' | 'parking'). A car-free street:
 // a pedestrian street (cyclists walk their bikes) or a cycling street (plan.who: 'walk' | 'bike'); cars drive a block
-// of it only to reach a place on it, buses and streetcars keep running on it. Bike parking: one point; at a station
+// of it only to reach a place on it, buses and streetcars keep running on it, or (plan.closed; M7 stage 7) buses go another
+// way (not where there are streetcar tracks). Bike parking: one point; at a station
 // (rail, LRT, GO or a streetcar stop, within BIKE_PARK.stationM), a bike station riders can leave their bikes at and
 // take transit from (bike and ride); anywhere else, racks that make cycling there more likely.
 LANE_WORK.bikelane = { painted: { perKm: 0.2e6, days: 1 }, protected: { perKm: 1.5e6, days: 7 } }; // a km of lane one way
@@ -692,7 +719,8 @@ export function evaluateCarFree(plan) {
   if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
   const lengthKm = st.main.reduce((t, k) => t + baseNow.E.len[k], 0) / 1000;
   return { ll: st.ll, joins: st.ll.map(() => null), edges: [...st.main, ...st.other.keys()], name: st.name, lengthKm,
-    cost: lengthKm * LANE_WORK.carfree.perKm, days: LANE_WORK.carfree.days, problems: [], joined: 2 };
+    cost: lengthKm * LANE_WORK.carfree.perKm, days: LANE_WORK.carfree.days, joined: 2,
+    problems: plan.closed ? trackProblem([...st.main, ...st.other.keys()]) : [] };
 }
 
 export function evaluateBikePark(plan, opened = []) {
@@ -732,8 +760,8 @@ export const setTransitWays = (list) => {
 
 // Can cars drive from node a to node b, over the city's streets and yours, with these blocks changed (ways: [[edge, 1
 // along a->b | 0 against]])? main: by the roads that carry simulated traffic only.
-let graphKept = null; // {key, g, start, at}
-function carsReach(opened, ways, a, b, main) {
+let graphKept = null; // {key, g, start, at, drive (streets cars use), was (removals: reach before)}
+function graphNow(opened) {
   const list = streetsForSim(opened);
   const key = JSON.stringify(list);
   if (graphKept?.key !== key) {
@@ -741,15 +769,18 @@ function carsReach(opened, ways, a, b, main) {
     const E = g.edges;
     const N = g.nodes.length / 2;
     const start = new Int32Array(N + 1);
-    const use = Uint8Array.from({ length: E.a.length }, (_, k) => (!g.skip?.[k] && g.classes[E.cls[k]] !== 'trail' ? 1 : 0));
+    const use = Uint8Array.from({ length: E.a.length }, (_, k) => (!g.skip?.[k] && g.classes[E.cls[k]] !== 'trail' && g.classes[E.cls[k]] !== CLEARED ? 1 : 0));
     for (let k = 0; k < use.length; k++) if (use[k]) { start[E.a[k] + 1]++; start[E.b[k] + 1]++; }
     for (let i = 0; i < N; i++) start[i + 1] += start[i];
     const fill = start.slice(0, N);
     const at = new Int32Array(start[N]);
     for (let k = 0; k < use.length; k++) if (use[k]) { at[fill[E.a[k]]++] = k; at[fill[E.b[k]]++] = k; }
-    graphKept = { key, g, start, at };
+    graphKept = { key, g, start, at, drive: use, was: null };
   }
-  const { g, start, at } = graphKept;
+  return graphKept;
+}
+function carsReach(opened, ways, a, b, main) {
+  const { g, start, at } = graphNow(opened);
   const E = g.edges;
   const turned = new Map(ways.map(([k, f]) => [k, f ? 1 : 2]));
   const seen = new Uint8Array(start.length);
@@ -864,12 +895,211 @@ export function evaluateCalm(plan, E) {
     problems: edges.length ? [] : [`${st.name} already has traffic calming there`], joined: 2, skipped: left && edges.length ? [`${left} with it already`] : [] };
 }
 
+// Streets removed (M7 stage 7): a stretch of any street, the city's (highways too) or one of yours, picked as a widening's
+// is. The land becomes a green strip with a path, or is cleared for building (plan.land: 'green' | 'clear'). A highway
+// takes with it the ramps and pieces of it left leading nowhere, and one-way streets left with no way in or out become
+// two-way. Refused where streetcars or LRT run on it, where a
+// street would be cut off, or where people or jobs would have no street within CUT_M. Buses on it go another way
+// (busroutes.js refit).
+// perKm: of each carriageway, by class; drivers: their standing a km.
+export const REMOVE = {
+  motorway: { perKm: 40e6, days: 40, drivers: -6 }, trunk: { perKm: 30e6, days: 30, drivers: -6 }, primary: { perKm: 12e6, days: 10, drivers: -4 },
+  secondary: { perKm: 8e6, days: 8, drivers: -3 }, tertiary: { perKm: 5e6, days: 6, drivers: -1.5 }, local: { perKm: 3e6, days: 4, drivers: -0.5 },
+};
+export const REMOVED_LAND = { green: { perKm: 3e6, community: 2 }, clear: { perKm: 0, community: -0.5 } };
+const CUT_M = 100;
+const FEW = 10; // fewer residents or jobs than this left with no street are moved, not a reason to refuse
+const PARALLEL_M = 80; // a highway's other carriageways (collectors, express lanes) are this close
+let tracks = new Map(); // city edge -> [the streetcar and LRT lines on it]
+export const setTracks = (list) => { tracks = new Map(list); };
+let watched = () => []; // the city edges held contracts are measured on
+export const setWatchedStreets = (fn) => { watched = fn; };
+let lots = () => []; // developments' people: [[lon, lat, residents, jobs]]
+export const setLotPlaces = (fn) => { lots = fn; };
+const trackProblem = (ks) => {
+  const on = [...new Set(ks.flatMap((k) => tracks.get(k) ?? []))];
+  return on.length ? [`${on.join(', ')} ${on.length > 1 ? 'have' : 'has'} tracks in it`] : [];
+};
+// Everyone's homes and work, in cells (buildings.json: big, so only once a removal is planned). onPlaces: called when loaded.
+let goneHomes = () => new Set(); // the simulation's buildings demolished (game/demolish.js)
+export const setGoneHomes = (fn) => { goneHomes = fn; };
+// What a new street's line runs through (main.js): null for nothing, undefined while it is looked up, or {n, res, jobs, cost, blocked?}.
+let inWay = () => null;
+export const setInWay = (fn) => { inWay = fn; };
+let places = null;
+let placesAsked = false;
+let onPlaces = () => {};
+export const whenPlaces = (fn) => { onPlaces = fn; };
+function askPlaces() {
+  if (placesAsked) return;
+  placesAsked = true;
+  fetch('data/toronto/buildings.json').then((r) => r.json()).then((b) => {
+    const jobs = new Float32Array(b.lon.length);
+    let w = 0;
+    b.work.forEach((d, i) => { w += d; jobs[w] = b.jobs[i]; });
+    const cells = new Map();
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < b.lon.length; i++) {
+      x += b.lon[i];
+      y += b.lat[i];
+      if (!b.residents[i] && !jobs[i]) continue;
+      const key = cellOf(x / 1e5, y / 1e5);
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push([x / 1e5, y / 1e5, b.residents[i], jobs[i], i]);
+    }
+    places = cells;
+    onPlaces();
+  }).catch(() => { placesAsked = false; });
+}
+const toSeg = (pt, a, b) => {
+  const dx = (b[0] - a[0]) * KX;
+  const dy = (b[1] - a[1]) * KY;
+  const px = (pt[0] - a[0]) * KX;
+  const py = (pt[1] - a[1]) * KY;
+  const t = Math.max(0, Math.min(1, (px * dx + py * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - t * dx, py - t * dy);
+};
+
+// A stretch of a street of yours, if both points are nearer one than any of the city's: {p, from, to (its points)}.
+function ownStretch(points, streets) {
+  const near = (pt) => {
+    let best = null;
+    for (const p of streets) {
+      for (let i = 0; i < p.points.length - 1; i++) {
+        if (ownGone(p, i)) continue;
+        const d = toSeg(pt, p.points[i], p.points[i + 1]);
+        if (d <= SNAP_M && (!best || d < best.d)) best = { p, i, d };
+      }
+    }
+    return best && segsNear(pt[0], pt[1]).every((s) => toSeg(pt, s[0], s[1]) > best.d - 1) ? best : null;
+  };
+  const [a, b] = points.slice(0, 2).map(near);
+  if (!a || !b || a.p !== b.p) return null;
+  const [from, to] = [Math.min(a.i, b.i), Math.max(a.i, b.i)];
+  for (let i = from; i <= to; i++) if (ownGone(a.p, i)) return null;
+  return { p: a.p, from, to: to + 1 };
+}
+
+export function evaluateRemove(plan, opened = []) {
+  const none = { ll: plan.points.slice(), joins: plan.points.map(() => null), edges: [], own: [], twoway: [], name: '', cls: null, lengthKm: 0, ramps: 0, buses: [],
+    cost: 0, days: 0, problems: [], joined: 0 };
+  if (!baseNow || plan.points.length < 2) return none;
+  const { E, classes, lines } = baseNow;
+  const streets = opened.filter((q) => !NOT_STREETS.has(q.type));
+  const mine = ownStretch(plan.points, streets);
+  const city = new Set();
+  const own = new Set();
+  let ll;
+  let name;
+  let cls;
+  if (mine) {
+    ll = mine.p.points.slice(mine.from, mine.to + 1);
+    for (let i = mine.from; i < mine.to; i++) own.add(`${mine.p.id}:${i}`);
+    name = mine.p.name || `New street ${mine.p.ref}`;
+    cls = STREET_KINDS[mine.p.type].cls;
+  } else {
+    const st = roadStretch(plan.points, (k) => classes[E.cls[k]] !== 'trail', 'a street', true);
+    if (!st.main) return { ...none, name: st.name ?? '', problems: st.problems };
+    ({ ll, name } = st);
+    cls = classes[E.cls[st.kA]];
+    name ||= cls === 'motorway' ? 'Ramp' : 'Unnamed street';
+    for (const k of [...st.main, ...st.other.keys()]) city.add(k);
+    // (a highway's collectors and express lanes, all of them)
+    if (cls === 'motorway' && st.name) {
+      const by = (p) => ll.some((q, i) => i > 0 && toSeg(p, ll[i - 1], q) < PARALLEL_M);
+      for (const p of ll.slice(1).flatMap((q, i) => { const n = Math.ceil(metres(ll[i], q) / 150) || 1; return Array.from({ length: n }, (_, j) => [ll[i][0] + ((q[0] - ll[i][0]) * j) / n, ll[i][1] + ((q[1] - ll[i][1]) * j) / n]); })) {
+        for (const s of segsNear(p[0], p[1])) if (!city.has(s[6]) && s[4] === name && s[5] === 'motorway' && by(lines[s[6]][0]) && by(lines[s[6]].at(-1))) city.add(s[6]);
+      }
+    }
+  }
+  const lengthKm = ll.slice(1).reduce((t, q, i) => t + metres(ll[i], q), 0) / 1000;
+  const land = REMOVED_LAND[plan.land] ?? REMOVED_LAND.green;
+  const rate = (c) => REMOVE[c] ?? REMOVE.local;
+  if (plan.opened) return { ...none, ll, joins: ll.map(() => null), name, cls, lengthKm, edges: plan.opened.edges, own: plan.opened.own, ramps: plan.opened.ramps ?? 0, joined: 2,
+    cost: plan.project?.spent ?? 0, days: 0 };
+  const problems = trackProblem([...city]);
+  // What it cuts off: pieces of highway left leading nowhere go too; any other street is a problem.
+  const kept = graphNow(opened);
+  const { g, drive } = kept;
+  const at = (k) => (g.origin ? g.origin[k] : k);
+  const taken = (k) => (at(k) >= 0 ? city.has(at(k)) : own.has(g.ownOf?.[k]));
+  kept.was ??= reach(g, (k) => drive[k] === 1);
+  const first = city.size;
+  const cut = new Set();
+  const twoway = new Set();
+  const ways = g.edges.oneway.slice();
+  for (let round = 0; round < 6; round++) {
+    const now = reach(g, (k) => drive[k] === 1 && !taken(k), ways);
+    let more = false;
+    cut.clear();
+    for (let k = 0; k < drive.length; k++) {
+      if (!drive[k] || taken(k) || !lostWay(g.edges, k, kept.was, now)) continue;
+      const o = at(k);
+      const highway = g.classes[g.edges.cls[k]] === 'motorway';
+      if (highway && cls === 'motorway' && (o >= 0 || g.ownOf?.[k])) { more = true; if (o >= 0) city.add(o); else own.add(g.ownOf[k]); }
+      else if (!highway && ways[k] && o >= 0) { more = true; twoway.add(o); ways[k] = 0; }
+      else cut.add(g.names[g.edges.name[k]] || (highway ? 'a ramp' : 'a side street'));
+    }
+    if (!more) break;
+  }
+  if (cut.size) problems.push(`${[...cut].slice(0, 3).join(', ')}${cut.size > 3 ? ` and ${cut.size - 3} more` : ''} would be cut off`);
+  if (watched().some((k) => city.has(k))) problems.push('A contract you hold is measured on it');
+  // Homes and work it leaves with no street near.
+  askPlaces();
+  if (!places) problems.push('Checking who lives there…');
+  else {
+    const segs = [...city].filter((k) => classes[E.cls[k]] !== 'motorway').flatMap((k) => lines[k].slice(1).map((q, i) => [lines[k][i], q]));
+    for (const j of own) { const [id, i] = j.split(':'); const p = streets.find((q) => q.id === id); segs.push([p.points[+i], p.points[+i + 1]]); }
+    const still = streets.flatMap((p) => p.points.slice(1).map((q, i) => (ownGone(p, i) || own.has(`${p.id}:${i}`) || p.type === 'ramp' || p.type === 'path' ? null : [p.points[i], q])).filter(Boolean));
+    const seen = new Set();
+    const extra = lots();
+    const demolished = goneHomes();
+    let homes = 0;
+    let jobs = 0;
+    for (const [a, b] of segs) {
+      const n = Math.max(1, Math.ceil(metres(a, b) / 100));
+      for (let j = 0; j <= n; j++) {
+        const c = [a[0] + ((b[0] - a[0]) * j) / n, a[1] + ((b[1] - a[1]) * j) / n];
+        for (const q of [...around(places, c[0], c[1]), ...extra]) {
+          if (demolished.has(q[4])) continue;
+          if (seen.has(q) || metres(q, c) > 1.5 * CUT_M) continue;
+          seen.add(q);
+          const was = Math.min(...segs.map((s) => toSeg(q, s[0], s[1])));
+          if (was > CUT_M) continue;
+          const near = (d) => d <= Math.max(CUT_M, was + 60);
+          if (segsNear(q[0], q[1], 2).some((s) => s[5] !== 'motorway' && !city.has(s[6]) && near(toSeg(q, s[0], s[1])))) continue;
+          if (still.some((s) => near(toSeg(q, s[0], s[1])))) continue;
+          homes += q[2];
+          jobs += q[3];
+        }
+      }
+    }
+    const n = (x) => Math.round(x).toLocaleString('en-CA');
+    if (homes >= FEW || jobs >= FEW) problems.push(`${[homes >= FEW && `${n(homes)} residents`, jobs >= FEW && `${n(jobs)} jobs`].filter(Boolean).join(' and ')} would have no street`);
+  }
+  // Each carriageway's own cost (yours, its length).
+  let cost = 0;
+  for (const k of city) cost += (E.len[k] / 1000) * rate(classes[E.cls[k]]).perKm;
+  if (own.size) cost += lengthKm * rate(cls).perKm;
+  cost += lengthKm * land.perKm;
+  const buses = new Set([...city].flatMap((k) => [2 * k, 2 * k + 1]).filter((w) => !streetcarWays.has(w)).flatMap((w) => transitWays.get(w) ?? []));
+  return { ll, joins: ll.map(() => null), edges: [...city], own: [...own], name, cls, lengthKm, twoway: [...twoway], ramps: city.size - first, buses: [...buses],
+    cost, days: STREET_SETUP_DAYS + lengthKm * rate(cls).days, problems, joined: 2 };
+}
+
 // Kinds that pick a stretch of one road with two points.
-export const STRETCH_TYPES = new Set(['widen', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'oneway', 'speed', 'calm']);
+export const STRETCH_TYPES = new Set(['remove', 'widen', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'oneway', 'speed', 'calm']);
 
 // Any street plan: a widening, or a street (opened: your plans open, of both sorts).
-export const NOT_STREETS = new Set(['widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'bikepark', 'oneway', 'speed', 'calm']); // plans of kind 'street' that build no street
-export const evaluateStreetPlan = (plan, opened = []) => (plan.type === 'widen' ? evaluateWiden(plan, edgesNow(opened))
+export const NOT_STREETS = new Set(['remove', 'widen', 'grade', 'buslane', 'transit', 'priority', 'bikelane', 'carfree', 'bikepark', 'oneway', 'speed', 'calm']); // plans of kind 'street' that build no street
+export function evaluateStreetPlan(plan, opened = []) {
+  const now = gone;
+  setRemoved(opened);
+  try { return evaluateKind(plan, opened); } finally { gone = now; }
+}
+const evaluateKind = (plan, opened) => (plan.type === 'remove' ? evaluateRemove(plan, opened)
+  : plan.type === 'widen' ? evaluateWiden(plan, edgesNow(opened))
   : plan.type === 'oneway' ? evaluateOneWay(plan, opened, edgesNow(opened))
   : plan.type === 'speed' ? evaluateSpeed(plan, edgesNow(opened))
   : plan.type === 'calm' ? evaluateCalm(plan, edgesNow(opened))
@@ -884,7 +1114,7 @@ export const evaluateStreetPlan = (plan, opened = []) => (plan.type === 'widen' 
 
 // A street is built in one phase.
 export const streetPhases = (plan, ev, name = plan.name || `New street ${plan.ref}`) => [{ p: 0, from: name, to: '', cost: ev.cost, days: ev.days,
-  workDays: Math.max(1, Math.ceil(ev.days)), tunnel: 0 }];
+  workDays: Math.max(1, Math.ceil(ev.days)), tunnel: 0, land: ev.takes?.cost ?? 0 }];
 
 // Where it is being built: the hatch along it, and open-air work every 50 m (road lanes near it narrow).
 export function streetSites(ev) {
@@ -907,7 +1137,8 @@ export const streetsForSim = (opened) => [...opened].sort((a, b) => a.opened.seq
     : p.type === 'oneway' ? { id: p.id, type: 'oneway', ways: p.opened.ways }
     : p.type === 'speed' ? { id: p.id, type: 'speed', edges: p.opened.edges, kmh: p.kmh ?? LIMITS[0] }
     : p.type === 'calm' ? { id: p.id, type: 'calm', edges: p.opened.edges }
-    : p.type === 'carfree' ? { id: p.id, type: 'carfree', edges: p.opened.edges, who: p.who ?? 'walk' }
+    : p.type === 'carfree' ? { id: p.id, type: 'carfree', edges: p.opened.edges, who: p.who ?? 'walk', ...(p.closed ? { closed: true } : {}) }
+    : p.type === 'remove' ? { id: p.id, type: 'remove', edges: p.opened.edges, own: p.opened.own, twoway: p.opened.twoway, land: p.land ?? 'green' }
     : p.type === 'bikepark' ? null
     : { id: p.id, type: p.type, name: p.name || `New street ${p.ref}`, pts: p.points, joins: p.opened.joins })).filter(Boolean);
 
@@ -922,7 +1153,8 @@ export function clearableKm(opened) {
   for (const p of opened) {
     if (p.type === 'bikelane' && p.bike === 'protected') for (const [k] of p.opened.ways ?? []) m += E.len[k] ?? 0;
     else if (p.type === 'carfree' && p.who === 'bike') for (const k of p.opened.edges ?? []) m += E.len[k] ?? 0;
-    else if (p.type === 'path') for (let i = 1; i < p.points.length; i++) m += metres(p.points[i - 1], p.points[i]);
+    else if (p.type === 'path') { for (let i = 1; i < p.points.length; i++) if (!ownGone(p, i - 1)) m += metres(p.points[i - 1], p.points[i]); }
+    else if (p.type === 'remove' && p.land !== 'clear') for (const k of p.opened.edges) m += E.len[k] ?? 0; // (the path along it)
   }
   return m / 1000;
 }
@@ -933,7 +1165,29 @@ export const bikeParksForSim = (opened) => opened.filter((p) => p.type === 'bike
 
 // Segments of your opened streets, for development lots to face: [[lon0, lat0, lon1, lat1, cls]].
 export const streetSegments = (opened) => opened.flatMap((p) => p.points.slice(1).map((b, i) =>
-  [p.points[i][0], p.points[i][1], b[0], b[1], (STREET_KINDS[p.type] ?? STREET_KINDS.local).cls]));
+  (gone.own.get(`${p.id}:${i}`) === 2 ? null : [p.points[i][0], p.points[i][1], b[0], b[1], (STREET_KINDS[p.type] ?? STREET_KINDS.local).cls])).filter(Boolean));
+// A street of yours in the pieces of it left (its line ll): [[lon, lat], …] each.
+export const piecesLeft = (p, ll) => ll.reduce((out, q, i) => {
+  if (i === 0 || ownGone(p, i - 1)) out.push([q]); else out.at(-1).push(q);
+  return out;
+}, []).filter((x) => x.length > 1);
+// The streets removed, for the map: [{ll, cls, land, ends: [is it still a street's end, at each end]}].
+export function removedLines(opened) {
+  if (!baseNow) return [];
+  const { E, classes, lines } = baseNow;
+  const out = [];
+  for (const p of opened.filter((q) => q.type === 'remove')) {
+    const land = p.land === 'clear' ? 'clear' : 'green';
+    for (const k of p.opened.edges) out.push({ ll: lines[k], cls: classes[E.cls[k]], land, ends: [E.a[k], E.b[k]].map((n) => edgesAt(n).length > 0) });
+    for (const j of p.opened.own) {
+      const [id, i] = j.split(':');
+      const q = opened.find((x) => x.id === id);
+      if (q) out.push({ ll: [q.points[+i], q.points[+i + 1]], cls: (STREET_KINDS[q.type] ?? STREET_KINDS.local).cls, land, own: true, ends: [ownLive(q, +i), ownLive(q, +i + 1)] });
+    }
+  }
+  return out;
+}
+export const isCleared = (k) => gone.city.get(k) === 2; // (for lots: a green strip stays open)
 
 // A street-link contract (contracts.js 'link'): of its places [{name, lon, lat, r, join?}], how many one connected
 // set of your opened streets reaches: a place with `join` needs the set to join the city's streets within r of it;
@@ -948,23 +1202,15 @@ export function linkReached(places, opened) {
   }
   const sets = new Map();
   for (const p of opened) { const r = find(p.id); if (!sets.has(r)) sets.set(r, []); sets.get(r).push(p); }
-  const toSeg = (pt, a, b) => {
-    const dx = (b[0] - a[0]) * KX;
-    const dy = (b[1] - a[1]) * KY;
-    const px = (pt[0] - a[0]) * KX;
-    const py = (pt[1] - a[1]) * KY;
-    const t = Math.max(0, Math.min(1, (px * dx + py * dy) / (dx * dx + dy * dy || 1)));
-    return Math.hypot(px - t * dx, py - t * dy);
-  };
   let best = 0;
   for (const set of sets.values()) {
-    const cityJoins = set.flatMap((p) => p.points.filter((_, i) => typeof p.opened.joins[i] === 'number' || edgeJoin(p.opened.joins[i])));
+    const cityJoins = set.flatMap((p) => p.points.filter((_, i) => ownLive(p, i) && (typeof p.opened.joins[i] === 'number' || edgeJoin(p.opened.joins[i]))));
     if (!cityJoins.length) continue;
     let n = 0;
     for (const pl of places) {
       const at = [pl.lon, pl.lat];
       const ok = pl.join ? cityJoins.some((q) => metres(q, at) <= pl.r)
-        : set.some((p) => p.points.some((q, i) => i > 0 && toSeg(at, p.points[i - 1], q) <= pl.r));
+        : set.some((p) => p.points.some((q, i) => i > 0 && !ownGone(p, i - 1) && toSeg(at, p.points[i - 1], q) <= pl.r));
       if (ok) n++;
     }
     best = Math.max(best, n / places.length);

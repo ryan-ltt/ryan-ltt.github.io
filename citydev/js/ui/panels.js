@@ -145,7 +145,7 @@ const residentsText = (d) => {
 };
 
 // A development (M6 stage 3): what it is, where it is in its construction, and what it holds.
-export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract, money, partner, onContract }, onGo, onClose) {
+export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract, money, partner, onContract }, onGo, onClose, onDemolish = null) {
   const moved = d.displaced && (d.displaced.res || d.displaced.jobs)
     ? `<dt>Displaced</dt><dd>${[d.displaced.res && `${fmt(d.displaced.res)} residents`, d.displaced.jobs && `${fmt(d.displaced.jobs)} jobs`].filter(Boolean).join(', ')}<small>moved nearby; residents first in line for its homes</small></dd>` : '';
   const fmtLot = d.lot ? `<dt>Built on</dt><dd>a parking lot<small>${fmt(d.lot.spaces)} parking spaces gone</small></dd>` : '';
@@ -167,7 +167,8 @@ export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract
       <dt>Contract</dt><dd>${onContract ? `<a href="#" data-act="contract">${esc(contract)}</a>` : esc(contract)}</dd>
       ${partner ? `<dt>${d.partner.public ? 'Yours' : 'Your share'}</dt><dd>${esc(partner)}</dd>` : ''}
     </dl>
-    <div class="actions"><button data-act="go" class="primary">Go to the site</button></div>`;
+    <div class="actions">${onDemolish ? '<button data-act="demolish" class="danger">Demolish</button>' : ''}<button data-act="go" class="primary">Go to the site</button></div>`;
+  if (onDemolish) panel.querySelector('[data-act="demolish"]').onclick = onDemolish;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
   panel.querySelector('[data-act="go"]').onclick = onGo;
@@ -237,7 +238,7 @@ export function showArea(panel, a, { title, price, hours, was, now, year, day, s
 
 // A city building's panel (clicked on the map): what it is, its height, and its people now. v: {name, kind, cats,
 // height, residents, jobs, students}; residents etc. null when the simulation has none there.
-export function showBuilding(panel, v, onClose) {
+export function showBuilding(panel, v, onClose, onDemolish = null) {
   const storeys = Math.max(1, Math.round(v.height / 3.3));
   const row = (label, n) => (n ? `<dt>${label}</dt><dd>${fmt(Math.round(n / 10) * 10 || n)}</dd>` : '');
   const people = v.residents || v.jobs || v.students;
@@ -253,7 +254,9 @@ export function showBuilding(panel, v, onClose) {
       ${row('Pupils and students', v.students)}
     </dl>
     <p class="note">${people ? 'People as the simulation has them now, rounded: those who moved to a development are gone.'
-      : 'No one lives or works here in the simulation.'} Outline and height: City of Toronto 3D Massing.</p>`;
+      : 'No one lives or works here in the simulation.'} Outline and height: City of Toronto 3D Massing.</p>
+    ${onDemolish ? '<div class="actions"><button data-act="demolish" class="danger">Demolish</button></div>' : ''}`;
+  if (onDemolish) panel.querySelector('[data-act="demolish"]').onclick = onDemolish;
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
 }

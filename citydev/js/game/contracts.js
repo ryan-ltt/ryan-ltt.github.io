@@ -1349,6 +1349,11 @@ export class Contracts {
     });
   }
 
+  // Streets removed (city edges, a Set): offers measured on them go (contracts you hold keep theirs: streets.js evaluateRemove).
+  streetsGone(edges) {
+    this.board = this.board.filter((c) => c.arc || !c.ways?.some((w) => edges.has(w >> 1)));
+  }
+
   // The stretches the worker measures: traffic relief offers and contracts.
   trafficWatch() {
     return [...this.board, ...this.held].filter((c) => c.family === 'traffic' || c.family === 'transitway')

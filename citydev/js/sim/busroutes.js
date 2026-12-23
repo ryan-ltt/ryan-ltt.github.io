@@ -1,7 +1,7 @@
 // Bus routes on real streets (SPEC §6.3): the street graph buses may use, each direction's route through the
 // player's waypoints, and the stops. Runs in the worker, which has the streets; the map asks by message.
 //
-// Graph: every street but trails, and one-way streets only their way. Cost is minutes at the speed limit, more
+// Graph: every street but trails (and those removed or closed to buses), and one-way streets only their way. Cost is minutes at the speed limit, more
 // on local streets (a route keeps to the main roads unless told otherwise).
 //
 // Directions: outbound goes through the waypoints in order, inbound through them in reverse, each on streets it
@@ -16,7 +16,7 @@
 // (or its own, inbound-only), and adding or removing a stop by key changes both platforms. A street stop's id is
 // its street node, so routes crossing at an intersection share the stop there.
 
-import { mayDrive } from './playerstreets.js';
+import { CLEARED, mayDrive } from './playerstreets.js';
 import { Heap } from './roads.js';
 
 const CLASS_FACTOR = { motorway: 1, trunk: 1, primary: 1, secondary: 1, tertiary: 1.05, unclassified: 1.2,
@@ -73,7 +73,10 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
   const lat = new Float64Array(N);
   for (let i = 0; i < N; i++) { lon[i] = streets.nodes[2 * i] / 1e5; lat[i] = streets.nodes[2 * i + 1] / 1e5; }
   const trail = streets.classes.indexOf('trail');
-  const use = (k) => E.cls[k] !== trail;
+  const cleared = streets.classes.indexOf(CLEARED); // (streets removed)
+  const open = Uint8Array.from({ length: E.a.length }, (_, k) => (E.cls[k] !== trail && E.cls[k] !== cleared && !streets.noBus?.[k] ? 1 : 0));
+  const use = (k) => open[k] === 1;
+  const minutes = (k) => ((E.len[k] / 1000 / Math.max(10, E.kmh[k])) * 60) * (CLASS_FACTOR[streets.classes[E.cls[k]]] ?? 1.5);
   const drive = (k, fwd) => !oneWays || mayDrive(E.oneway[k], fwd) || E.contra?.[k] === 1; // (or in a contraflow lane)
   // Directed slots (one-way streets one way) for routing; incident edges (both ways) for names and junctions.
   const deg = new Int32Array(N + 1);
@@ -95,9 +98,8 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
   let vmax = 0;
   for (let k = 0; k < E.a.length; k++) {
     if (!use(k)) continue;
-    const kmh = Math.max(10, E.kmh[k]);
-    vmax = Math.max(vmax, kmh);
-    const t = ((E.len[k] / 1000 / kmh) * 60) * (CLASS_FACTOR[streets.classes[E.cls[k]]] ?? 1.5);
+    vmax = Math.max(vmax, E.kmh[k], 10);
+    const t = minutes(k);
     let e;
     if (drive(k, 1)) { e = fill[E.a[k]]++; to[e] = E.b[k]; edge[e] = k; w[e] = t; }
     if (drive(k, 0)) { e = fill[E.b[k]]++; to[e] = E.a[k]; edge[e] = k; w[e] = t; }
@@ -125,7 +127,7 @@ export function buildBusGraph(streets, kx, ky, oneWays = true) {
     if (!grid.has(key)) grid.set(key, []);
     grid.get(key).push(i);
   }
-  return { streets, N, lon, lat, kx, ky, start: deg, to, edge, w, inc0, inc, own, junction, grid, minPerM: 60 / 1000 / vmax,
+  return { streets, N, lon, lat, kx, ky, use: open, minutes, start: deg, to, edge, w, inc0, inc, own, junction, grid, minPerM: 60 / 1000 / vmax,
     dist: new Float64Array(N).fill(Infinity), pred: new Int32Array(N).fill(-1), touched: [], heap: new Heap(1024) };
 }
 
@@ -172,11 +174,11 @@ function candidates(G, lon, lat, stations = []) {
 // A* from sources (Map node -> {cost, arr: the edge the route arrived by, which it may not go back along}) to
 // every target (Map node -> penalty), toward the point (lon, lat). Returns Map target -> {cost (with penalty),
 // from (source node), slots}.
-function search(G, sources, targets, lon, lat) {
+function search(G, sources, targets, lon, lat, within = SNAP_M + WAYPOINT_M) {
   const { start, to, w, dist, pred, heap, minPerM } = G;
   for (const n of G.touched) { dist[n] = Infinity; pred[n] = -1; }
   G.touched = [];
-  const h = (n) => Math.max(0, metres(G, n, lon, lat) - SNAP_M - WAYPOINT_M) * minPerM; // targets are within this
+  const h = (n) => Math.max(0, metres(G, n, lon, lat) - within) * minPerM; // targets are within this of it
   heap.size = 0;
   for (const [n, s] of sources) {
     if (s.cost < dist[n]) { if (dist[n] === Infinity) G.touched.push(n); dist[n] = s.cost; pred[n] = -1; heap.push(n, s.cost + h(n)); }
@@ -243,37 +245,167 @@ function direction(G, cands, points) {
     node = r.from;
   }
   legs.reverse();
+  const d = follow(G, node, legs.flatMap((slots) => slots.map((e) => G.edge[e]))); // (from the first waypoint's node)
+  if (d.nodes.length < 2) return { error: 'The route needs two points on different streets.' };
+  let n = 0;
+  return { ...d, wpAt: [0, ...legs.map((slots) => d.nodes[n += slots.length].i)] };
+}
+
+// The path along these street edges from node u: {path, nodes, lengthM} (see direction()).
+function follow(G, u, edges) {
+  const E = G.streets.edges;
   const path = [];
-  const seq = [];
-  const wpAt = [0];
   let m = 0;
   const put = (p) => {
     if (path.length) { const q = path[path.length - 1]; m += Math.hypot((p[0] - q[0]) * G.kx, (p[1] - q[1]) * G.ky); }
     path.push(p);
   };
-  let u = node; // the first waypoint's node
   put([G.lon[u], G.lat[u]]);
-  seq.push({ node: u, i: 0, m: 0, edge: -1 });
-  for (const slots of legs) {
-    for (const e of slots) {
-      const ek = G.edge[e];
-      const v = G.to[e];
-      // The edge's interior points, from its first node; reversed when driven the other way.
-      const pts = [];
-      let x = G.streets.nodes[2 * E.a[ek]];
-      let y = G.streets.nodes[2 * E.a[ek] + 1];
-      const g = G.streets.geom[ek];
-      for (let j = 0; j < g.length; j += 2) { x += g[j]; y += g[j + 1]; pts.push([x / 1e5, y / 1e5]); }
-      if (E.a[ek] !== u) pts.reverse();
-      for (const p of pts) put(p);
-      put([G.lon[v], G.lat[v]]);
-      seq.push({ node: v, i: path.length - 1, m, edge: ek });
-      u = v;
-    }
-    wpAt.push(path.length - 1);
+  const nodes = [{ node: u, i: 0, m: 0, edge: -1 }];
+  for (const ek of edges) {
+    const v = E.a[ek] === u ? E.b[ek] : E.a[ek];
+    // The edge's interior points, from its first node; reversed when driven the other way.
+    const pts = [];
+    let x = G.streets.nodes[2 * E.a[ek]];
+    let y = G.streets.nodes[2 * E.a[ek] + 1];
+    const g = G.streets.geom[ek];
+    for (let j = 0; j < g.length; j += 2) { x += g[j]; y += g[j + 1]; pts.push([x / 1e5, y / 1e5]); }
+    if (E.a[ek] !== u) pts.reverse();
+    for (const p of pts) put(p);
+    put([G.lon[v], G.lat[v]]);
+    nodes.push({ node: v, i: path.length - 1, m, edge: ek });
+    u = v;
   }
-  if (seq.length < 2) return { error: 'The route needs two points on different streets.' };
-  return { path, nodes: seq, wpAt, lengthM: m };
+  return { path, nodes, lengthM: m };
+}
+
+// A saved route found again on the streets as they are now (M7 stage 7). Its streets are saved by number, so each is
+// checked against where the route goes (its path): one that is closed to buses now, or whose number is another street's
+// since, is found again from the places either side of it, the quickest way round (an end on one moves to the nearest
+// street). r: the saved route. null if nothing changed, {dirs: [{path, lengthM, stops, edges, ends}], count}, or {error}.
+// Its stops stay where it still runs; the new stretches get the stops a route drawn there would.
+const REJOIN_M = [0, 400, 1500, 4000]; // how far before and after a closed stretch it may turn off and come back…
+const REJOIN_MIN = 1; // …farther only where that saves this many minutes
+const SHORT_END = 0.25; // of the route: an end up to this long may be given up where there is no way back to it
+const SAME_M = 3; // a street's ends are this close to the path's points, or it is another street
+export function refit(G, r, railStops) {
+  const saved = r.dirs.map((d) => streetsOf(G, d));
+  if (saved.every((list) => list.every((s) => s.ok))) return null;
+  // (an end at a station stays at it)
+  const terminals = r.dirs.map((d) => [d.stops[0], d.stops.at(-1)].map((s) => railStops.find((x) => x.id === s?.id && !x.streetcar)));
+  const found = saved.map((list, i) => refitDirection(G, list, r.dirs[i].path, terminals[i]));
+  if (found.includes(null)) return { error: 'No way round the closed street' };
+  const fresh = routeStops(G, { out: found[0], back: found[1] }, railStops, r.removed, r.added);
+  const dirs = found.map((d, i) => {
+    const stops = r.dirs[i].stops.map((s) => ({ ...s, m: d.moved(s.m) })).filter((s) => s.m !== null);
+    const have = new Set(stops.map((s) => s.id));
+    const near = (s) => stops.some((o) => Math.abs(o.m - s.m) < STOP_WINDOW[0] / 2);
+    const more = fresh[i ? 'back' : 'out'].filter((s) => !have.has(s.id) && d.isNew(s.m) && !near(s));
+    let all = [...stops, ...more].sort((a, b) => a.m - b.m);
+    terminals[i].forEach((st, e) => {
+      const p = e ? d.path.at(-1) : d.path[0];
+      if (!st || all.some((s) => s.id === st.id) || Math.hypot((p[0] - st.lon) * G.kx, (p[1] - st.lat) * G.ky) > LOOP_M) return;
+      const m = e ? Math.round(d.lengthM) : 0;
+      all = all.filter((s) => Math.abs(s.m - m) >= STOP_WINDOW[0] / 2);
+      const stop = { ...r.dirs[i].stops.at(e ? -1 : 0), m };
+      all = e ? [...all, stop] : [stop, ...all];
+    });
+    return { path: d.path, lengthM: d.lengthM, stops: all, ...roadAlong(G, d) };
+  });
+  if (dirs.some((d) => d.stops.length < 2)) return { error: 'Too little of the route is left' };
+  return { dirs, count: new Set(dirs.flatMap((d) => d.stops.map((s) => s.key))).size };
+}
+
+// A saved direction's streets: [{k, u, v (its nodes, as driven), m0, m1 (metres along the saved path), ok}].
+function streetsOf(G, { path, edges, ends }) {
+  const E = G.streets.edges;
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + Math.hypot((path[i][0] - path[i - 1][0]) * G.kx, (path[i][1] - path[i - 1][1]) * G.ky));
+  let at = 0; // the path's point at the street's start
+  return edges.map((k, i) => {
+    const from = at;
+    while (at < path.length - 1 && Math.abs(cum[at + 1] - ends[i]) <= Math.abs(cum[at] - ends[i])) at++;
+    const off = (n, p) => (n < G.N ? metres(G, n, p[0], p[1]) : Infinity);
+    const way = (u, v) => ({ u, v, d: Math.max(off(u, path[from]), off(v, path[at])) });
+    const [f, b] = [way(E.a[k], E.b[k]), way(E.b[k], E.a[k])];
+    const { u, v, d } = f.d <= b.d ? f : b;
+    return { k, u, v, m0: cum[from], m1: cum[at], ok: d <= SAME_M && G.use[k] === 1 };
+  });
+}
+
+// Where an end on a closed street may move to: any street node within SNAP_M, at a cost for how far; at a station (st),
+// one that still serves it (its loop, or the street beside it).
+const endsNear = (G, p, st) => {
+  const beside = (q, within) => near(G, q[0], q[1], within).map(([n, m]) => [n, m * PENALTY_PER_M]);
+  const at = st ? new Map([...beside([st.lon, st.lat], STATION_NEAR_M).map(([n, c]) => [n, c + 1]), ...(candidates(G, st.lon, st.lat, [st]) ?? [])]) : null;
+  return at?.size ? at : beside(p, SNAP_M);
+};
+
+function refitDirection(G, saved, path, stations = []) {
+  const E = G.streets.edges;
+  let list = saved;
+  const ends = () => [list[0].ok ? list[0].u : -1, list.at(-1).ok ? list.at(-1).v : -1];
+  for (let guard = 0; guard < 40; guard++) {
+    if (!list.length) return null;
+    const g0 = list.findIndex((s) => !s.ok);
+    if (g0 < 0) {
+      const now = follow(G, list[0].u, list.map((s) => s.k));
+      const place = new Map(list.map((s, i) => [s, i]));
+      return { ...now,
+        // (a place m metres along the saved route, now: null where it no longer runs)
+        moved: (m) => {
+          const s = saved.find((x) => place.has(x) && m >= x.m0 - 1 && m <= x.m1 + 1);
+          return s ? Math.round(Math.max(0, Math.min(now.lengthM, now.nodes[place.get(s)].m + m - s.m0))) : null;
+        },
+        isNew: (m) => list.some((s, i) => s.m0 === undefined && m >= now.nodes[i].m - 1 && m <= now.nodes[i + 1].m + 1) };
+    }
+    let g1 = g0 + 1; // (the closed stretch: g0 up to g1)
+    while (g1 < list.length && !list[g1].ok) g1++;
+    let next = list.findIndex((s, i) => i > g1 && !s.ok); // (the one after it, for another round)
+    if (next < 0) next = list.length;
+    const [first, last] = ends();
+    const min = [0]; // minutes and metres to each street
+    const m = [0];
+    list.forEach((s, i) => { min.push(min[i] + (s.ok ? G.minutes(s.k) : 0)); m.push(m[i] + (s.ok ? E.len[s.k] : 0)); });
+    let best = null;
+    for (const reach of REJOIN_M) {
+      const from = new Map(); // node -> cost and the street it came by; and its place in the list
+      const back = new Map();
+      if (first < 0) { for (const [n, pen] of endsNear(G, path[0], stations[0])) { from.set(n, { cost: pen, arr: -1 }); back.set(n, 0); } }
+      else for (let i = g0; i >= 0 && m[g0] - m[i] <= reach; i--) {
+        const n = i ? list[i - 1].v : first;
+        if (!from.has(n)) { from.set(n, { cost: min[i], arr: i ? list[i - 1].k : -1 }); back.set(n, i); }
+      }
+      const to = new Map(); // node -> the minutes left from it; and its place
+      const on = new Map();
+      if (g1 === list.length) { for (const [n, pen] of endsNear(G, path.at(-1), stations[1])) { to.set(n, pen); on.set(n, g1); } }
+      else for (let i = g1; i <= next && m[i] - m[g1] <= reach; i++) {
+        const n = i < list.length && list[i].ok ? list[i].u : i === list.length ? last : list[i - 1].v;
+        if (!to.has(n)) { to.set(n, min.at(-1) - min[i]); on.set(n, i); }
+      }
+      if (!from.size || !to.size) break;
+      const aim = g1 === list.length ? path.at(-1) : [G.lon[list[g1].u], G.lat[list[g1].u]];
+      for (const [n, r] of search(G, from, to, ...aim, reach + SNAP_M + WAYPOINT_M)) {
+        const by = r.slots.length ? G.edge[r.slots.at(-1)] : from.get(r.from).arr;
+        const j = on.get(n);
+        if (j < list.length && by === list[j].k) continue; // (it would turn round there)
+        const i = back.get(r.from);
+        const score = r.cost + 2 * (min[g0] - min[i] + min[j] - min[g1]); // (leaving out open streets is worse than a longer way)
+        if (!best || score < best.score - (reach > best.reach ? REJOIN_MIN : 0)) best = { ...r, score, reach, i, j };
+      }
+    }
+    if (!best) { // no way back to what is left: the shorter side goes, and it ends near where it did
+      const total = m.at(-1);
+      if (g1 < list.length && total - m[g1] <= Math.min(SHORT_END * total, m[g0])) list = list.slice(0, g0 + 1);
+      else if (g0 > 0 && m[g0] <= SHORT_END * total) list = list.slice(g1 - 1);
+      else return null;
+      continue;
+    }
+    let u = best.from;
+    const round = best.slots.map((e) => { const s = { k: G.edge[e], u, v: G.to[e], ok: true }; u = s.v; return s; });
+    list = [...list.slice(0, best.i), ...round, ...list.slice(best.j)];
+  }
+  return null;
 }
 
 // Both directions through the waypoints ([lon, lat] each): {out, back} (see direction()), or {error}.

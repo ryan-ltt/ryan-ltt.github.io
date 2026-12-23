@@ -13,7 +13,7 @@
 // real size as the map zooms. Offsets are to the right of a street's a→b direction, where its forward lanes run.
 
 import { setTrackLines } from './layers.js';
-import { applyRules, RULE_FIELDS } from '../sim/playerstreets.js';
+import { applyRules, removedStreets, RULE_FIELDS } from '../sim/playerstreets.js';
 import { drawnLanes, laneState } from '../sim/buslanes.js';
 import { edgeSection, LANE_M, section, VERGE_M, WALK_M } from './section.js';
 
@@ -136,6 +136,9 @@ function load() {
       }
     }
     const E = s.edges;
+    const gone = removedStreets(changes);
+    for (const k of gone.twoway) E.oneway[k] = 0;
+    if (E.curb) for (const k of gone.city.keys()) E.curb[k] = 0;
     curbState = { nodes: s.nodes, edges: E, curb0: s0.edges.curb, curb: E.curb, skip: s.classes.map((c) => c === 'motorway' || c === 'trail') };
     const lines = new Array(E.a.length);
     const cells = new Map();
@@ -143,7 +146,7 @@ function load() {
     const trail = s.classes.indexOf('trail');
     for (let k = 0; k < E.a.length; k++) {
       if (!(k & 255)) await breathe();
-      if (E.cls[k] === trail || !E.lanesF) continue;
+      if (E.cls[k] === trail || !E.lanesF || gone.city.has(k)) continue;
       deg[E.a[k]]++;
       deg[E.b[k]]++;
       let x = s.nodes[2 * E.a[k]];

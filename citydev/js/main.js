@@ -11,7 +11,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, lotUseText, showArea, showBuilding, showDesign, showParkRide, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setGoneStreets, hiddenBuildings, setDemolished, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
@@ -39,14 +39,17 @@ import { addPlanLayers, PLAN_LAYER, PLAN_STATIONS, setPlans } from './map/railpl
 import { evaluatePlan, GRADE_LABEL, GRADES, lineEnds, planContext, planEnds, planName, RailPlans, reversePlan } from './game/railplan.js';
 import { nameField, planChip, RailEditor, showPlan, years } from './ui/railtool.js';
 import { showStreet, StreetEditor, streetChip, streetName } from './ui/streettool.js';
-import { baseReady, bikeParksForSim, clearableKm, evaluateStreetPlan, NOT_STREETS, linkReached, waysLine, loadBaseStreets, setBikeParkStations, setTransitWays, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
-import { addStreetLayers, setStreets, STREET_LAYER } from './map/streets.js';
+import { baseReady, bikeParksForSim, clearableKm, evaluateStreetPlan, NOT_STREETS, isCleared, REMOVED_LAND, linkReached, piecesLeft, REMOVE, removedLines, waysLine, loadBaseStreets, setBikeParkStations, setGoneHomes, setInWay, setLotPlaces, setRemoved, setTracks, setTransitWays, setWatchedStreets, whenPlaces, streetPhases, streetSegments, streetSites, streetsForSim } from './game/streets.js';
+import { addRemovedLayers, addStreetLayers, setRemovedStreets, setStreets, STREET_LAYER } from './map/streets.js';
 import { BikeShare } from './game/bikeshare.js';
 import { addDockLayers, DOCK_BANDS, DOCK_FULL, DOCK_LAYER } from './map/bikeshare.js';
 import { BikeTool } from './ui/biketool.js';
 import { entering, PRICING, Pricing } from './game/pricing.js';
 import { ParkingSupply } from './game/parkingsupply.js';
 import { addAreaLayers, AREA_LAYER } from './map/areas.js';
+import { DemolishTool } from './ui/demolishtool.js';
+import { buildingPrice, Demolitions, demolishStanding } from './game/demolish.js';
+import { addDemolishLayers, buildingsAt, drawDemolished } from './map/demolish.js';
 import { AreaTool, priceText } from './ui/areatool.js';
 import { ParkTool, PARKTOOL } from './ui/parktool.js';
 import { CHARGE_HOURS, inRing } from './sim/roads.js';
@@ -58,7 +61,7 @@ import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
 import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStanding, workDay, WORKS } from './game/projects.js';
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, DISPLACE, RAIL } from './game/contractdata.js';
-import { infillWeek } from './game/infill.js';
+import { buildOnCleared, infillWeek } from './game/infill.js';
 import { asBuiltTrack, atM, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
@@ -222,6 +225,7 @@ async function boot() {
   window.citydev = { map, rail, zones }; // handy in the console
 
   await new Promise((resolve) => map.on('load', resolve));
+  addRemovedLayers(map, firstSymbolLayer(map));
   addLaneLayers(map, firstSymbolLayer(map)); // (under everything of ours)
   map.on('moveend', () => drawLanes(map));
   drawLanes(map);
@@ -238,6 +242,7 @@ async function boot() {
   addContractLayers(map);
   addDockLayers(map, 'station-markers'); // (over the people)
   addAreaLayers(map, 'station-markers');
+  addDemolishLayers(map, 'bus-routes-casing');
   const network = new Network(); // the player's bus routes, autosaved
   const finance = new Finance(rail, (id) => network.get(id)); // cash and the bus fleet, autosaved
   // Land value (SPEC §6.4, M6 stage 1): each zone's worth follows its transit access, measured weekly by the worker.
@@ -248,11 +253,14 @@ async function boot() {
   let builtGo = []; // the GO ones (infill stations): {name, lon, lat, lines}
   // Developments (M6 stage 2): new homes and workplaces filling with people; until contracts make them (stage 4),
   // citydev.developments.add({name, lon, lat, use, homes, jobs, buildDays}) places one for testing.
+  const demolitions = new Demolitions(); // (buildings you demolished: the tool is below)
+  window.citydev.demolitions = demolitions;
   const developments = new Developments(zones, {
     fit: fitStreet,
     ring: lotRing,
     rapidM: (z) => landValue.access?.rapidM[z] ?? Infinity,
     today: () => today,
+    kept: () => demolitions.kept(),
   });
   developments.onChange = () => drawDevelopments(map, developments.list);
   developments.onChange();
@@ -635,7 +643,7 @@ async function boot() {
       contract: d.infill ? 'Infill: no contract' : d.partner?.public ? 'None: your own' : d.source ?? 'None (placed for testing)', money,
       partner: d.partner ? `${d.partner.public ? 'Public housing' : `${Math.round(d.partner.share * 100)}%`} · ${money(d.partner.rent)} rent so far` : null,
       onContract: d.contract && findContract(d.contract) ? () => { setTab('contracts'); openContractDetail(d.contract); } : null,
-    }, () => goToDev(d), clear);
+    }, () => goToDev(d), clear, demoDev(d).blocked ? null : () => openDemolish({ dev: d.id }));
   };
   // ---------------- a city building's panel (clicked from zoom 14, where the tiles carry what it is and the
   // simulation's buildings inside it: pipeline/massing.py)
@@ -666,7 +674,7 @@ async function boot() {
     const show = () => {
       v.kind ||= v.residents ? (v.jobs ? 'Homes and work' : 'Homes') : v.jobs ? 'Workplace' : 'Building';
       v.cats = v.cats.map((c) => c.replace(/^\w/, (x) => x.toUpperCase()));
-      showBuilding(panel, v, clear);
+      showBuilding(panel, v, clear, demolitions.taken().bld.has(f.id) ? null : () => openDemolish({ bld: f }));
     };
     if (!ids.length || !sim) return show();
     buildingOpen = { req: ++buildingReq, v, show, id: f.id };
@@ -1119,6 +1127,119 @@ async function boot() {
   areaTool.draw();
   window.citydev.areaTool = areaTool;
   window.citydev.pricing = pricing;
+  // ---------------- buildings demolished (M7 stage 7): the tool, and what a new street runs through
+  const drawDemolitions = (but = new Set()) => { // (but: left out, before/after)
+    const list = demolitions.list.filter((x) => !but.has(x));
+    drawDemolished(map, list);
+    setDemolished(map, list.filter((x) => x.done).flatMap((x) => x.bld));
+  };
+  drawDemolitions();
+  setGoneHomes(() => demolitions.goneSim());
+  let demoReq = 0;
+  const countPeople = (what) => new Promise((resolve) => {
+    const ask = () => {
+      const req = `demo${++demoReq}`;
+      underReplies.set(req, (m) => (m.pending ? setTimeout(ask, 1000) : resolve({ res: m.res, jobs: m.jobs })));
+      if (sim) sim.postMessage({ type: 'underLot', req, ...what }); else setTimeout(ask, 1000);
+    };
+    ask();
+  });
+  // A development as the tool takes it; blocked: why it can't go.
+  const demoDev = (d, taken = demolitions.taken()) => ({ id: d.id, name: d.name, rings: [lotRing(d).slice(0, 4)], m2: Math.round(lotM2(d)), cost: Math.round((d.cost || buildingPrice(0)) / 1e5) * 1e5,
+    blocked: taken.devs.has(d.id) ? `${d.name} is already going` : d.state !== 'open' ? `${d.name} isn't finished yet`
+      : contracts?.held.some((c) => c.dev === d.id || c.id === d.contract) ? `A contract you hold needs ${d.name}` : null });
+  const freeBuilding = (id) => !demolitions.taken().bld.has(id) && !hiddenBuildings().has(id);
+  // The city's buildings that stood on a development's lot don't come back with it gone.
+  const addDemolition = (x) => {
+    const d = demolitions.add(x);
+    for (const id of x.devs) {
+      const dev = developments.get(id);
+      if (dev) buildingsAt({ ring: lotRing(dev).slice(0, 4) }).then((list) => { d.bld.push(...list.map((b) => b.id)); demolitions.save(); drawDemolitions(); });
+    }
+    return d;
+  };
+  // One done: its buildings are gone, and its people move out tonight.
+  const finishDemolition = (x) => {
+    const lots = x.devs.some((id) => developments.get(id)?.use === 'parking');
+    for (const id of x.devs) developments.demolish(id);
+    if (lots) { sendLots(); syncParking(); }
+    sim?.postMessage({ type: 'demolish', list: demolitions.forSim([x]) });
+    const what = `${x.title}: ${{ green: 'the green space is open', clear: 'the land is cleared', street: 'buildings in its way' }[x.land]}`;
+    const felt = Object.entries(demolishStanding(x)).filter(([, d]) => d);
+    for (const [who, d] of felt) contracts.adjust(who, d, what);
+    if (!felt.length && x.land !== 'street') contracts.note(`${what}.`, null, 0, { tone: 'good' });
+    drawDemolitions();
+  };
+  const demolishTool = new DemolishTool(map, document.getElementById('palette'), {
+    pick: (point) => {
+      const dev = map.queryRenderedFeatures(point, { layers: DEV_LAYERS })[0]?.properties.dev;
+      if (dev) return { dev };
+      const b = map.getZoom() >= 14 ? map.queryRenderedFeatures(point, { layers: [is3D ? 'buildings-3d' : 'building'] })[0] : null;
+      if (map.getZoom() < 14) demolishTool.say('Zoom in to click a building');
+      return b?.id != null && !b.properties.far && freeBuilding(b.id) ? { bld: b } : null;
+    },
+    free: freeBuilding,
+    dev: (id) => demoDev(developments.get(id)),
+    devsIn: (ring) => { const t = demolitions.taken(); return developments.list.filter((d) => { const q = lotRing(d).slice(0, 4); return inRing(q.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]), ring); }).map((d) => demoDev(d, t)); },
+    count: countPeople,
+    available: () => finance.available,
+    onSave: ({ n, name, ...x }) => {
+      if (!finance.build(x.cost)) return false;
+      const zone = developments.zoneOf(x.lon, x.lat);
+      const title = name || `${n === 1 ? 'Building' : `${n} buildings`} in ${zones.neighbourhoods[zones.neighbourhood[zone]]}`;
+      addDemolition({ ...x, zone, title, day: today });
+      drawDemolitions();
+      contracts.note(`Demolition started: ${title} (${money(x.cost)}).`);
+      showMoney();
+      return true;
+    },
+    onClose: () => { areaTool.draw(); clear(); },
+  });
+  window.citydev.demolishTool = demolishTool;
+  const openDemolish = (first = null) => { if (!building()) { clear(); demolishTool.open(first); } };
+  // What a new street would run through: looked up once for each line drawn, then the plans that waited are worked out again.
+  const WAY_HALF = { local: 6, collector: 7.5, arterial: 11, path: 2, ramp: 4 }; // metres either side of its middle
+  const inWays = new Map();
+  setInWay((ll, type) => {
+    const key = `${type}|${JSON.stringify(ll)}`;
+    if (inWays.has(key)) return inWays.get(key);
+    if (inWays.size > 300) inWays.clear();
+    inWays.set(key, undefined);
+    const half = WAY_HALF[type] ?? 6;
+    const look = async () => {
+      const taken = demolitions.taken();
+      const list = (await buildingsAt({ line: ll, half })).filter((b) => freeBuilding(b.id));
+      const devs = developments.list.filter((d) => nearLine(lotRing(d).slice(0, 4), ll, half - 3)).map((d) => demoDev(d, taken));
+      const v = !list.length && !devs.length ? null : { n: list.length + devs.length, bld: list.map((b) => b.id), sim: list.flatMap((b) => b.sim), devs: devs.map((d) => d.id),
+        rings: [], shapes: [...list, ...devs].flatMap((b) => b.rings), cost: [...list.map((b) => buildingPrice(b.floor)), ...devs.map((d) => d.cost)].reduce((a, c) => a + c, 0),
+        ...(devs.some((d) => d.blocked) ? { blocked: devs.find((d) => d.blocked).blocked } : {}) };
+      if (v) Object.assign(v, await countPeople({ sim: v.sim, devs: v.devs }));
+      inWays.set(key, v);
+      for (const p of streetPlans()) if (!p.project) planEvals.delete(p.id);
+      if (streetEditor.active) { streetEditor.update(); return; }
+      if (building()) return;
+      if (plans.get(selected)?.kind === 'street' && !plans.get(selected).project) renderPlanPanel(plans.get(selected));
+      listPlans();
+    };
+    look();
+    return undefined;
+  });
+  // Does a lot (its four corners) come within half metres of a line?
+  const nearLine = (q, ll, half) => {
+    const kx = 111320 * Math.cos((ll[0][1] * Math.PI) / 180);
+    const m = ([lon, lat]) => [(lon - ll[0][0]) * kx, (lat - ll[0][1]) * 111132];
+    const Q = q.map(m);
+    const L = ll.map(m);
+    const off = (p, a, b) => { const [dx, dy] = [b[0] - a[0], b[1] - a[1]]; const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
+    for (let i = 1; i < L.length; i++) {
+      const n = Math.max(1, Math.ceil(Math.hypot(L[i][0] - L[i - 1][0], L[i][1] - L[i - 1][1]) / 4));
+      for (let k = 0; k <= n; k++) {
+        const p = [L[i - 1][0] + ((L[i][0] - L[i - 1][0]) * k) / n, L[i - 1][1] + ((L[i][1] - L[i - 1][1]) * k) / n];
+        if (inRing(p, Q) || Q.some((a, j) => off(p, a, Q[(j + 1) % 4]) < half)) return true;
+      }
+    }
+    return false;
+  };
   const openPricing = (id = null) => { if (!building()) { clear(); areaTool.open(id); } };
   const selectArea = (id) => {
     const a = pricing.get(id);
@@ -1246,6 +1367,7 @@ async function boot() {
   };
   // A route short of buses: how much of its timetable it runs at the busiest time.
   const fleetNote = (r) => {
+    if (r.broken) return `Not running: ${r.broken[0].toLowerCase()}${r.broken.slice(1)}. Edit it to run again.`;
     const f = shortage(readyRoutes(), finance.fleet)[r.vehicle].weekday;
     const worst = Math.min(...f.map((x, p) => (r.headways.weekday[p] ? x : 1)));
     if (worst >= 1) return '';
@@ -1292,7 +1414,7 @@ async function boot() {
   const listRoutes = () => lineTable.setRows([
     ...rail.lines.map((l) => ({ id: l.id, chip: chip(l), name: shortName(l), group: RAIL_GROUP[l.mode], cap: l.vehicle.capacity })),
     ...extraRows(),
-    ...network.routes.map((r) => ({ id: r.id, chip: busChip(r), name: routeName(r), group: 'bus', cap: VEHICLES[r.vehicle].capacity })),
+    ...network.routes.map((r) => ({ id: r.id, chip: busChip(r), name: routeName(r), broken: r.broken, group: 'bus', cap: VEHICLES[r.vehicle].capacity })),
   ]);
   let replacementFor = null; // {plan, isNew}: the change plan a replacement bus is being drawn for
   const editor = new RouteEditor(map, { postMessage: (m) => sim?.postMessage(m) }, document.getElementById('palette'), {
@@ -1303,6 +1425,7 @@ async function boot() {
         plan.replacement = route;
         return reopenChange(plan, isNew);
       }
+      delete route.broken;
       network.upsert(route);
       contracts?.routeSaved(route);
       projectionSaved = true;
@@ -1372,13 +1495,17 @@ async function boot() {
   const streetEval = (p) => {
     const ev = evaluateStreetPlan(p, openedPlans().filter((q) => !p.opened || q.opened.seq < p.opened.seq));
     if (p.opened && p.type === 'oneway') Object.assign(ev, { ways: p.opened.ways, contraKm: p.opened.contraKm, lines: p.opened.lines }); // (the lines that ran there then)
-    return p.opened ? { ...ev, joins: p.opened.joins ?? ev.joins, edges: p.opened.edges ?? ev.edges, problems: [] } : ev;
+    return p.opened && p.type !== 'remove' ? { ...ev, joins: p.opened.joins ?? ev.joins, edges: p.opened.edges ?? ev.edges, problems: [] } : ev;
   };
   // (editing: the plan being edited, drawn by the editor instead)
   const drawStreets = (selectedId = null, editing = null) => {
     // (an open widening is drawn as the road's lanes, not as a street of its own)
-    const list = streetPlans().filter((p) => p.id !== editing && !(p.project && !p.project.built) && !(p.opened && NOT_STREETS.has(p.type))).map((p) => ({
-      id: p.id, type: NOT_STREETS.has(p.type) ? 'arterial' : p.type, state: p.opened ? 'open' : 'plan', ll: evalOf(p).ll, selected: p.id === selectedId }));
+    // (a street of yours partly removed: the pieces left)
+    setRemoved(openedPlans());
+    const list = streetPlans().filter((p) => p.id !== editing && !(p.project && !p.project.built) && !(p.opened && NOT_STREETS.has(p.type))).flatMap((p) =>
+      (p.opened ? piecesLeft(p, evalOf(p).ll) : [evalOf(p).ll]).map((ll) => ({
+        id: p.id, type: NOT_STREETS.has(p.type) ? 'arterial' : p.type, state: p.opened ? 'open' : 'plan', ll, selected: p.id === selectedId })));
+    setRemovedStreets(map, removedLines(openedPlans()));
     setStreets(map, list);
     setStreetChanges(map, streetsForSim(openedPlans().filter((p) => NOT_STREETS.has(p.type) && !['grade', 'priority', 'bikepark'].includes(p.type))));
     setOwnLanes(map, list.filter((s) => s.state === 'open'));
@@ -1386,12 +1513,53 @@ async function boot() {
   // The worker's street graph, the lots' streets, and the traffic overlay's geometry follow your open streets.
   const sendStreets = () => {
     const open = openStreets();
+    setRemoved(openedPlans());
     sim?.postMessage({ type: 'streets', list: streetsForSim(openedPlans()) });
+    askRefit();
     sim?.postMessage({ type: 'bikeParks', list: bikeParksForSim(openedPlans()) });
     finance.clearKm = clearableKm(openedPlans());
     setPlayerStreets(streetSegments(open));
     if (sim) syncParking(); // (bus and bike lanes in the parking)
   };
+  // Bus routes are found again on the streets as they are now (worker.js refitRoutes); 'refit' brings those that changed.
+  const askRefit = () => sim?.postMessage({ type: 'refit', routes: network.routes.filter((r) => r.dirs?.[0]?.edges).map(({ id, dirs, removed, added, broken }) => ({ id, dirs, removed, added, broken })) });
+  const onRefit = (rows) => {
+    const moved = [];
+    const broken = [];
+    let longer = 0; // metres each way, the most
+    for (const { id, error, ok, ...found } of rows) {
+      const r = network.get(id);
+      if (!r) continue;
+      if (error) { if (!r.broken) broken.push(r); r.broken = error; continue; }
+      delete r.broken;
+      if (ok) continue;
+      // (only its streets' numbers changed: nothing to tell)
+      if (found.dirs.some((d, i) => Math.abs(d.lengthM - r.dirs[i].lengthM) > 1 || d.path.length !== r.dirs[i].path.length)) {
+        moved.push(r);
+        longer = Math.max(longer, ...found.dirs.map((d, i) => d.lengthM - r.dirs[i].lengthM));
+      }
+      network.upsert({ ...r, ...found });
+    }
+    network.save();
+    listRoutes();
+    applyNetwork();
+    if (!editor.active) setBusRoutes(map, network.routes, { selected: network.get(selected) ? selected : null });
+    const refs = (list) => `${list.length > 1 ? 'Routes' : 'Route'} ${list.slice(0, 8).map((r) => r.ref).join(', ')}${list.length > 8 ? ` and ${list.length - 8} more` : ''}`;
+    if (moved.length) contracts?.note(`${refs(moved)} now ${moved.length > 1 ? 'go' : 'goes'} around the closed street${longer >= 500 ? `: ${moved.length > 1 ? 'up to ' : ''}${(longer / 1000).toFixed(1)} km longer each way` : ''}.`);
+    if (broken.length) contracts?.note(`${refs(broken)} stopped running: no way around the closed street. Edit ${broken.length > 1 ? 'them' : 'it'} to run again.`, null, 0, { tone: 'warn' });
+  };
+  // A removal is checked against what is there today: tracks, homes and work, contracts.
+  const recheckRemovals = () => {
+    const list = streetPlans().filter((p) => p.type === 'remove' && !p.opened);
+    for (const p of list) planEvals.delete(p.id);
+    if (streetEditor.active) streetEditor.update();
+    else if (list.some((p) => p.id === selected)) renderPlanPanel(plans.get(selected));
+    if (list.length) listPlans();
+  };
+  whenPlaces(recheckRemovals);
+  setLotPlaces(() => developments.list.filter((d) => d.state === 'open').map((d) => [d.lon, d.lat, d.occupancy * d.homes * d.perHome || 0, d.occupancy * d.jobs || 0]));
+  setWatchedStreets(() => (contracts?.held ?? []).flatMap((c) => (c.ways ?? []).map((w) => w >> 1)));
+  setGoneStreets(isCleared);
   const drawPlans = (opts = {}) => {
     setPlans(map, railPlans().map((plan) => ({ plan, ev: evalOf(plan) })), opts);
     drawStreets(opts.selected ?? null);
@@ -1399,9 +1567,9 @@ async function boot() {
   const placeReplies = new Map();
   let placeReq = 0;
   // A cost in the rail tools, as the in-house team would build it.
-  const teamText = (cost, days, tunnel) => {
+  const teamText = (cost, days, tunnel, land = 0) => {
     const c = team.cuts(tunnel);
-    return c.cost >= 0.005 ? `<br><span class="soft">With your team: <b>${money(cost * (1 - c.cost))}</b> · about ${years(days * (1 - c.time))}</span>` : '';
+    return c.cost >= 0.005 ? `<br><span class="soft">With your team: <b>${money(cost - (cost - land) * c.cost)}</b> · about ${years(days * (1 - c.time))}</span>` : '';
   };
   const railEditor = new RailEditor(map, document.getElementById('palette'), {
     ctx: planCtx,
@@ -1427,7 +1595,7 @@ async function boot() {
   });
   const streetEditor = new StreetEditor(map, document.getElementById('palette'), {
     opened: () => openedPlans(),
-    team: (cost, days) => teamText(cost, days, 0),
+    team: (cost, days, land) => teamText(cost, days, 0, land),
     onInterchange: (ramps) => {
       const ids = ramps.map((r) => {
         const id = plans.nextId('S');
@@ -1494,7 +1662,7 @@ async function boot() {
     clear();
     Promise.all([bikeShare.ready, loadBaseStreets()]).then(() => { if (!building()) { bikeTool.open(id); askShare(); } });
   };
-  const building = () => editor.active || railEditor.active || changeEditor.active || streetEditor.active || bikeTool.active || areaTool.active || parkTool.active;
+  const building = () => editor.active || railEditor.active || changeEditor.active || streetEditor.active || bikeTool.active || areaTool.active || parkTool.active || demolishTool.active;
   const selectPlan = (id) => {
     const p = plans.get(id);
     if (building() || !p) return;
@@ -1945,6 +2113,7 @@ async function boot() {
   document.getElementById('tool-housing').onclick = () => startHousing();
   document.getElementById('tool-street').onclick = () => newStreet();
   document.getElementById('tool-bikeshare').onclick = () => openBikeShare();
+  document.getElementById('tool-demolish').onclick = () => openDemolish();
   document.getElementById('tool-pricing').onclick = () => openPricing();
   document.getElementById('tool-parkride').onclick = () => { if (!building()) { clear(); parkTool.open(); } };
   window.citydev.plans = plans;
@@ -2326,12 +2495,17 @@ async function boot() {
   };
   const startProject = (p) => {
     const order = Math.max(0, ...plans.plans.map((x) => x.project?.order ?? 0)) + 1;
+    if (p.kind === 'street') { // (the buildings in its way, as they are now)
+      const { shapes, ...t } = evalOf(p).takes ?? {};
+      p.takes = t.n ? t : null;
+    }
     p.project = { order, cuts: p.kind === 'change' ? [] : [...(p.cuts ?? [])], phase: 0, worked: 0, spent: 0,
       paused: false, stalled: false, age: 0, due: 0, built: false, busId: null };
     // A change that closes track: its replacement bus joins the network (your buses) while the work is done.
     if (p.kind === 'change' && evalOf(p).closedRuns?.length && p.replacement) {
       const f = network.fresh();
       network.upsert({ ...p.replacement, id: f.id, ref: f.ref, replaces: p.id });
+      askRefit(); // (drawn a while ago, maybe)
       p.project.busId = f.id;
     }
     contracts.note(`Construction started: ${titleOf(p)}.`);
@@ -2450,11 +2624,16 @@ async function boot() {
           const open = () => {
             planEvals.delete(p.id);
             const ev = evalOf(p);
-            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'widen' || p.type === 'transit' || p.type === 'priority' || p.type === 'carfree' || p.type === 'speed' || p.type === 'calm' ? { edges: ev.edges }
+            p.opened = { seq: Math.max(0, ...openedPlans().map((q) => q.opened.seq)) + 1, ...(p.type === 'remove' ? { edges: ev.edges, own: ev.own, twoway: ev.twoway, ramps: ev.ramps } : p.type === 'widen' || p.type === 'transit' || p.type === 'priority' || p.type === 'carfree' || p.type === 'speed' || p.type === 'calm' ? { edges: ev.edges }
               : p.type === 'oneway' ? { ways: ev.ways, contraKm: ev.contraKm, lines: ev.lines }
               : p.type === 'buslane' || p.type === 'bikelane' ? { ways: ev.ways } : p.type === 'grade' ? { through: ev.through }
               : p.type === 'bikepark' ? { at: ev.at, station: ev.station } : { joins: ev.joins }) };
             plans.save();
+            if (p.takes?.n) { // the buildings in its way
+              const { n, blocked, ...t } = p.takes;
+              const [lon, lat] = ev.ll[Math.floor(ev.ll.length / 2)];
+              finishDemolition(addDemolition({ ...t, land: 'street', lon, lat, zone: developments.zoneOf(lon, lat), m2: 0, title: titleOf(p), days: 0, done: true, day: today }));
+            }
             for (const q of streetPlans()) planEvals.delete(q.id);
             sendStreets();
             drawPlans();
@@ -2462,10 +2641,13 @@ async function boot() {
             const L = STANDING.lanes;
             const per = p.type === 'buslane' ? L[p.lane === 'parking' ? 'parking' : 'buslane']
               : p.type === 'bikelane' ? L[p.bike !== 'protected' ? 'painted' : p.take === 'parking' ? 'bikeParking' : 'diet']
-                : p.type === 'oneway' && p.dir === 'two' ? L.twoway : L[p.type];
+                : p.type === 'oneway' && p.dir === 'two' ? L.twoway
+                : p.type === 'remove' ? { drivers: (REMOVE[ev.cls] ?? REMOVE.local).drivers, community: REMOVED_LAND[p.land === 'clear' ? 'clear' : 'green'].community } : L[p.type];
             const km = p.type === 'buslane' || p.type === 'bikelane' ? ev.laneKm : p.type === 'speed' ? ev.slowed : ev.lengthKm;
             if (per) for (const [who, d] of Object.entries(per)) contracts.adjust(who, Math.max(-L.max, Math.min(L.max, Math.round(d * km * 10) / 10)), `${titleOf(p)} on ${ev.name}`);
-            contracts.note(p.type === 'buslane' ? `${titleOf(p)} is open: buses on ${ev.name} have their own lane there${p.hours === 'rush' ? ' in the weekday rush hours' : ''}.`
+            if (p.type === 'remove') contracts.streetsGone(new Set(ev.edges));
+            contracts.note(p.type === 'remove' ? `${ev.name} is gone there: ${p.land === 'clear' ? 'the land is clear to build on' : 'people walk and cycle along the green strip'}.`
+              : p.type === 'buslane' ? `${titleOf(p)} is open: buses on ${ev.name} have their own lane there${p.hours === 'rush' ? ' in the weekday rush hours' : ''}.`
               : p.type === 'transit' ? `${titleOf(p)} is open: ${ev.name} is transit-only there, and through traffic goes elsewhere.`
               : p.type === 'priority' ? `${titleOf(p)} is on: buses and streetcars get priority at ${ev.signals} signals on ${ev.name}.`
               : p.type === 'bikelane' ? `${titleOf(p)} is open: ${ev.name} has a ${p.bike === 'protected' ? 'protected' : 'painted'} bike lane there${p.bike === 'protected' && p.take !== 'parking' ? ', in what was a traffic lane' : ''}.`
@@ -2499,6 +2681,10 @@ async function boot() {
   const landDay = () => {
     // Developments: construction moves on, open ones fill by their transit access, and people move in tonight.
     const dv = developments.day((z) => (landValue.access ? landValue.scores(z).total : 0));
+    for (const x of demolitions.day()) {
+      finishDemolition(x);
+      contracts.onChange?.();
+    }
     // News of the big ones; infill rises quietly.
     for (const d of dv.started) if (!d.infill) contracts.note(`Work started on ${d.name}.`, null, 0, { dev: d.id });
     for (const d of dv.opened) if (!d.infill) contracts.note(d.use === 'parking' ? `${d.name} is open: drivers can leave their cars there and ride.` : `${d.name} is finished: people start moving in.`, null, 0, { dev: d.id, tone: 'good' });
@@ -2515,7 +2701,17 @@ async function boot() {
     if (density === 'value' || density === 'valueChange') setLandValue(map, landValue);
     if (today % 7 === 1) {
       sim.postMessage({ type: 'access', centres: contracts.centresForAccess() });
-      offerLots().then((lots) => infillWeek(developments, landValue, (z) => zones.neighbourhoods[zones.neighbourhood[z]], Math.random, lots)); // drawn as they're added
+      const nameOf = (z) => zones.neighbourhoods[zones.neighbourhood[z]];
+      const infill = offerLots().then((lots) => infillWeek(developments, landValue, nameOf, Math.random, lots)); // drawn as they're added
+      // Cleared land: a developer builds on one piece of it a week.
+      const free = demolitions.sites();
+      if (free.length) {
+        const x = free[Math.floor(Math.random() * free.length)];
+        infill.then(offerLots).then((lots) => buildOnCleared(developments, x, nameOf, Math.random, lots)).then((d) => {
+          if (d) contracts.note(`Developers will build ${d.homes} homes on the land you cleared: ${x.title}.`, null, 0, { dev: d.id });
+          else { x.full = true; demolitions.save(); }
+        });
+      }
     }
   };
   window.citydev.landDay = landDay;
@@ -3183,10 +3379,12 @@ async function boot() {
     if (!ba.on) return;
     if (building()) { endBeforeAfter(); return; }
     const ids = developments.list.filter((d) => (d.day ?? 0) >= ba.on.since && map.project([d.lon, d.lat]).x < ba.x).map((d) => d.id);
-    const sig = ids.join(',');
+    const back = new Set(demolitions.list.filter((x) => (x.day ?? 0) >= ba.on.since && map.project([x.lon, x.lat]).x < ba.x));
+    const sig = [...ids, ...[...back].map((x) => x.id)].join(',');
     if (sig === ba.sig) return;
     ba.sig = sig;
     setHiddenDevs(ids);
+    drawDemolitions(back);
     drawDevelopments(map, developments.list);
   };
   const endBeforeAfter = () => {
@@ -3196,6 +3394,7 @@ async function boot() {
     ba.on = null;
     ba.sig = '';
     setHiddenDevs([]);
+    drawDemolitions();
     drawDevelopments(map, developments.list);
     const pal = document.getElementById('palette');
     if (pal.querySelector('[data-ba-done]')) { pal.innerHTML = ''; pal.hidden = true; }
@@ -3449,6 +3648,7 @@ async function boot() {
     if (bikeTool.active) return bikeTool.click(e);
     if (areaTool.active) return areaTool.click(e);
     if (parkTool.active) return parkTool.click(e);
+    if (demolishTool.active) return demolishTool.click(e);
     const h = hit(e.point);
     if (!h) {
       const zone = density ? zoneAt(map, e.point) : null;
@@ -3480,13 +3680,14 @@ async function boot() {
     if (bikeTool.active) return bikeTool.hover(e);
     if (areaTool.active) return areaTool.hover(e);
     if (parkTool.active) return parkTool.hover(e);
+    if (demolishTool.active) return demolishTool.hover(e);
     if (e.originalEvent.buttons || map.isMoving()) return; // (dragging: looking up what is under it each time costs frames)
     map.getCanvas().style.cursor = hit(e.point) || (density && zoneAt(map, e.point) !== null) ? 'pointer' : '';
   });
   document.addEventListener('keydown', (e) => {
     if (e.target.closest?.('input, select, textarea')) return;
     if (building()) {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : streetEditor.active ? streetEditor : bikeTool.active ? bikeTool : areaTool.active ? areaTool : parkTool.active ? parkTool : changeEditor).undo(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : streetEditor.active ? streetEditor : bikeTool.active ? bikeTool : areaTool.active ? areaTool : parkTool.active ? parkTool : demolishTool.active ? demolishTool : changeEditor).undo(); }
       return;
     }
     if (e.key === 'Escape' && ba.on) { endBeforeAfter(); return; }
@@ -3582,7 +3783,8 @@ async function boot() {
   });
   // People already in developments move back in before the first day is planned.
   // (and those being built have their sites cleared again: their old residents and jobs moved out)
-  sim.postMessage({ type: 'develop', devs: developments.list.filter((d) => d.state === 'open' || d.state === 'building').map((d) => developments.target(d)) });
+  sim.postMessage({ type: 'develop', devs: [...developments.list, ...developments.gone].filter((d) => d.state === 'open' || d.state === 'building').map((d) => developments.target(d)) });
+  sim.postMessage({ type: 'demolish', list: demolitions.forSim() }); // (and those you demolished move out again)
   developments.onStarted = (ds) => sim.postMessage({ type: 'develop', devs: ds.map((d) => developments.target(d)) });
   // The fare policy from the start. A change left waiting for midnight is in effect at once after a reload (the
   // worker takes one policy before it starts).
@@ -3709,6 +3911,8 @@ async function boot() {
       placeReplies.delete(m.req);
     } else if (m.type === 'route') {
       editor.onRoute(m);
+    } else if (m.type === 'refit') {
+      onRefit(m.rows);
     } else if (m.type === 'ledger') {
       contracts.onLedger(m);
       const booked = finance.book(m);
@@ -3774,6 +3978,8 @@ async function boot() {
       const names = new Map();
       const nameOf = (id) => { if (!names.has(id)) names.set(id, vehicleLine(id)?.name ?? id); return names.get(id); };
       setTransitWays(m.ways.map(([w, ids, rail]) => [w, ids.map(nameOf), rail]));
+      setTracks(m.tracks.map(([k, ids]) => [k, ids.map(nameOf)]));
+      recheckRemovals();
       for (const p of plans.plans) if (p.type === 'oneway' && !p.opened) planEvals.delete(p.id);
     } else if (m.type === 'trafficEdges') {
       traffic?.reset(m.edges, m.playerFrom, m.playerGeom);

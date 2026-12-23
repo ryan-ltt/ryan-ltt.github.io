@@ -159,10 +159,18 @@ function buildingsIn(G, city, ring) {
   return out;
 }
 
-// Who a lot would displace (a design being planned): {res, jobs (real people), buildings}.
-export function underLot(G, city, ring) {
+// The buildings a demolition takes: those in its ring, the city's by number (sim), and developments' (devs, ids).
+function takenBy(G, city, { ring, sim = [], devs = [] }) {
+  const out = ring ? buildingsIn(G, city, ring) : new Set();
+  for (const b of sim) if (b >= 0 && b < G.nb0 && !G.gone?.has(b)) out.add(b);
+  for (const id of devs) if (G.devs.has(id) && !G.gone?.has(G.devs.get(id).b)) out.add(G.devs.get(id).b);
+  return out;
+}
+
+// Who a lot (or a demolition: {ring, sim, devs}) would displace: {res, jobs (real people), buildings}.
+export function underLot(G, city, what) {
   const A = city.agents;
-  const under = buildingsIn(G, city, ring);
+  const under = takenBy(G, city, what);
   let res = 0;
   let jobs = 0;
   if (under.size) {
@@ -177,19 +185,23 @@ export function underLot(G, city, ring) {
 // Empty the city's buildings under development d's lot (d.clear) into others nearby. s.back: the residents who left,
 // first in line for its homes; s.cleared: how many people (real) lost their homes and jobs.
 function clearSite(G, city, d, s, out, bump) {
-  const A = city.agents;
   s.cleared = { res: 0, jobs: 0, buildings: 0 };
   s.back = [];
-  const gone = buildingsIn(G, city, d.clear);
+  const centre = [city.zx[d.zone], city.zy[d.zone]];
+  vacate(G, city, buildingsIn(G, city, d.clear), d.id, () => centre, s, out, bump);
+}
+
+// Move everyone out of these buildings (a Set), near where near(zone they were in) says; the buildings are gone for good.
+function vacate(G, city, gone, id, near, s, out, bump) {
+  const A = city.agents;
   if (!gone.size) return;
   s.cleared.buildings = gone.size;
   G.gone ??= new Set();
   for (const b of gone) { G.gone.add(b); dropWork(city, b); }
-  const rng = mulberry32((hash(d.id) ^ 0x5eed) >>> 0);
-  const x = city.zx[d.zone];
-  const y = city.zy[d.zone];
+  const rng = mulberry32((hash(id) ^ 0x5eed) >>> 0);
   for (let i = 0; i < A.n; i++) {
     if (A.home[i] >= 0 && gone.has(A.home[i])) {
+      const [x, y] = near(A.zone[i]);
       const h = agentNear(G, city, x, y, (q) => !G.gone.has(A.home[q]), rng, MOVE_KM);
       if (h >= 0) {
         bump(A.zone[i], -K, 0);
@@ -205,6 +217,7 @@ function clearSite(G, city, d, s, out, bump) {
       const worker = A.role[i] === 1 || A.role[i] === 5;
       const cats = A.role[i] === 2 || A.role[i] === 3 ? [4] : [city.bcat[A.anchor[i]]];
       const weight = cats[0] === 4 && !worker ? (q) => city.zones.attract[A.role[i] === 2 ? 'school' : 'campus'][q] : (q) => city.zones.jobsTotal[q];
+      const [x, y] = near(A.anchorZone[i]);
       const z = zoneNear(city, x, y, MOVE_KM, weight, rng);
       let nb = z >= 0 ? pickWork(rng, city.work[z], cats) : -1;
       if (nb < 0 || G.gone.has(nb)) nb = z >= 0 ? pickWork(rng, city.work[z], null) : -1;
@@ -216,6 +229,31 @@ function clearSite(G, city, d, s, out, bump) {
     }
   }
   city.destCum = null;
+}
+
+// Buildings you demolished (game/demolish.js): {id, sim, devs, ring?, zone, park: hectares of green space, which draw
+// leisure trips}. Returns what develop does.
+export function demolish(G, city, x) {
+  const out = { zones: new Map(), moved: [], added: [] };
+  const s = { cleared: { res: 0, jobs: 0, buildings: 0 }, back: [] };
+  vacate(G, city, takenBy(G, city, x), x.id, (z) => [city.zx[z], city.zy[z]], s, out, bumper(out));
+  out.cleared = s.cleared;
+  if (x.park) { city.zones.attract.leisure[x.zone] += PARK_PULL * x.park; city.destCum = null; }
+  settle(city, out);
+  return out;
+}
+const bumper = (out) => (z, r, j) => {
+  const v = out.zones.get(z) ?? [0, 0];
+  v[0] += r;
+  v[1] += j;
+  out.zones.set(z, v);
+};
+// The worker's own zone counts (visiting trips, job reach) follow; destination tables are rebuilt.
+function settle(city, out) {
+  for (const [q, [r, j]] of out.zones) {
+    city.zones.residents[q] += r;
+    city.zones.jobsTotal[q] += j;
+  }
 }
 
 // A design of your own (development look stage 2b) changes who lives there: bikeF scales the bike odds by its bike
@@ -235,12 +273,7 @@ function livedIn(t, d) {
 export function develop(G, city, d) {
   const A = city.agents;
   const out = { zones: new Map(), moved: [], added: [] };
-  const bump = (z, r, j) => {
-    const v = out.zones.get(z) ?? [0, 0];
-    v[0] += r;
-    v[1] += j;
-    out.zones.set(z, v);
-  };
+  const bump = bumper(out);
   const cat = CAT[d.use] ?? 3;
   let s = G.devs.get(d.id);
   if (!s) {
@@ -323,11 +356,7 @@ export function develop(G, city, d) {
       city.destCum = null;
     }
   }
-  // The worker's own zone counts (visiting trips, job reach) follow; destination tables are rebuilt.
-  for (const [q, [r, j]] of out.zones) {
-    city.zones.residents[q] += r;
-    city.zones.jobsTotal[q] += j;
-  }
+  settle(city, out);
   if (out.zones.size) city.destCum = null;
   return out;
 }

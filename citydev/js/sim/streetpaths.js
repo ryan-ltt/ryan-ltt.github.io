@@ -9,7 +9,7 @@
 // Walkers also use the footpaths (paths.json, as walk.js times them), and both use the streets you build.
 
 import { sideOffsets } from '../map/section.js';
-import { mayDrive } from './playerstreets.js';
+import { CLEARED, mayDrive } from './playerstreets.js';
 import { BIKE_LANE_FEEL, BIKE_ROAD_FEEL, calmFeel, Heap } from './roads.js';
 
 const GRID_M = 250;
@@ -35,9 +35,10 @@ export function buildStreetPaths(streets, kx, ky, paths = null) {
   const F = paths ? { a: Int32Array.from(paths.edges.a, at), b: Int32Array.from(paths.edges.b, at) } : { a: [], b: [] };
   const motorway = streets.classes.indexOf('motorway');
   const trunk = streets.classes.indexOf('trunk');
+  const cleared = streets.classes.indexOf(CLEARED); // (streets removed)
   const deg = new Int32Array(N + 1);
   for (let k = 0; k < E.a.length; k++) {
-    if (E.cls[k] === motorway) continue;
+    if (E.cls[k] === motorway || E.cls[k] === cleared) continue;
     deg[E.a[k] + 1]++;
     deg[E.b[k] + 1]++;
   }
@@ -49,7 +50,7 @@ export function buildStreetPaths(streets, kx, ky, paths = null) {
   const walk = new Float32Array(deg[N]);
   const bike = new Float32Array(deg[N]);
   for (let k = 0; k < E.a.length; k++) {
-    if (E.cls[k] === motorway) continue;
+    if (E.cls[k] === motorway || E.cls[k] === cleared) continue;
     const c = streets.classes[E.cls[k]];
     const lane = streets.bikeClasses[E.bike[k]];
     const feel = E.cls[k] === trunk ? Infinity : calmFeel(E, k, BIKE_LANE_FEEL[lane] ?? BIKE_ROAD_FEEL[c] ?? 1.3);

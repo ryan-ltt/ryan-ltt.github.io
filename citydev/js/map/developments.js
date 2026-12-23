@@ -43,7 +43,7 @@ function loadStreets() {
       for (let j = 0; j < g.length; j += 2) pts.push([(x += g[j]), (y += g[j + 1])]);
       pts.push([s.nodes[2 * E.b[k]], s.nodes[2 * E.b[k] + 1]]);
       for (let j = 1; j < pts.length; j++) {
-        const seg = [pts[j - 1][0] / 1e5, pts[j - 1][1] / 1e5, pts[j][0] / 1e5, pts[j][1] / 1e5, cls];
+        const seg = [pts[j - 1][0] / 1e5, pts[j - 1][1] / 1e5, pts[j][0] / 1e5, pts[j][1] / 1e5, cls, k];
         const key = `${Math.floor((seg[0] + seg[2]) / 2 / CELL)},${Math.floor((seg[1] + seg[3]) / 2 / CELL)}`;
         if (!grid.has(key)) grid.set(key, []);
         grid.get(key).push(seg);
@@ -68,7 +68,14 @@ export function setPlayerStreets(segs) {
     }
   }
 }
-const segsAt = (grid, key) => { const a = grid.get(key); const b = ownGrid.get(key); return b ? [...(a ?? []), ...b] : a; };
+// The city's streets cleared (streets.js isCleared): a lot may be built over them.
+let isGone = null;
+export const setGoneStreets = (fn) => { isGone = fn; };
+const segsAt = (grid, key) => {
+  const a = isGone ? grid.get(key)?.filter((s) => !isGone(s[5])) : grid.get(key);
+  const b = ownGrid.get(key);
+  return b ? [...(a ?? []), ...b] : a;
+};
 
 // ---------------------------------------------------------------- barriers: rail and water
 
@@ -596,7 +603,11 @@ export function drawDevelopments(map, all) {
 
 // The city's buildings on cleared lots, by id, found in the building tiles by lotworker.js, once a lot, and kept for
 // each lot (a design preview moving away gives its buildings back).
-const cleared = { list: [], byLot: new Map(), applied: '', base: null, worker: null }; // byLot: key -> [ids], null while looked up
+// Buildings you demolished (game/demolish.js), hidden with them.
+let demolished = [];
+export function setDemolished(map, ids) { demolished = ids; applyCleared(map); }
+export const hiddenBuildings = () => new Set(cleared.ids);
+const cleared = { ids: [], list: [], byLot: new Map(), applied: '', base: null, worker: null }; // byLot: key -> [ids], null while looked up
 const lotKey = (d) => { const f = frameOf(d); const l = d.massing.lot; return `${d.id}|${f.lon}|${f.lat}|${l.x0}|${l.x1}|${l.y1}`; };
 function hideCleared(map) {
   const keys = new Set();
@@ -628,10 +639,11 @@ function hideCleared(map) {
 function applyCleared(map) {
   const lots = [...cleared.byLot.values()];
   if (lots.includes(null)) return;
-  const hidden = [...new Set(lots.flat())].sort((a, b) => a - b);
+  const hidden = [...new Set([...lots.flat(), ...demolished])].sort((a, b) => a - b);
   const sig = hidden.join(',');
   if (sig === cleared.applied) return;
   cleared.applied = sig;
+  cleared.ids = hidden;
   cleared.base ??= { '3d': map.getFilter('buildings-3d') ?? null, flat: map.getFilter('building') ?? null };
   const not = ['!', ['in', ['id'], ['literal', hidden]]];
   const join = (f) => (f ? ['all', f, not] : not);
