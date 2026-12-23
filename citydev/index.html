@@ -42,6 +42,9 @@
     <button data-tab="lines" title="Lines (L)" aria-controls="dock" aria-expanded="false">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/><circle cx="7" cy="6" r="1.6"/><circle cx="12" cy="10" r="1.6"/><circle cx="9" cy="14" r="1.6"/></svg>
       <span>Lines</span></button>
+    <button data-tab="stations" title="Stations (P)" aria-controls="dock" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17s5.2-4.7 5.2-8.8a5.2 5.2 0 0 0-10.4 0C4.8 12.3 10 17 10 17z"/><circle cx="10" cy="8.2" r="1.8"/></svg>
+      <span>Stations</span></button>
     <button data-tab="build" title="Build" aria-controls="dock" aria-expanded="false">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
       <span>Build</span></button>
@@ -84,6 +87,11 @@
     <section data-pane="lines" hidden>
       <div class="dock-head"><div class="dock-title">Lines</div><kbd>L</kbd></div>
       <div id="line-table"></div>
+    </section>
+    <section data-pane="stations" hidden>
+      <div class="dock-head"><div class="dock-title">Stations</div><kbd>P</kbd></div>
+      <div class="subtabs" id="stations-tabs"></div>
+      <div id="stations-table"></div>
     </section>
     <section data-pane="build" hidden>
       <div class="dock-head"><div class="dock-title">Build</div></div>

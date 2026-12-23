@@ -20,7 +20,8 @@ import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/bu
 import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
 import { ECONOMY, Finance, money } from './game/finance.js';
 import { renderFleet, renderOverview } from './ui/finance.js';
-import { LineTable } from './ui/linetable.js';
+import { StopTable } from './ui/stoptable.js';
+import { FILTERS as LINE_FILTERS, LineTable } from './ui/linetable.js';
 import { FaresPanel } from './ui/fares.js';
 import { busChip, RouteEditor, showBusRoute } from './ui/routetool.js';
 import { setUpLegend } from './ui/legend.js';
@@ -305,8 +306,8 @@ async function boot() {
     }; });
   };
   // A line's panel in two subtabs: Overview (all it had before) and Stations (player's ask, 2026-12-19): its
-  // stops in order, with who waits there for it now and who has boarded in the last 24 hours (the worker's 'lineStops',
-  // each second).
+  // stops in order, with who waits there for it now and its own riders in the last 24 hours (the worker's 'lineStops',
+  // each second). The sort is kept across lines.
   let lineSub = 'overview';
   const addLineTabs = (id) => {
     const kind = panel.querySelector('.kind');
@@ -315,8 +316,7 @@ async function boot() {
     while (kind.nextSibling) over.append(kind.nextSibling);
     const list = document.createElement('div');
     list.dataset.subpane = 'stations';
-    list.innerHTML = '<div class="note">Counting…</div>';
-    lineStopRows = null; // (another line's, until this one's come)
+    lineStops = new StopTable(list, { columns: ['waiting', 'on', 'from', 'to'], sort: lineStopSort, onPick: (s) => openStation(s, id) });
     const tabs = document.createElement('div');
     tabs.className = 'subtabs';
     tabs.innerHTML = '<button data-sub="overview">Overview</button><button data-sub="stations">Stations</button>';
@@ -331,28 +331,14 @@ async function boot() {
     tabs.onclick = (e) => { const b = e.target.closest('[data-sub]'); if (b) set(b.dataset.sub); };
     set(lineSub);
   };
-  // Its order (player's ask 2026-12-19): along the line, or by who boarded in the last 24 hours, most or least first. Kept across
-  // lines and the redraw each second.
-  let lineStopSort = 'line';
-  let lineStopRows = null;
-  const drawLineStops = (rows = lineStopRows) => {
-    const el = panel.querySelector('[data-subpane="stations"]');
-    if (!el || !rows) return;
-    lineStopRows = rows;
-    const n = (x) => Math.round(x).toLocaleString('en-CA');
-    const order = lineStopSort === 'line' ? rows : [...rows].sort((a, b) => (lineStopSort === 'most' ? b[5] - a[5] : a[5] - b[5]));
-    const sorts = [['line', 'Along the line'], ['most', 'Most boarded'], ['least', 'Least boarded']];
-    el.innerHTML = `<div class="lt-mode ls-sort">${sorts.map(([k, label]) => `<button data-ls-sort="${k}" aria-pressed="${k === lineStopSort}">${label}</button>`).join('')}</div>
-      <div class="ls-row ls-head"><span>${rows.length} stops</span><span>Waiting now</span><span>Boarded, 24 h</span><span>Boarded from new developments, 24 h</span></div>
-      <ol class="ls-list">${order.map(([sid, name, lon, lat, w, b, dev]) => `<li class="ls-row"><a href="#" data-st="${esc(sid)}" data-at="${lon},${lat}">${esc(name)}</a>
-        <span>${n(w)}</span><span>${n(b)}</span><span>${n(dev ?? 0)}</span></li>`).join('')}</ol>
-      <div class="note">Waiting: for this line, now. Boarded: on every line at the stop, in the last 24 hours. From new developments: their residents, and their workers on the way to work.</div>`;
-    el.querySelectorAll('[data-ls-sort]').forEach((b) => { b.onclick = () => { lineStopSort = b.dataset.lsSort; drawLineStops(); }; });
-    el.querySelectorAll('[data-st]').forEach((a) => { a.onclick = (e) => {
-      e.preventDefault();
-      map.flyTo({ center: a.dataset.at.split(',').map(Number), zoom: Math.max(map.getZoom(), 15), duration: 800 });
-      if (stationsById[a.dataset.st]) selectStation(a.dataset.st);
-    }; });
+  const lineStopSort = { key: null, dir: -1 };
+  let lineStops = null; // the open line's StopTable
+  // A stop picked in a table: the map flies there, and its panel opens.
+  const openStation = ({ id, lon, lat }, line) => {
+    map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 15), duration: 800 });
+    if (stationsById[id]) selectStation(id);
+    else if (stationNameOf(id) !== null) selectNewStation(id, line);
+    else selectStop(id);
   };
   const selectLine = (id, fly = false) => {
     if (building()) return;
@@ -1277,13 +1263,13 @@ async function boot() {
   const selectStop = (id) => {
     if (building()) return;
     const routes = network.routes.filter((r) => r.dirs?.some((d) => d.stops.some((s) => s.id === id)));
-    if (!routes.length) return;
-    const stop = routes[0].dirs.flatMap((d) => d.stops).find((s) => s.id === id);
+    const stop = routes[0]?.dirs.flatMap((d) => d.stops).find((s) => s.id === id) ?? rail.stops.find((s) => s.id === id);
+    if (!stop) return;
     clear();
     const cars = rail.lines.filter((l) => l.services.some((sv) => sv.stops.some(([sid]) => sid === id)));
     const served = [...cars.map((l) => ({ id: l.id, name: l.name, chip: chip(l) })),
       ...routes.map((r) => ({ id: r.id, name: routeName(r), chip: chip({ ref: r.ref, mode: 'bus', colour: r.colour }) }))];
-    showStop(panel, stop.name, served, (lid) => (linesById[lid] ? selectLine(lid, true) : selectBus(lid, true)), clear);
+    showStop(panel, stop.name, routes.length ? 'Bus stop' : 'Streetcar stop', served, (lid) => (linesById[lid] ? selectLine(lid, true) : selectBus(lid, true)), clear);
     openStop = id;
   };
   // The Lines tab: rail lines in the network's order, then the player's bus routes.
@@ -2534,7 +2520,7 @@ async function boot() {
   // Close when no tab is open); they show whenever the details panel isn't hidden.
   const dock = document.getElementById('dock');
   const tabs = [...document.querySelectorAll('#dock-tabs [data-tab]')];
-  const TAB_LABEL = { stats: 'Statistics', contracts: 'Contracts', arcs: 'Arcs', lines: 'Lines', build: 'Build', overlays: 'Overlays', finance: 'Finance', settings: 'Settings' };
+  const TAB_LABEL = { stats: 'Statistics', stations: 'Stations', agency: 'Agency', contracts: 'Contracts', arcs: 'Arcs', lines: 'Lines', build: 'Build', overlays: 'Overlays', finance: 'Finance', settings: 'Settings' };
   let tab = null;
   const syncDock = () => {
     const detail = !panel.hidden;
@@ -2546,6 +2532,35 @@ async function boot() {
     if (back) back.textContent = tab ? TAB_LABEL[tab] : 'Close';
   };
   new MutationObserver(syncDock).observe(panel, { attributes: true, attributeFilter: ['hidden'], childList: true });
+  // ---------------- the Stations tab (player's ask 2026-12-23): the busiest stops, by riders or by new developments' riders, on
+  // every line or one kind of it (the worker's 'stations', each second while it is open).
+  const STATIONS_MOST = 100;
+  const stationSort = { key: 'on', dir: -1 };
+  let stationFilter = 'rapid';
+  const stationTabs = document.getElementById('stations-tabs');
+  const askStations = () => {
+    if (tab !== 'stations' || !panel.hidden) return;
+    const lines = stationFilter === 'all' ? null : lineTable.rows.filter((r) => r.group === stationFilter).map((r) => r.id);
+    sim?.postMessage({ type: 'stations', filter: stationFilter, lines, ...stationSort, most: STATIONS_MOST });
+  };
+  const stationTable = new StopTable(document.getElementById('stations-table'), { columns: ['on', 'from', 'to'], sort: stationSort, ranked: true,
+    onSort: askStations, onPick: (s) => openStation(s, s.lines[0]) });
+  const drawStations = (m) => {
+    if (m.filter !== stationFilter) return;
+    const chips = new Map(lineTable.rows.filter((r) => r.group !== 'bus').map((r) => [r.id, r.chip]));
+    stationTable.set(m.rows.map((r) => ({ ...r, chips: r.lines.map((l) => chips.get(l)).filter(Boolean).slice(0, 3).join('') })));
+  };
+  const drawStationTabs = () => {
+    stationTabs.innerHTML = LINE_FILTERS.map(([f, label]) => `<button data-f="${f}" aria-pressed="${f === stationFilter}">${label}</button>`).join('');
+  };
+  stationTabs.onclick = (e) => {
+    const b = e.target.closest('[data-f]');
+    if (!b) return;
+    stationFilter = b.dataset.f;
+    drawStationTabs();
+    askStations();
+  };
+  drawStationTabs();
   // ---------------- the Statistics tab (player's ask 2026-12-19): a record a day (game/stats.js), against Day 1
   const statsLog = new StatsLog();
   let statsBase = null; // Day 1's record (monday.json)
@@ -2587,6 +2602,7 @@ async function boot() {
     if (name === 'finance') drawFinance();
     if (name === 'agency') drawAgency();
     if (name === 'lines') lineTable.update(lastStats?.lines);
+    if (name === 'stations') setTimeout(askStations); // (once a panel over it has closed)
     if (name === 'contracts') { contractsSeen = true; drawContracts(); }
     if (name === 'arcs') drawArcs();
     syncDock();
@@ -3471,6 +3487,7 @@ async function boot() {
     if (e.key === 'b' || e.key === 'B') newRoute();
     if (e.key === 'v' || e.key === 'V') setView(!is3D);
     if (e.key === 'l' || e.key === 'L') toggleTab('lines');
+    if (e.key === 'p' || e.key === 'P') toggleTab('stations');
     if (e.key === 'c' || e.key === 'C') toggleTab('contracts');
     if (e.key === 's' || e.key === 'S') toggleTab('arcs');
     if (e.key === 'o' || e.key === 'O') toggleTab('overlays');
@@ -3631,12 +3648,15 @@ async function boot() {
       liveMoney = m.money;
       if (tab === 'lines' && panel.hidden) lineTable.update(m.lines);
       if (tab === 'finance') drawFinance();
+      askStations();
       if (selected && !building()) updateLineLive(panel, m.lines[selected]);
       if (selected && !building() && lineSub === 'stations' && (linesById[selected] || ownRunning(selected))) sim.postMessage({ type: 'lineStops', line: selected });
       if (openStop && !building()) sim.postMessage({ type: 'stop', id: openStop });
       if (openVehicle && !building()) sim.postMessage({ type: 'vehicle', id: openVehicle });
     } else if (m.type === 'lineStops') {
-      if (m.line === selected && !building()) drawLineStops(m.rows);
+      if (m.line === selected && !building()) lineStops?.set(m.rows);
+    } else if (m.type === 'stations') {
+      drawStations(m);
     } else if (m.type === 'stop') {
       if (m.id === openStop && !building()) updateStopLive(panel, m);
     } else if (m.type === 'vehicle') {

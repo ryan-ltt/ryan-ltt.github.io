@@ -1824,9 +1824,11 @@ export class Trains {
     // The day's counts (the books; the worker keeps the last 24 hours from them, by the hour).
     this.boardings = new Float64Array(net.lines.length); // people, today
     this.leftBehind = new Float64Array(net.lines.length); // people left on the platform at least once, today
-    this.stopBoardings = new Float64Array(net.stops.length); // people, today
-    this.devStopBoardings = new Float64Array(net.stops.length); // of them, developments' people (isDev), today
-    this.isDev = null; // (rider) → whether they are a development's person (set by the worker)
+    // By route stop (so by line): people boarding; of them, those who came out of a development and start their ride here; and
+    // those who end it here, bound for one (a rider's fromDev and toDev, set by the worker).
+    this.stopOn = new Float64Array(net.routeStops);
+    this.devOn = new Float64Array(net.routeStops);
+    this.devOff = new Float64Array(net.routeStops);
     // People first left on the platform at each route stop today, by service period: [route stop × period].
     this.leftAt = new Float64Array(net.routeStops * SERVICE_PERIODS.length);
     // Live (street) lines, today: timepoint departures and those on time, stop departures and those bunched.
@@ -1846,7 +1848,7 @@ export class Trains {
 
   // Start a new day's counts.
   newDay() {
-    for (const a of [this.boardings, this.leftBehind, this.stopBoardings, this.devStopBoardings, this.leftAt, this.timed, this.onTime, this.departed, this.bunched]) a.fill(0);
+    for (const a of [this.boardings, this.leftBehind, this.stopOn, this.devOn, this.devOff, this.leftAt, this.timed, this.onTime, this.departed, this.bunched]) a.fill(0);
   }
 
   // People waiting at stop s now.
@@ -1868,8 +1870,7 @@ export class Trains {
     }
     const grow = (a, n) => { if (a.length >= n) return a; const b = new Float64Array(n); b.set(a); return b; };
     for (const key of ['boardings', 'leftBehind', 'timed', 'onTime', 'departed', 'bunched']) this[key] = grow(this[key], this.net.lines.length);
-    this.stopBoardings = grow(this.stopBoardings, this.net.stops.length);
-    this.devStopBoardings = grow(this.devStopBoardings, this.net.stops.length);
+    for (const key of ['stopOn', 'devOn', 'devOff']) this[key] = grow(this[key], this.net.routeStops);
     this.leftAt = grow(this.leftAt, this.net.routeStops * SERVICE_PERIODS.length);
     if (this.lastDeparture.length < this.net.routeStops) {
       const b = new Float64Array(this.net.routeStops).fill(-Infinity);
@@ -2675,7 +2676,11 @@ export class Trains {
       const m = this.stopM(tr, dir, k);
       const offAt = m !== dir.pos[k] ? pointAt(this.net.services[tr.v], m) : null;
       for (const r of tr.riders) {
-        if (r.legs[r.leg].to === k || k === dir.stops.length - 1) { r.offAt = offAt; onAlight(r, time); }
+        if (r.legs[r.leg].to === k || k === dir.stops.length - 1) {
+          if (r.toDev && !r.legs.some((l, i) => i > r.leg && l.ride)) this.devOff[dir.node0 + k] += this.k;
+          r.offAt = offAt;
+          onAlight(r, time);
+        }
         else stay.push(r);
       }
       tr.riders = stay;
@@ -2699,7 +2704,7 @@ export class Trains {
       else if (boarded < room) {
         tr.riders.push(r);
         boarded++;
-        if (this.isDev?.(r)) devOn++;
+        if (r.fromDev) { devOn++; r.fromDev = false; } // (only where the ride starts, not at a change of lines)
         this.boarded?.push({ px: r.px, py: r.py, wt0: r.wt0, wfx: r.wfx, wfy: r.wfy, readyAt: r.readyAt, joinAt: r.joinAt, until: time });
       } else {
         if (!r.leftBehind) left++;
@@ -2715,8 +2720,8 @@ export class Trains {
     this.boardings[line] += boarded * this.k;
     this.leftBehind[line] += left * this.k;
     if (left) this.leftAt[(dir.node0 + k) * SERVICE_PERIODS.length + servicePeriodOf(Math.floor(time / 60) % 24)] += left * this.k;
-    this.stopBoardings[dir.stops[k]] += boarded * this.k;
-    if (devOn) this.devStopBoardings[dir.stops[k]] += devOn * this.k;
+    this.stopOn[dir.node0 + k] += boarded * this.k;
+    if (devOn) this.devOn[dir.node0 + k] += devOn * this.k;
     this.queues.set(dir.node0 + k, waiting);
   }
 

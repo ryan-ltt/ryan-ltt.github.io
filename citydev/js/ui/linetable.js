@@ -6,7 +6,7 @@
 
 import { relShare } from './panels.js';
 
-const FILTERS = [
+export const FILTERS = [
   ['all', 'All'],
   ['rapid', 'Subway & LRT'],
   ['streetcar', 'Streetcar'],

@@ -110,19 +110,20 @@ let week = []; // the last 7 days' reliability by line id (reliability()), newes
 // midnight): a bucket a game hour, newest (still open) first. By line index: riders and people left behind (b, l),
 // minutes of vehicles, riders on board and their room (veh, on, cap), in-city vehicle-minutes (vh, for money), and
 // street lines' timepoint departures and those on time, stop departures and those bunched (timed, onTime, departed,
-// bunched). By stop index: people boarding (sb), of them developments' people (sd). And fares and paid trips.
+// bunched). By route stop: people boarding (sb), of them those starting out from a development (sf), and those getting off for
+// one (st). And fares and paid trips.
 // Saved with the day (packHours), so a reload keeps them. The day's own counts (trains, money) stay for the books.
 let hours = [];
 let counted = null; // the day's counters in trains as last put into a bucket, by bucket key
 const LINE_KEYS = ['b', 'l', 'veh', 'on', 'cap', 'vh', 'timed', 'onTime', 'departed', 'bunched'];
-const STOP_KEYS = ['sb', 'sd'];
+const STOP_KEYS = ['sb', 'sf', 'st'];
 // Bucket keys taken from the day's counters in trains (the rest are added in as they happen).
 const COUNTED = { b: 'boardings', l: 'leftBehind', timed: 'timed', onTime: 'onTime', departed: 'departed', bunched: 'bunched',
-  sb: 'stopBoardings', sd: 'devStopBoardings' };
+  sb: 'stopOn', sf: 'devOn', st: 'devOff' };
 const growTo = (a, n) => { if (a.length >= n) return a; const b = new Float64Array(n); b.set(a); return b; };
 function sizeHour(H) {
   for (const k of LINE_KEYS) H[k] = growTo(H[k], net.lines.length);
-  for (const k of STOP_KEYS) H[k] = growTo(H[k], net.stops.length);
+  for (const k of STOP_KEYS) H[k] = growTo(H[k], net.routeStops);
 }
 function newHour(hour) {
   const H = { hour, mins: 0, fares: 0, trips: 0, ...Object.fromEntries(STREAMS.map((s) => [s, 0])), packed: null };
@@ -155,6 +156,21 @@ function sum24(k, i) {
   for (const H of hours) s += H[k][i] ?? 0;
   return s;
 }
+// The last 24 hours at each stop, by stop index: [boarded, from developments, to developments]; lines: only on these (a Set of
+// ids), or null for every line.
+function stopTotals(lines = null) {
+  const at = new Map();
+  for (const sv of net.services) {
+    if (lines && !lines.has(net.lines[sv.line].id)) continue;
+    for (const dir of sv.dirs) {
+      dir.stops.forEach((s, k) => {
+        if (!at.has(s)) at.set(s, [0, 0, 0]);
+        STOP_KEYS.forEach((key, j) => { at.get(s)[j] += sum24(key, dir.node0 + k); });
+      });
+    }
+  }
+  return at;
+}
 const span24 = () => hours.reduce((a, H) => a + H.mins, 0) / 60;
 // The buckets by line and stop id, for saving (indices change with the network across a reload); a closed bucket
 // is packed once.
@@ -163,48 +179,85 @@ function packHours() {
     if (k > 0 && H.packed) return H.packed;
     const lineAt = new Map();
     const lv = [];
+    const lineRow = (id) => {
+      let j = lineAt.get(id);
+      if (j === undefined) { j = lineAt.size; lineAt.set(id, j); for (const _ of LINE_KEYS) lv.push(0); }
+      return j;
+    };
     net.lines.forEach((l, i) => {
       if (!LINE_KEYS.some((key) => H[key][i])) return;
-      let j = lineAt.get(l.id);
-      if (j === undefined) { j = lineAt.size; lineAt.set(l.id, j); for (const _ of LINE_KEYS) lv.push(0); }
+      const j = lineRow(l.id);
       LINE_KEYS.forEach((key, q) => { lv[j * LINE_KEYS.length + q] += H[key][i] ?? 0; });
     });
-    const stops = [];
+    const stopAt = new Map();
+    const sp = []; // the line and the stop of each row of sv
     const sv = [];
-    for (let s = 0; s < H.sb.length; s++) if (H.sb[s] || H.sd[s]) { stops.push(net.stops[s].id); sv.push(H.sb[s], H.sd[s]); }
+    for (const v of net.services) {
+      for (const dir of v.dirs) {
+        dir.stops.forEach((s, i) => {
+          const x = STOP_KEYS.map((key) => H[key][dir.node0 + i] ?? 0);
+          if (!x.some(Boolean)) return;
+          const id = net.stops[s].id;
+          if (!stopAt.has(id)) stopAt.set(id, stopAt.size);
+          sp.push(lineRow(net.lines[v.line].id), stopAt.get(id));
+          sv.push(...x);
+        });
+      }
+    }
     const p = { hour: H.hour, mins: H.mins, fares: H.fares, trips: H.trips, ...Object.fromEntries(STREAMS.map((s) => [s, H[s]])), lines: [...lineAt.keys()], lv: Float32Array.from(lv),
-      stops, sv: Float32Array.from(sv) };
+      stops: [...stopAt.keys()], sp: Uint16Array.from(sp), sv: Float32Array.from(sv) };
     if (k > 0) H.packed = p;
     return p;
   });
 }
 // Saved buckets back in (those within 24 hours of now), added to any the game has counted since it opened.
 let pendingHours = null; // sent before the city was ready
+let savedHours = []; // as saved, for the lines that open after them (restoreLines)
 function restoreHours(saved) {
   const now = Math.floor(minute / 60);
-  const lineIdx = new Map();
-  net.lines.forEach((l, i) => { if (!l.retired) lineIdx.set(l.id, i); });
-  for (const p of saved) {
-    if (p.hour > now || p.hour <= now - 24) continue;
+  savedHours = saved.filter((p) => p.hour <= now && p.hour > now - 24);
+  for (const p of savedHours) {
     let H = hours.find((x) => x.hour === p.hour);
     if (!H) { H = newHour(p.hour); hours.push(H); }
-    sizeHour(H);
-    H.packed = null;
     H.mins = Math.min(60, H.mins + p.mins);
     H.fares += p.fares;
     H.trips += p.trips;
     for (const s of STREAMS) H[s] += p[s] ?? 0;
-    p.lines.forEach((id, j) => {
-      const i = lineIdx.get(id);
-      if (i !== undefined) LINE_KEYS.forEach((key, q) => { H[key][i] += p.lv[j * LINE_KEYS.length + q]; });
-    });
-    p.stops.forEach((id, j) => {
-      const s = net.stopIndex.get(id);
-      if (s !== undefined) { H.sb[s] += p.sv[2 * j]; H.sd[s] += p.sv[2 * j + 1]; }
-    });
+    p.placed = new Set(); // lines put back, and rows of sp
+    p.stopped = new Uint8Array((p.sp?.length ?? 0) / 2);
   }
   hours.sort((a, b) => b.hour - a.hour);
   hours.length = Math.min(hours.length, 24);
+  restoreLines();
+}
+// The saved hours' riders by line and stop, each once: at once for the city's lines, and for the player's lines and added stations
+// as they come.
+function restoreLines() {
+  if (!savedHours.length) return;
+  const lineIdx = new Map();
+  net.lines.forEach((l, i) => { if (!l.retired) lineIdx.set(l.id, i); });
+  const nodeAt = new Map(); // line and stop -> a route stop of theirs
+  for (const v of net.services) {
+    if (v.retired) continue;
+    for (const dir of v.dirs) dir.stops.forEach((s, k) => nodeAt.set(`${net.lines[v.line].id}|${net.stops[s].id}`, dir.node0 + k));
+  }
+  for (const p of savedHours) {
+    const H = hours.find((x) => x.hour === p.hour);
+    const fresh = new Set(p.lines.filter((id) => lineIdx.has(id) && !p.placed.has(id)));
+    if (!H) continue;
+    sizeHour(H);
+    H.packed = null;
+    p.lines.forEach((id, j) => {
+      if (fresh.has(id)) LINE_KEYS.forEach((key, q) => { H[key][lineIdx.get(id)] += p.lv[j * LINE_KEYS.length + q]; });
+    });
+    p.stopped.forEach((done, j) => {
+      const node = done ? undefined : nodeAt.get(`${p.lines[p.sp[2 * j]]}|${p.stops[p.sp[2 * j + 1]]}`);
+      if (node === undefined) return;
+      STOP_KEYS.forEach((key, q) => { H[key][node] += p.sv[j * STOP_KEYS.length + q]; });
+      p.stopped[j] = 1;
+    });
+    for (const id of fresh) p.placed.add(id);
+  }
 }
 let drawnTo = null; // game minute the map's drawing reaches at the end of the last frame
 let drawnAt = null; // the same, kept while paused
@@ -259,6 +312,7 @@ const devOfB = new Map();
 // point, as Float32 lon,lat) -> development id.
 const visitOf = new Map();
 const doorKey = (lon, lat) => `${Math.fround(lon)},${Math.fround(lat)}`;
+const devDoors = new Set(); // every development's door: a trip from or to one counts at its stations
 const devTrips = new Map();
 const eventTrips = new Map(); // event day -> [fans' trips, by transit] (agents; trips home can end after midnight)
 let gateIn = null; // people entering the city today by gateway crossed: [car or lift, transit] each (contracts)
@@ -431,9 +485,6 @@ async function boot() {
   trains = new Trains(net, K);
   rng = mulberry32(SEED * 9973);
   const A = city.agents;
-  // A development's person, as for its trips (finish): a resident, or a worker on the way to work.
-  trains.isDev = (r) => devOfB.size > 0 && r.agent !== undefined
-    && (devOfB.has(A.home[r.agent]) || (r.purpose === WORK_PURPOSE && devOfB.has(A.anchor[r.agent])));
   growth = makeGrowth(city);
   applyDevs(); // developments already under way (sent before the city was ready)
   where = new Int16Array(A.home.length).fill(-1); // agent arrays have room for people moving in later
@@ -501,6 +552,7 @@ function applyDevs() {
   pendingDevs.clear();
   if (travel && zones.size) setParking(travel, parkSupply); // (more jobs want more parking)
   for (const [id, s] of growth.devs) {
+    devDoors.add(doorKey(city.blon[s.b], city.blat[s.b]));
     if (s.use === 'school') visitOf.set(doorKey(city.blon[s.b], city.blat[s.b]), id);
     else devOfB.set(s.b, id);
   }
@@ -1223,7 +1275,9 @@ function startTrip(b, j, time) {
   }
   nextLeg({ agent, purpose: t.purpose[j], mode: choice.mode, toZone: t.toZone[j], legs: choice.legs, leg: -1,
     tx: t.tx[j], ty: t.ty[j], t0: time, t1: time, readyAt: time, start: time, eventDay: t.event?.[j] ? b.day : -1,
-    from: t.fromGate[j] >= 0 ? -1 : t.fromZone[j], to: t.toGate[j] >= 0 ? -1 : t.toZone[j] }, time);
+    from: t.fromGate[j] >= 0 ? -1 : t.fromZone[j], to: t.toGate[j] >= 0 ? -1 : t.toZone[j],
+    fromDev: choice.mode === TRANSIT_MODE && devDoors.has(doorKey(t.fx[j], t.fy[j])),
+    toDev: choice.mode === TRANSIT_MODE && devDoors.has(doorKey(t.tx[j], t.ty[j])) }, time);
 }
 
 function nextLeg(trip, time) {
@@ -2185,7 +2239,7 @@ onmessage = (e) => {
   if (m.type === 'develop') for (const d of m.devs) pendingDevs.set(d.id, d);
   // A site being planned: who its lot would displace (main.js design panel).
   if (m.type === 'underLot') postMessage({ type: 'underLot', req: m.req, ...(city ? underLot(growth, city, m.ring) : { pending: true }) });
-  if (m.type === 'lines' && city) { railStops = [...cityRailStops, ...(m.stations ?? [])]; setLines(m.lines, m.suspend ?? []); }
+  if (m.type === 'lines' && city) { railStops = [...cityRailStops, ...(m.stations ?? [])]; setLines(m.lines, m.suspend ?? []); restoreLines(); }
   // The city's streetcar lines on the player's timetable (feedback after M6): {lineId: {weekday: [24], …}}; a line
   // left out goes back to its own service. Dispatch reads trips an hour as it goes, so it takes effect at once.
   if (m.type === 'tph' && city) {
@@ -2209,17 +2263,17 @@ onmessage = (e) => {
   }
   if (m.type === 'stop' && city) {
     const s = net.stopIndex.get(m.id);
-    if (s === undefined) postMessage({ type: 'stop', id: m.id, waiting: 0, boardings: 0, lines: [] });
+    if (s === undefined) postMessage({ type: 'stop', id: m.id, waiting: 0, on: 0, from: 0, to: 0, lines: [] });
     else {
       countRiders();
-      postMessage({ type: 'stop', id: m.id, waiting: trains.waitingAt(s), boardings: sum24('sb', s),
+      const [on, from, to] = stopTotals().get(s) ?? [0, 0, 0];
+      postMessage({ type: 'stop', id: m.id, waiting: trains.waitingAt(s), on, from, to,
         lines: [...new Set(net.stops[s].lines.map((li) => net.lines[li].id))] });
     }
   }
   if (m.type === 'vehicle' && city) postMessage(vehicleInfo(m.id));
-  // A line's stops in order (its services' way out, each stop once), with who is waiting for this line now and who
-  // has boarded there in the last 24 hours on any line, and of them developments' people (people): the Stations
-// subtab of a line's panel.
+  // A line's stops in order (its services' way out, each stop once), with who is waiting for it now and its riders there in the
+  // last 24 hours (stopTotals): the Stations subtab of a line's panel.
   if (m.type === 'lineStops' && city) {
     countRiders();
     const lis = new Set(net.lines.flatMap((l, i) => (l.id === m.line && !l.retired ? [i] : [])));
@@ -2232,11 +2286,31 @@ onmessage = (e) => {
         waiting.set(st, (waiting.get(st) ?? 0) + (trains.queues.get(dir.node0 + k)?.length ?? 0));
       }));
     }
+    const riders = stopTotals(new Set([m.line]));
     const rows = [...at.keys()].sort((a, b) => at.get(a) - at.get(b)).map((st) => {
       const x = net.stops[st];
-      return [x.id, x.name, x.lon, x.lat, (waiting.get(st) ?? 0) * K, sum24('sb', st), sum24('sd', st)];
+      const [on, from, to] = riders.get(st);
+      return { id: x.id, name: x.name, lon: x.lon, lat: x.lat, waiting: (waiting.get(st) ?? 0) * K, on, from, to };
     });
     postMessage({ type: 'lineStops', line: m.line, rows });
+  }
+  // The Stations tab: the stops with the most (or least) of a column, on these lines (ids; null: all).
+  if (m.type === 'stations' && city) {
+    countRiders();
+    const only = m.lines && new Set(m.lines);
+    const lines = new Map(); // stop -> the ids of the lines running there
+    for (const sv of net.services) {
+      const id = net.lines[sv.line].id;
+      if (sv.retired || (only && !only.has(id))) continue;
+      for (const dir of sv.dirs) for (const s of dir.stops) { if (!lines.has(s)) lines.set(s, new Set()); lines.get(s).add(id); }
+    }
+    const riders = stopTotals(only);
+    const rows = [...lines].map(([s, ids]) => {
+      const x = net.stops[s];
+      const [on, from, to] = riders.get(s);
+      return { id: x.id, name: x.name, lon: x.lon, lat: x.lat, lines: [...ids], on, from, to };
+    }).sort((a, b) => m.dir * (a[m.key] - b[m.key])).slice(0, m.most);
+    postMessage({ type: 'stations', filter: m.filter, rows });
   }
   if (m.type === 'project' && city) project(m);
   // Transit access by zone (land value): light (well under a second in all), so it runs at once in short slices

@@ -123,10 +123,14 @@ export function updateLineLive(panel, stats) {
 }
 
 // Live numbers for a stop or station (people): waiting now, boarded in the last 24 hours.
-const STOP_LIVE = `<div class="section">Now and the last 24 hours</div>
-    <dl>
+const STOP_LIVE = `<dl>
       <dt>Waiting now</dt><dd data-stop="waiting">…</dd>
-      <dt>Boarded, last 24 hours</dt><dd data-stop="boardings">…</dd>
+    </dl>
+    <div class="section">Last 24 hours</div>
+    <dl>
+      <dt>Boarded</dt><dd data-stop="on">…</dd>
+      <dt>From new developments</dt><dd data-stop="from">…</dd>
+      <dt>To new developments</dt><dd data-stop="to">…</dd>
     </dl>`;
 
 export function updateStopLive(panel, m) {
@@ -345,12 +349,12 @@ export function showDesign(panel, v, on) {
   };
 }
 
-// A bus stop: its name and the routes (and rail lines) serving it. served: [{id, chip, name}].
-export function showStop(panel, name, served, onPick, onClose) {
+// A bus or streetcar stop: its name and the routes (and rail lines) serving it. served: [{id, chip, name}].
+export function showStop(panel, name, kind, served, onPick, onClose) {
   panel.innerHTML = `
     <button class="close back">Back</button>
     <h2>${esc(name)}</h2>
-    <div class="kind">Bus stop</div>
+    <div class="kind">${kind}</div>
     <div class="lines">${served.map((l) => `<button data-line="${l.id}" title="${esc(l.name)}">${l.chip}</button>`).join('')}</div>
     ${STOP_LIVE}`;
   panel.hidden = false;
