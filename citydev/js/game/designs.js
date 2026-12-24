@@ -139,8 +139,8 @@ function material(r, weights, setting) {
 
 // A design: {use, form, towers?, budget? or homes/jobs, seats?, room? ({left, right, back} metres of block from
 // the lot's origin), setting?, seed} → its parts, lot ({x0, y0, x1, y1}), floor area, homes, jobs and cost.
-export function design({ use, form, towers, budget = 0, homes = 0, jobs = 0, seats = 0, spaces = 0, room, setting = 'local', seed, custom }) {
-  if (custom) return customDesign(custom, setting, seed);
+export function design({ use, form, towers, budget = 0, homes = 0, jobs = 0, seats = 0, spaces = 0, room, setting = 'local', seed, custom, limits }) {
+  if (custom) return customDesign(custom, setting, seed, limits);
   if (use === 'parking') return parkRide(form, spaces, room);
   const f = FORMS[form];
   if (!f) throw new Error(`Unknown form ${form}: ${Object.keys(FORMS).join(', ')}`);
@@ -453,9 +453,23 @@ export const EDIT = {
   // As of right (decided 2026-12-13): height and floor area as a multiple of the lot's, by setting. Each 10% over
   // either adds 10 days of approval before work starts and costs 1 Community standing, at most 120 days and 10.
   limits: { station: { heightM: 100, fsi: 6 }, arterial: { heightM: 40, fsi: 3 }, local: { heightM: 12, fsi: 1 } },
+  // Where at least `count` buildings within `m` metres are bigger than that, another as big as the count-th is as of right too
+  // (player's ask 2026-12-24: neighbours used to towers accept one more); from `bigM` metres tall. The lots of the city's
+  // buildings are not known: each metre of height counts as `fsi` of floor area (a 100 m tower alone on its lot, about 10×).
+  near: { m: 300, count: 3, bigM: 20, fsi: 0.1 },
   over: { step: 0.1, days: 10, standing: 1, maxDays: 120, maxStanding: 10 },
   parking: { station: 0.3, arterial: 0.6, local: 1 }, // car spaces per home to start with
 };
+
+// A site's as-of-right limits, among the buildings near it: [{h (metres), fsi? (floor area over its lot's)}].
+export function limitsNear(setting, near = []) {
+  const L = EDIT.limits[setting] ?? EDIT.limits.local;
+  const big = near.filter((b) => b.h >= EDIT.near.bigM);
+  const nth = (list) => list.sort((a, b) => b - a)[EDIT.near.count - 1] ?? 0;
+  const h = Math.ceil(nth(big.map((b) => b.h)) / 5) * 5;
+  const f = Math.ceil(nth(big.map((b) => Math.max(b.fsi ?? 0, b.h * EDIT.near.fsi))) * 2) / 2;
+  return { heightM: Math.max(L.heightM, h), fsi: Math.max(L.fsi, f), nearH: h > L.heightM, nearFsi: f > L.fsi };
+}
 
 const hOf = (base, s) => (s <= 0 ? base : base > 0 ? base + s * STOREY.homes : STOREY.ground + (s - 1) * STOREY.homes);
 
@@ -496,7 +510,7 @@ export function baseOf(c, p) {
 }
 export const onBlock = (b, p) => plates(b).some((q) => inside(midOf(p), q));
 
-function customDesign(c, setting, seed) {
+function customDesign(c, setting, seed, limits) {
   const r = rng(seed);
   const parts = [];
   const add = (poly, base, top, floors, role, mat, shade, src) => parts.push({ poly, base, top, floors, role, mat, shade, src });
@@ -558,7 +572,7 @@ function customDesign(c, setting, seed) {
   const lotM2 = Math.max(1, lotArea(lot));
   const height = Math.max(0, ...parts.filter((p) => p.floors > 0).map((p) => p.top));
   // Against the site's as-of-right limits.
-  const L = EDIT.limits[setting] ?? EDIT.limits.local;
+  const L = limits ?? limitsNear(setting);
   const fsi = floorM2 / lotM2;
   const over = Math.max(0, height / L.heightM - 1, fsi / L.fsi - 1);
   const steps = over > 0 ? Math.ceil(over / EDIT.over.step - 1e-9) : 0;

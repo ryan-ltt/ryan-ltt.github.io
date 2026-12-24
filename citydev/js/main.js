@@ -15,7 +15,7 @@ import { addDevelopments, DEV_LAYERS, drawDevelopments, blockAround, facesAt, fi
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
-import { baseOf, design, EDIT, FORMS, formsFor, fillLot, fillPart, onBlock, outline, setOutline, sizeTo, starter } from './game/designs.js';
+import { baseOf, design, EDIT, FORMS, formsFor, fillLot, fillPart, limitsNear, onBlock, outline, setOutline, sizeTo, starter } from './game/designs.js';
 import { areaOf, boundsOf, ccw, clipTo, innermost, inset, lotArea, lotOf, lotPoly, simple, snapInto, tidy, turned, within } from './game/shapes.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { ELECTRIC, fleetNeeds, lanesFor, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
@@ -774,14 +774,40 @@ async function boot() {
   };
   // A name no other development has.
   const nameOf = (name) => { let s = name; for (let k = 2; developments.list.some((d) => d.name === s); k++) s = `${name} ${k}`; return s; };
+  // The buildings around a spot that say how big another may be (limitsNear): the city's still standing, and each tower of the
+  // developments built or going up, {h, fsi}.
+  const nearSite = async (lon, lat) => {
+    const { kx, ky } = zones.hex;
+    const R = EDIT.near.m;
+    const ring = Array.from({ length: 16 }, (_, k) => [lon + (R * Math.cos((k * Math.PI) / 8)) / kx, lat + (R * Math.sin((k * Math.PI) / 8)) / ky]);
+    const city = await Promise.race([buildingsAt({ ring }), new Promise((ok) => { setTimeout(ok, 3000, []); })]); // (never waited for long)
+    const gone = [demolitions.taken().bld, hiddenBuildings()];
+    const out = city.filter((b) => !gone.some((s) => s.has(b.id))).map((b) => ({ h: b.h }));
+    for (const d of developments.list) {
+      if (d.state === 'announced' || d.use === 'parking' || Math.hypot((d.lon - lon) * kx, (d.lat - lat) * ky) > R + LOT_M[0]) continue;
+      const f = frameOf(d);
+      const mid = (q) => q.poly.reduce((a, [x, y]) => [a[0] + x / q.poly.length, a[1] + y / q.poly.length], [0, 0]);
+      const parts = d.massing.parts.filter((q) => q.floors > 0).map((q) => ({ at: mid(q), top: q.top, role: q.role }));
+      const towers = parts.filter((q) => q.role === 'tower');
+      const L = d.massing.lot;
+      const fsi = d.massing.floorM2 / Math.max(1, lotM2(d));
+      for (const { at } of towers.length ? towers : [{ at: [(L.x0 + L.x1) / 2, L.y1 / 2] }]) {
+        const [x, y] = toMap(f, ...at);
+        if (Math.hypot((x - lon) * kx, (y - lat) * ky) > R) continue;
+        const h = towers.length ? Math.max(...parts.filter((q) => Math.hypot(q.at[0] - at[0], q.at[1] - at[1]) < 3).map((q) => q.top)) : d.massing.height;
+        out.push({ h, fsi });
+      }
+    }
+    return out;
+  };
   // A site at a spot, with every street it could face (faces, the one chosen first), keeping the street of the frame it
   // had (was) while it can, and off the other developments' lots.
   const siteAt = async (lon, lat, was = null) => {
     const lots = developments.list.filter((d) => Math.hypot((d.frame.lon - lon) * zones.hex.kx, (d.frame.lat - lat) * zones.hex.ky) < 500)
       .map(lotRing).filter((ring) => !inRing([lon, lat], ring));
-    const faces = await facesAt(lon, lat, was, undefined, lots);
+    const [faces, near] = await Promise.all([facesAt(lon, lat, was, undefined, lots), nearSite(lon, lat)]);
     const frame = faces[0] && !faces[0].blocked ? faces[0] : await fitStreet(lon, lat);
-    return { ...developments.siteOn(frame, lon, lat), faces: faces.filter((f) => f === frame || !noRoom({ frame: f })).slice(0, 4) };
+    return { ...developments.siteOn(frame, lon, lat), near, faces: faces.filter((f) => f === frame || !noRoom({ frame: f })).slice(0, 4) };
   };
   const inArea = (p, lon, lat) => (p.c.within ? p.c.within(lon, lat) : p.c.zones.includes(developments.zoneOf(lon, lat)));
   // (a sliver between streets, or up against track)
@@ -915,7 +941,7 @@ async function boot() {
   const designView = () => {
     const p = devPick;
     const c = p.custom;
-    const m = design({ custom: c, setting: p.site.setting, seed: p.seed });
+    const m = design({ custom: c, setting: p.site.setting, seed: p.seed, limits: limitsNear(p.site.setting, p.site.near) });
     const own = !!p.c.own;
     const share = m.cost * (own ? DEVS.public.pay : DEVS.partner.share);
     const total = Object.values(c.mix).reduce((a, b) => a + b, 0) || 1;
@@ -938,7 +964,7 @@ async function boot() {
       canShop: !!part && part.kind !== 'row' && baseOf(c, part) === 0,
       mix: c.mix, mixPct: Object.fromEntries(Object.entries(c.mix).map(([k, w]) => [k, Math.round((100 * w) / total)])),
       unitLabels: Object.fromEntries(Object.entries(EDIT.units).map(([k, u]) => [k, u.label])), car: c.car, bike: c.bike,
-      stats: { height: Math.round(m.height), storeys: Math.max(1, Math.round(m.height / 3.3)), limitH: m.limit.heightM, floorM2: m.floorM2,
+      stats: { height: Math.round(m.height), storeys: Math.max(1, Math.round(m.height / 3.3)), limitH: m.limit.heightM, nearH: m.limit.nearH, nearFsi: m.limit.nearFsi, floorM2: m.floorM2,
         fsi: m.fsi, limitFsi: m.limit.fsi, homes: m.homes, byType: m.byType, units: m.units, people: m.people, jobs: m.jobs,
         cars: m.cars, bikes: m.bikes, levels: m.levels, cost: m.cost, share, budget: p.c.budget,
         approvalDays: m.approvalDays, standing: m.standing,
@@ -987,7 +1013,7 @@ async function boot() {
     p.update = showDesign(panel, v, {
       start: (f) => { startFrom(f); renderDesign(); },
       select: (k) => { p.sel = k; renderDesign(); },
-      face: (k) => { setSite(p, p.lon, p.lat, { ...developments.siteOn(p.faces[k], p.lon, p.lat), faces: p.site.faces }); renderDesign(); },
+      face: (k) => { setSite(p, p.lon, p.lat, { ...developments.siteOn(p.faces[k], p.lon, p.lat), near: p.site.near, faces: p.site.faces }); renderDesign(); },
       whole: () => { p.edited = true; p.custom.lot = blockLot(); renderDesign(); },
       draw: () => {
         if (p.draw) { endDraw(false); return; }

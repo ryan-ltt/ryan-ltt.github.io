@@ -269,11 +269,12 @@ export function showDesign(panel, v, on) {
   const stats = (v) => {
     const t = v.stats;
     const over = (x, lim) => (x > lim * 1.0001 ? ' class="neg"' : '');
+    const allowed = (near, x) => (near ? `<small title="Three buildings this big stand within 300 m: the neighbours accept another">like its neighbours: ${x}</small>` : `<small>as of right: ${x}</small>`);
     const kinds = Object.entries(t.byType).filter(([, n]) => n > 0).map(([k, n]) => `${fmt(n)} ${v.unitLabels[k].toLowerCase()}`);
     if (t.units) kinds.push(`${fmt(t.units)} townhouses`);
     return `<dl>
-      <dt>Height</dt><dd${over(t.height, t.limitH)}>${t.storeys} storey${t.storeys > 1 ? 's' : ''} (${t.height} m)<small>as of right: ${t.limitH} m</small></dd>
-      <dt>Floor area</dt><dd${over(t.fsi, t.limitFsi)}>${fmt(t.floorM2)} m², ${t.fsi.toFixed(1)}× the lot<small>as of right: ${t.limitFsi}×</small></dd>
+      <dt>Height</dt><dd${over(t.height, t.limitH)}>${t.storeys} storey${t.storeys > 1 ? 's' : ''} (${t.height} m)${allowed(t.nearH, `${t.limitH} m`)}</dd>
+      <dt>Floor area</dt><dd${over(t.fsi, t.limitFsi)}>${fmt(t.floorM2)} m², ${t.fsi.toFixed(1)}× the lot${allowed(t.nearFsi, `${t.limitFsi}×`)}</dd>
       <dt>Homes</dt><dd>${fmt(t.homes)}${kinds.length ? `<small>${kinds.join(', ')}</small>` : ''}</dd>
       <dt>Residents</dt><dd>about ${fmt(Math.round(t.people / 10) * 10)}</dd>
       ${t.jobs ? `<dt>Jobs</dt><dd>${fmt(t.jobs)} in shops</dd>` : ''}
