@@ -720,6 +720,10 @@ button.toast { cursor: pointer; }
 .rail-timetable table.headways { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 4px 0 6px; }
 .rail-timetable table.headways th { text-align: left; font-weight: 600; color: var(--ink-soft); padding: 2px 4px; }
 .rail-timetable table.headways td { padding: 2px 3px; }
+.rail-timetable .fleet-row .fleet-buy { grid-column: auto; }
+.rail-timetable .fleet-row .wait { grid-column: 1 / -1; color: var(--bad); }
+.pal-row select[data-vehicle] { font: inherit; font-weight: 700; padding: 4px 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--field); color: inherit; }
+#finance-trains select { font: inherit; font-size: 12px; padding: 1px 3px; border: 1px solid var(--border); border-radius: 6px; background: var(--field); color: inherit; }
 .rail-timetable select { width: 100%; font: inherit; padding: 2px 3px; border: 1px solid var(--border); border-radius: 6px; background: var(--field); }
 #finance-trains .fleet-row .chip { vertical-align: -3px; }
 

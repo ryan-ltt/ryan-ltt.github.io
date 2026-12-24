@@ -17,7 +17,7 @@ import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
 import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
-import { fleetNeeds, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
+import { ELECTRIC, fleetNeeds, lanesFor, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
 import { ECONOMY, Finance, money } from './game/finance.js';
 import { renderFleet, renderOverview } from './ui/finance.js';
 import { StopTable } from './ui/stoptable.js';
@@ -55,6 +55,7 @@ import { ParkTool, PARKTOOL } from './ui/parktool.js';
 import { CHARGE_HOURS, inRing } from './sim/roads.js';
 import { KNOBS as TRIP_KNOBS, parkingPressure } from './sim/travel.js';
 import { addLaneLayers, curbs, drawLanes, setOwnLanes, setStreetChanges } from './map/lanes.js';
+import { addDeckLayers, setDecks, setDecks3D } from './map/decks.js';
 import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
@@ -62,7 +63,7 @@ import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStand
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, DISPLACE, RAIL } from './game/contractdata.js';
 import { buildOnCleared, infillWeek } from './game/infill.js';
-import { asBuiltTrack, atM, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, newLine, pathTo, railDefs, withExts, withInfill, RailService, tphOf, trackLimit, TRAINS,
+import { asBuiltTrack, atM, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, DEFAULT_MODEL, MODELS, newLine, pathTo, railDefs, shortPlatforms, withExts, withModel, withInfill, RailService, tphOf, trackLimit, TRAINS,
   SURFACE_LIMIT, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
 import { K as PER_AGENT } from './sim/population.js';
@@ -173,20 +174,20 @@ async function boot() {
   // Rail track development lots keep off (player's report 2026-12-19): GO and UP Express, and the subway and LRT
   // wherever not in a tunnel; an LRT at the surface runs on the street (a lot faces it), so only its elevated track.
   // Your own opened lines are added with the network (closedLines: ownRail).
-  const cityRail = [];
-  {
-    const polys = cityRail;
+  const cityRail = (changes = {}) => {
+    const polys = [];
     for (const l of rail.lines) {
       if (l.mode === 'regional') { polys.push(...l.paths); continue; }
       if (l.mode !== 'subway' && l.mode !== 'lrt') continue;
       const path = l.services[0].path;
       const cum = cumOf(path);
-      for (const s of track.lines[l.id] ?? []) {
+      for (const s of asBuiltTrack(track.lines[l.id], changes[l.id]) ?? []) {
         for (const [m0, m1, g] of s.grades) if (g === 'elevated' || (g === 'surface' && l.mode === 'subway')) polys.push(sliceM(path, cum, m0, m1));
       }
     }
-    setRailTrack(polys);
-  }
+    return polys;
+  };
+  setRailTrack(cityRail());
   loadJSON('data/toronto/water.json').then(setWater).catch((e) => console.warn('No water edges', e)); // lots keep off water too
   // Where a line can be extended from: its end station, or a streetcar line's end stop.
   const endStations = [...rail.stations, ...rail.stops];
@@ -238,6 +239,7 @@ async function boot() {
   addRail(map, rail);
   addBusLayers(map, LINE_LAYERS[0]);
   addPlanLayers(map, 'station-connectors-outline');
+  addDeckLayers(map, 'works-connectors-outline'); // (over the lines, under the stations and names)
   addStreetLayers(map, 'bus-routes-casing');
   addContractLayers(map);
   addDockLayers(map, 'station-markers'); // (over the people)
@@ -363,7 +365,13 @@ async function boot() {
     const line = linesById[id];
     highlightLine(map, id);
     lineTable.select(id);
-    showLine(panel, line, stationCount[id], clear);
+    const now = track.lines[id] ? serviceOf(id) : null; // (its trains and timetable as they are, not as it came)
+    const trips = now && !now.go ? tphOf(now.native, now.custom, now.cap, now.scale).weekday : null;
+    const car = line.mode === 'streetcar' ? serviceOf(id) : null; // (a streetcar line's cars and timetable as they are)
+    const carTrips = car && (car.managed || car.vehicle !== line.vehicle) 
+      ? (car.managed ? tphOf(car.native, car.custom, car.cap, car.scale).weekday : line.weekdayTripsPerHour) : null;
+    showLine(panel, carTrips ? { ...line, vehicle: car.vehicle, weekdayTripsPerHour: carTrips, weekdayCapacityPerHour: carTrips.map((t) => t * car.vehicle.capacity) } : trips ? { ...line, vehicle: now.run.vehicle, weekdayTripsPerHour: trips, weekdayCapacityPerHour: trips.map((t) => t * now.run.vehicle.capacity) } : line,
+      trips ? now.run.stops.length : stationCount[id], clear);
     addWhereLeft(id);
     // A subway or LRT line: the track it runs on, and Extend (Build → Extend, this line picked).
     const stretches = track.lines[id] && stretchesFor(id);
@@ -1353,14 +1361,16 @@ async function boot() {
     // Stations bike parking can serve (bike and ride): rail, LRT, GO, streetcar stops, and your lines'.
     setBikeParkStations([...rail.stations.filter((s) => s.inCity !== false), ...rail.stops.filter((s) => s.id.startsWith('SC')), ...(closed.stations ?? [])]
       .map((s) => ({ id: s.id, name: s.name, lon: s.lon, lat: s.lat })));
-    sim?.postMessage({ type: 'tph', lines: closed.tph ?? {} });
+    sim?.postMessage({ type: 'tph', lines: closed.tph ?? {}, cars: closed.cars });
     contracts?.networkChanged(); // coverage is measured from the network
     if (contracts) drawContracts();
   };
   const readyRoutes = () => network.routes.filter((r) => !needsRouting(r));
   // Buy buses: the routes short of them run fuller timetables at once.
+  // (24 m buses only with a route that has the lanes for them)
+  const canBuy = (v) => !VEHICLES[v].lanes || [...network.routes, ...(editor.active ? [editor.draft] : [])].some((r) => lanesFor(r, v));
   const buyBuses = (vehicle, n) => {
-    if (!finance.buy(vehicle, n)) return false;
+    if (!canBuy(vehicle) || !finance.buy(vehicle, n)) return false;
     applyNetwork();
     showMoney();
     return true;
@@ -1469,6 +1479,7 @@ async function boot() {
   const plans = new RailPlans();
   const railService = new RailService();
   window.citydev.railService = railService;
+  planCtx.offStreet = (id) => railService.offStreet(id);
   // The in-house team (SPEC §6.9): its cuts apply to every project's work, its salaries to the books.
   const team = new Team();
   window.citydev.team = team;
@@ -1897,7 +1908,11 @@ async function boot() {
   const stationName = (id) => (String(id).includes(':out') ? 'city limits' : null) ?? stationsById[id]?.name ?? planCtx.stations.find((s) => s.id === id)?.name
     ?? Object.values(railService.lines).flatMap((st) => st.added).find((a) => a.id === id)?.name ?? id; // (an infill station on a GO line)
   // A city line as it runs now (an LRT converted to subway is a subway).
-  const lineFor = (id) => (linesById[id] ? { ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode } : wholeOf(id)?.line ?? ownLine(id)?.line);
+  const lineFor = (id) => {
+    const L = linesById[id] ? { ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode,
+      short: track.lines[id] ? shortPlatforms(linesById[id], track.lines[id], railService.lines[id]) : [] } : wholeOf(id)?.line ?? ownLine(id)?.line;
+    return L && { ...L, high: railService.high, offStreet: railService.offStreet(plans.get(id)?.extend?.line ?? id) };
+  };
   const changeName = (p) => p.frozen?.title ?? changeTitle(p, stretchesFor(p.line), stationName);
   const busInfo = (r) => {
     const st = routeStats(r);
@@ -2162,6 +2177,23 @@ async function boot() {
     if (cur) runs.push(cur);
     return runs.filter((r) => r.length > 1);
   });
+  // The subway and LRT lines as they run now, with their grades by piece (a line, its extensions), for their decks.
+  const deckLines = () => [...rail.lines.filter((l) => l.mode === 'subway' || l.mode === 'lrt'), ...railPlans().filter((p) => p.mode !== 'streetcar' && !p.extend)].flatMap((l) => {
+    const s = serviceOf(l.id);
+    if (!s) return [];
+    const pieces = railPlans().filter((p) => (p.id === l.id || p.extend?.line === l.id) && openedTo(p)).map((p) => {
+      const own = ownLine(p.id);
+      if (own) { const { path } = own.line.services[0]; return { path, cum: cumOf(path), grades: asBuiltTrack(own.arr, railService.lines[p.id]).flatMap((x) => x.grades) }; }
+      const ev = evalOf(p);
+      const cum = cumOf(ev.ll);
+      return { path: ev.ll, cum, grades: ev.grade.slice(0, cum.length - 1).map((g, i) => [cum[i], cum[i + 1], g]) };
+    });
+    if (track.lines[l.id]) {
+      const { path } = l.services[0];
+      pieces.unshift({ path, cum: cumOf(path), grades: asBuiltTrack(track.lines[l.id], railService.lines[l.id]).flatMap((x) => x.grades), street: l.mode === 'lrt' });
+    }
+    return [{ id: l.id, colour: s.colour, changed: !!railService.lines[l.id]?.regrades.length, trainM: MODELS[s.code].lengthM, path: s.run.path, cum: cumOf(s.run.path), stops: s.run.stops, pieces }];
+  });
   // An opened extension, for railservice.cityLine.
   // A line's opened extensions for withExts: each once the end it leaves from is open (ends: the line's own ends
   // that are; null, both), and one leaving another extension's last station once that one is built, after it, at
@@ -2203,7 +2235,8 @@ async function boot() {
   const baseNeed = new Map(); // city line → the trains it came with (today's service)
   // A city streetcar line (feedback after M6): its timetable and vehicles, run on its street (no track); the worker
   // keeps its own copy and only takes new trips an hour (closedLines' tph).
-  const vmOf = (line) => (line.vehicle?.code === 'TTC_BUS' ? 'surfaceBus' : 'streetcar');
+  const cameWith = (line) => (line.vehicle?.code === 'TTC_BUS' ? 'surfaceBus' : 'streetcar');
+  const vmOf = (line) => railService.model[line.id] ?? cameWith(line);
   const surfaceRuns = new Map(); // line → its run as it came (fixed: the street doesn't change)
   // A streetcar line's opened extensions lengthen its run (so it needs more cars) and add stops: then the worker runs
   // the line as yours (closedLines), extended, instead of its own copy.
@@ -2229,17 +2262,21 @@ async function boot() {
   // same share of its timetable (as buses do, network.js shortage()).
   const surfacePool = (vm) => {
     const lines = rail.lines.filter((l) => l.mode === 'streetcar' && vmOf(l) === vm);
+    const came = rail.lines.filter((l) => l.mode === 'streetcar' && cameWith(l) === vm); // (the cars stay in the fleet when a line changes)
     const needs = lines.map((l) => surfaceRun(l).need);
+    came.forEach(surfaceRun);
     const by = Object.fromEntries(KINDS.map((k) => [k, SERVICE_PERIODS.map((_, p) => needs.reduce((t, n) => t + n.by[k][p], 0))]));
     return { lines, need: { by, max: Math.max(0, ...KINDS.flatMap((k) => by[k])) },
-      owned: lines.reduce((t, l) => t + baseNeed.get(l.id), 0) + railService.pooled(vm), onOrder: railService.pooledOnOrder(vm) };
+      owned: came.reduce((t, l) => t + baseNeed.get(l.id), 0) + railService.pooled(vm), onOrder: railService.pooledOnOrder(vm) };
   };
   const surfaceOf = (line) => {
     const vm = vmOf(line);
     const { run, custom, need } = surfaceRun(line);
     const pool = surfacePool(vm);
     const scale = trainScale(pool.need, pool.owned);
-    return { id: line.id, run, cap: SURFACE_LIMIT, custom, headways: custom ?? headwaysOf(line.tripsPerHour), native: line.tripsPerHour,
+    const V = TRAINS[vm];
+    return { id: line.id, run, vehicle: vm === cameWith(line) ? line.vehicle : { code: vm, label: V.label, capacity: V.capacity, lengthM: V.lengthM }, switching: railService.switching[line.id],
+      cap: SURFACE_LIMIT, custom, headways: custom ?? headwaysOf(line.tripsPerHour), native: line.tripsPerHour,
       need, pool, scale, mode: vm, name: line.name, colour: line.colour, chip: chip(line), managed: !!custom || !!scale || !!run.exts, surface: true };
   };
   // A GO line or UP Express (feedback after M6): Metrolinx's timetable, with yours where it runs more often (your
@@ -2265,6 +2302,11 @@ async function boot() {
       managed: !!custom || stopDefs.length > 0 || !!st?.closed.length };
   };
   // Everything about how a subway or LRT line runs now (a city line's id, or a new line's plan id), or null.
+  // Where a line runs at street level, which holds it to fewer trains an hour: {km, at: the stretch, if it is only one}.
+  const streetPart = (built) => {
+    const on = built.map((s) => [s, s.grades.reduce((t, [a, b, g]) => t + (g === 'surface' ? b - a : 0), 0)]).filter(([, m]) => m > 0);
+    return on.length ? { km: on.reduce((t, [, m]) => t + m, 0) / 1000, at: on.length === 1 ? `${stationName(on[0][0].from)}–${stationName(on[0][0].to)}` : null } : null;
+  };
   const serviceOf = (id) => {
     if (linesById[id]?.mode === 'streetcar') return surfaceOf(linesById[id]);
     if (linesById[id]?.mode === 'regional' && track.lines[id]) return goServiceOf(linesById[id]);
@@ -2279,12 +2321,16 @@ async function boot() {
       const ends = [base.stops[0][0], plan.project.built ? base.stops.at(-1)[0] : null];
       const exts = extsOf(id, ends);
       const run = withExts(base, exts);
-      const cap = trackLimit(plan.mode, [{ grades: plan.grades.map((g) => [0, 1, g]), tracks: 2 }]);
+      const capOf = (c) => trackLimit(plan.mode, [{ grades: plan.grades.map((g) => [0, 1, g]), tracks: 2 }], MODELS[c].driverless);
+      const code = railService.codeOf(id, null, plan.mode);
+      const cap = capOf(code);
       const custom = railService.timetables[id] ?? null;
       const headways = custom ?? NEW_LINE_HEADWAYS[plan.mode];
-      const need = trainsNeeded(run, tphOf(null, headways, cap));
+      const needFor = (c) => trainsNeeded(withModel(run, c), tphOf(null, headways, capOf(c)));
+      const need = needFor(code);
       const owned = railService.owned(id, plan.mode);
-      return { id, run, cap, custom, headways, native: null, need, owned, onOrder: railService.onOrder(id, plan.mode),
+      return { id, run: withModel(run, code), code, train: MODELS[railService.switching[id]?.code ?? code], switching: railService.switching[id], needFor, capOf,
+        cap, custom, headways, native: null, need, owned, onOrder: railService.onOrder(id, plan.mode),
         scale: trainScale(need, owned), mode: plan.mode, name: planName(plan), colour: plan.colour, chip: planChip(plan), managed: true };
     }
     const line = linesById[id];
@@ -2292,21 +2338,60 @@ async function boot() {
     const st = railService.lines[id];
     const exts = extsOf(id);
     const run = cityLine(line, track.lines[id], st, exts);
-    const cap = trackLimit(run.mode, run.built);
+    const capOf = (c) => trackLimit(run.mode, run.built, MODELS[c].driverless);
+    const code = railService.codeOf(id, line.vehicle, run.mode);
+    const cap = capOf(code);
     const custom = railService.timetables[id] ?? null;
-    const need = trainsNeeded(run, tphOf(line.tripsPerHour, custom, cap));
+    const needFor = (c) => trainsNeeded(withModel(run, c), tphOf(line.tripsPerHour, custom, capOf(c)));
+    const need = needFor(code);
     if (!baseNeed.has(id)) baseNeed.set(id, trainsNeeded(cityLine(line, track.lines[id], null), tphOf(line.tripsPerHour, null, Infinity)).max);
     const owned = (run.mode === line.mode ? baseNeed.get(id) : 0) + railService.owned(id, run.mode);
     const scale = trainScale(need, owned);
     const changed = !!(st && (st.regrades.length || st.added.length || st.closed.length || st.mode));
-    return { id, run, cap, custom, headways: custom ?? headwaysOf(line.tripsPerHour), native: line.tripsPerHour, need, owned,
-      onOrder: railService.onOrder(id, run.mode), scale, mode: run.mode, name: line.name, colour: line.colour, chip: chip(line),
-      managed: changed || exts.length > 0 || !!custom || !!scale };
+    return { id, run: withModel(run, code), code, train: MODELS[railService.switching[id]?.code ?? code], switching: railService.switching[id], needFor, capOf,
+      cap, custom, headways: custom ?? headwaysOf(line.tripsPerHour), native: line.tripsPerHour, need, owned,
+      onOrder: railService.onOrder(id, run.mode), street: run.mode === 'lrt' ? streetPart(run.built) : null, scale, mode: run.mode, name: line.name, colour: line.colour, chip: chip(line),
+      managed: changed || exts.length > 0 || !!custom || !!scale || code !== line.vehicle.code };
+  };
+  // The other streetcar a line could run: its fleet's cars first, then new ones.
+  const surfaceChoices = (s) => {
+    if (s.mode === 'surfaceBus' || s.switching) return [];
+    const code = s.mode === 'streetcar' ? 'streetcar45' : 'streetcar';
+    const m = TRAINS[code];
+    const pool = surfacePool(code);
+    const coming = Object.entries(railService.switching).filter(([, w]) => w.code === code);
+    const needs = [pool.need, s.need, ...coming.map(([id]) => surfaceRun(linesById[id]).need)];
+    const need = Math.max(...KINDS.flatMap((k) => SERVICE_PERIODS.map((_, p) => needs.reduce((t, n) => t + n.by[k][p], 0))));
+    const n = code === 'streetcar' ? 0 : Math.max(0, need - pool.owned - pool.onOrder - coming.reduce((t, [, w]) => t + w.n, 0));
+    return [{ code, m, n, cost: n * m.price, days: n ? TRAINS.leadDays : TRAINS.moveDays, cap: s.cap, wait: '',
+      title: `${n ? `${n} streetcars` : 'From the fleet you have'}; the other lines can use its ${TRAINS[s.mode].name}` }];
+  };
+  // The models a line could change to: [{code, m, up (its own trains with more cars), n, stored, cost, days, wait: what it needs first}].
+  const modelChoices = (s) => {
+    if (s.switching) return [];
+    const cur = MODELS[s.code];
+    const line = linesById[s.id];
+    // Its own track on the street, and its extensions' (being built too).
+    const parts = railPlans().filter((p) => (p.id === s.id || p.extend?.line === s.id) && p.project && evalOf(p).km.surface > 0.005);
+    const km = (s.street?.km ?? 0) + parts.reduce((t, p) => t + evalOf(p).km.surface, 0);
+    const works = plans.plans.some((p) => p.kind === 'change' && p.line === s.id && building_(p) && (partOf(p, 'convert') || partOf(p, 'regrade')?.grade === 'surface'));
+    return Object.entries(MODELS).filter(([code, m]) => m.mode === s.mode && code !== s.code
+      && (cur.longer === code || railService.stored[code] || (m.sold && (m.driverless || m.capacity > cur.capacity)))).map(([code, m]) => {
+      const up = cur.longer === code;
+      const n = up ? s.owned + s.onOrder : Math.max(1, s.needFor(code).max);
+      const q = up ? { cost: n * cur.extra, days: TRAINS.leadDays, stored: 0 } : railService.quote(code, n);
+      const short = line && !m.high ? shortPlatforms(line, track.lines[s.id], railService.lines[s.id], m.lengthM) : [];
+      const low = m.high ? s.run.stops.map(([sid]) => sid).filter((sid) => !railService.high[sid]) : [];
+      const wait = works ? 'After the work on the line' : m.high && km > 0.005 ? `${km.toFixed(1)} km still at street level${!parts.length && s.street?.at ? ` (${s.street.at})` : ''}`
+        : low.length ? `Light metro platforms first: ${low.length === s.run.stops.length ? 'every station' : low.map(stationName).join(', ')}`
+          : short.length ? `Longer platforms first: ${short.map(stationName).join(', ')}` : '';
+      return { code, m, up, n, stored: q.stored, cost: q.cost, days: q.days, cap: s.capOf(code), wait };
+    });
   };
   // Subway and LRT lines that run: the city's (with track) and opened new lines.
   const railIds = () => [...rail.lines.filter((l) => track.lines[l.id] || l.mode === 'streetcar').map((l) => l.id), ...railPlans().filter((p) => !p.extend && openedTo(p)).map((p) => p.id)];
   extraRows = () => railPlans().filter((p) => !p.extend && openedTo(p)).map((p) => ({ id: p.id, chip: planChip(p), name: planName(p),
-    group: 'rapid', cap: TRAINS[p.mode].capacity }));
+    group: 'rapid', cap: MODELS[railService.codeOf(p.id, null, p.mode)].capacity }));
   // The lines the worker runs instead of its own copies, and the books' modes and station upkeep.
   closedLines = () => {
     const lines = [];
@@ -2315,20 +2400,28 @@ async function boot() {
     let upkeep = 0;
     const extra = [];
     const tph = {}; // streetcar lines on a timetable of yours, or short of cars: trips an hour for the worker's copy
+    const cars = {}; // [riders, metres] a car, on streetcar lines that changed theirs
     const stops = []; // new streetcar stops (no value capture)
     for (const id of railIds()) {
       const s = serviceOf(id);
       if (!s) continue;
       if (s.surface && s.run.exts) {
         // Extended: run as yours, on the streets (the worker matches them through the stops), the city's copy suspended.
-        const run = cityLine(linesById[id], null, null, s.run.exts);
+        const run = { ...cityLine(linesById[id], null, null, s.run.exts), vehicle: s.vehicle };
+        finance.runOf[id] = (TRAINS[s.mode].hourly ?? ECONOMY.hourly.streetcar) / ECONOMY.hourly.streetcar;
         suspend.push(id);
         lines.push(...railDefs(id, s.name, s.colour, run, tphOf(s.native, s.custom, s.cap, s.scale)));
         for (const d of run.stopDefs) { upkeep += ECONOMY.stationYear.streetcar; stops.push({ ...d, lines: [id] }); }
         continue;
       }
-      if (s.surface) { if (s.managed) tph[id] = tphOf(s.native, s.custom, s.cap, s.scale); continue; }
+      if (s.surface) {
+        finance.runOf[id] = (TRAINS[s.mode].hourly ?? ECONOMY.hourly.streetcar) / ECONOMY.hourly.streetcar;
+        if (s.vehicle !== linesById[id].vehicle) cars[id] = [s.vehicle.capacity, s.vehicle.lengthM];
+        if (s.managed) tph[id] = tphOf(s.native, s.custom, s.cap, s.scale);
+        continue;
+      }
       finance.modeOf[id] = s.mode;
+      finance.runOf[id] = s.go ? 1 : MODELS[s.code].hourly / ECONOMY.hourly[s.mode];
       const ks = shut.get(id) ?? [];
       for (const d of s.run.stopDefs) { upkeep += ECONOMY.stationYear[s.mode]; extra.push({ ...d, lines: [id], mode: s.mode }); }
       if (!s.managed && !ks.length) continue;
@@ -2353,7 +2446,8 @@ async function boot() {
     builtStations = extra.map((d) => [d.lon, d.lat]);
     builtRapid = extra.filter((d) => d.mode === 'subway' || d.mode === 'lrt'); // (public housing can go by them)
     builtGo = extra.filter((d) => d.mode === 'regional'); // (and by these, if their trains are frequent)
-    setRailTrack([...cityRail, ...ownRail()]); // development lots keep off your opened track too
+    setRailTrack([...cityRail(railService.lines), ...ownRail()]); // development lots keep off your opened track too
+    setDecks(map, deckLines());
     planCtx.stations = [...ctxStations, ...[...extra, ...stops].filter((d) => !ctxStations.some((c) => c.id === d.id))];
     // Stations of yours a change closed: still there for Change to reopen (they run no more, so the lines above lack them).
     const infill = Object.values(railService.lines).flatMap((st) => st.added);
@@ -2366,7 +2460,7 @@ async function boot() {
     }
     // Stations you built and opened, not joined to another: a bus route drawn past one stops there (worker railStops).
     const stations = extra.filter((d) => canonOf(d.id) === d.id).map(({ id, name, lon, lat }) => ({ id, name, lon, lat }));
-    return { lines, suspend, tph, stations };
+    return { lines, suspend, tph, cars, stations };
   };
   const ctxStations = planCtx.stations.slice();
   // A line's Timetable section in its panel.
@@ -2377,6 +2471,18 @@ async function boot() {
       set: (h) => { railService.timetables[id] = h; railService.save(); applyNetwork(); redraw(); },
       reset: linesById[id] ? () => { delete railService.timetables[id]; railService.save(); applyNetwork(); redraw(); } : null,
       finance: () => { setTab('finance'); setFinanceSub('fleet'); },
+      choices: s.go ? [] : s.surface ? surfaceChoices(s) : modelChoices(s),
+      switchTo: (code) => {
+        const L = (s.surface ? surfaceChoices : modelChoices)(serviceOf(id)).find((x) => x.code === code);
+        if (!L || L.wait || (L.cost > 0 && !finance.buyTrains(L.cost))) return;
+        if (s.surface) railService.switchSurface(id, code, L.n);
+        else railService.switchTo(id, code, L.n, L.up);
+        contracts.note(`${L.m.name} ${L.cost ? 'ordered for' : 'are moving to'} ${s.name}: they arrive in ${L.days} days.`);
+        if (L.m.high) for (const p of plans.plans) if (!p.project) planEvals.delete(p.id); // (none of them on the street now)
+        showMoney();
+        redraw();
+      },
+      available: () => finance.available,
     });
   };
   // A row per line; the surface lines' pools a row each (ordered as 'streetcar', or as the line if it is the pool's only one).
@@ -2385,11 +2491,11 @@ async function boot() {
     const pools = new Set();
     for (const s of railIds().map(serviceOf)) {
       if (!s || s.go) continue;
-      if (!s.surface) { rows.push({ id: s.id, chip: s.chip, name: s.name, mode: s.mode, owned: s.owned, onOrder: s.onOrder, need: s.need.max }); continue; }
+      if (!s.surface) { rows.push({ id: s.id, chip: s.chip, name: s.name, mode: s.mode, train: s.train, cost: (n) => railService.quote(s.switching?.code ?? s.code, n).cost, owned: s.owned, onOrder: s.onOrder, need: s.need.max }); continue; }
       if (pools.has(s.mode)) continue;
       pools.add(s.mode);
       const one = s.pool.lines.length === 1;
-      rows.push({ id: one ? s.id : s.mode, chip: one ? s.chip : '', name: one ? s.name : `All ${s.pool.lines.length} streetcar lines`,
+      rows.push({ id: one ? s.id : s.mode, chip: one ? s.chip : '', name: one ? s.name : `${s.pool.lines.length} streetcar lines`,
         mode: s.mode, owned: s.pool.owned, onOrder: s.pool.onOrder, need: s.pool.need.max });
     }
     return [...rows, ...buildingRows()];
@@ -2405,21 +2511,32 @@ async function boot() {
       const exts = extsOf(line.id);
       const run = cityLine(line, track.lines[line.id], st, exts);
       const need = trainsNeeded(run, tphOf(line.tripsPerHour, railService.timetables[line.id] ?? null, trackLimit('subway', run.built)));
-      return [{ id: line.id, chip: chip(line), name: `${line.name} as subway`, mode: 'subway', owned: railService.owned(line.id, 'subway'),
+      return [{ id: line.id, chip: chip(line), name: `${line.name} as subway`, mode: 'subway', train: MODELS[DEFAULT_MODEL.subway], cost: (n) => railService.quote(DEFAULT_MODEL.subway, n).cost, owned: railService.owned(line.id, 'subway'),
         onOrder: railService.onOrder(line.id, 'subway'), need: need.max, later: true }];
     }
     if (p.extend || openedTo(p)) return [];
     const ev = evalOf(p);
-    const cap = trackLimit(p.mode, [{ grades: p.grades.map((g) => [0, 1, g]), tracks: 2 }]);
-    const need = trainsNeeded(newLine(p, ev, ev.m.at(-1)), tphOf(null, railService.timetables[p.id] ?? NEW_LINE_HEADWAYS[p.mode], cap));
-    return [{ id: p.id, chip: planChip(p), name: planName(p), mode: p.mode, owned: railService.owned(p.id, p.mode),
-      onOrder: railService.onOrder(p.id, p.mode), need: need.max, later: true }];
+    const code = railService.codeOf(p.id, null, p.mode);
+    const cap = trackLimit(p.mode, [{ grades: p.grades.map((g) => [0, 1, g]), tracks: 2 }], MODELS[code].driverless);
+    const need = trainsNeeded(withModel(newLine(p, ev, ev.m.at(-1)), code), tphOf(null, railService.timetables[p.id] ?? NEW_LINE_HEADWAYS[p.mode], cap));
+    const [owned, onOrder] = [railService.owned(p.id, p.mode), railService.onOrder(p.id, p.mode)];
+    // Its model, until it has trains: the stations are built for it.
+    const models = owned + onOrder ? null : Object.entries(MODELS).filter(([k, m]) => m.mode === p.mode && (k === DEFAULT_MODEL[p.mode] || k === code || m.sold || railService.stored[k])
+      && (!m.high || ev.km.surface <= 0.005)).map(([k, m]) => [k, m.name, k === code]);
+    return [{ id: p.id, chip: planChip(p), name: planName(p), mode: p.mode, train: MODELS[code], cost: (n) => railService.quote(code, n).cost, models, owned, onOrder, need: need.max, later: true }];
   });
-  const fleetFor = (id) => serviceOf(id)?.name ?? (id === 'streetcar' ? 'the streetcar lines' : plans.get(id) ? planName(plans.get(id)) : id);
+  const fleetFor = (id) => serviceOf(id)?.name ?? (id === 'streetcar' || id === 'streetcar45' ? 'the streetcar lines' : plans.get(id) ? planName(plans.get(id)) : id);
+  const trainsWord = (t, n) => (n > 1 ? t.label.replace(' (older fleet)', '').replace(/(train|vehicle|streetcar|bus)$/, (w) => (w === 'bus' ? 'buses' : `${w}s`)) : t.label.replace(' (older fleet)', ''));
   const orderTrains = (id, mode, n) => {
-    if (!finance.buyTrains(n * TRAINS[mode].price)) return;
-    railService.order(id, mode, n);
-    contracts.note(`${n} ${TRAINS[mode].label}${n > 1 ? 's' : ''} ordered for ${fleetFor(id)}: they arrive in ${TRAINS.leadDays} days.`);
+    let code = null;
+    if (mode === 'subway' || mode === 'lrt') {
+      const s = serviceOf(id);
+      code = s?.mode === mode ? s.switching?.code ?? s.code : railService.codeOf(id, null, mode); // (not open, or being converted)
+    }
+    const q = code ? railService.quote(code, n) : { cost: n * TRAINS[mode].price, days: TRAINS.leadDays };
+    if (q.cost > 0 && !finance.buyTrains(q.cost)) return;
+    railService.order(id, mode, n, code);
+    contracts.note(`${n} × ${trainsWord(code ? MODELS[code] : TRAINS[mode], n)} ${q.cost ? 'ordered for' : 'moving to'} ${fleetFor(id)}: arriving in ${q.days} days.`);
     showMoney();
     drawFinance();
   };
@@ -2438,7 +2555,7 @@ async function boot() {
         const phases = phasesOf(p);
         const upTo = p.project.built ? phases.length : p.project.phase;
         for (const ph of phases.slice(0, upTo)) {
-          items.push({ state: 'built', colour, coords: ev.ll.filter((_, i) => ev.m[i] >= ph.a - 0.5 && ev.m[i] <= ph.b + 0.5) });
+          items.push({ state: 'built', line: p.extend?.line ?? p.id, colour, coords: ev.ll.filter((_, i) => ev.m[i] >= ph.a - 0.5 && ev.m[i] <= ph.b + 0.5) });
         }
       }
       const s = sitesOf(p);
@@ -2574,9 +2691,20 @@ async function boot() {
   let opened = false;
   const projectDay = () => {
     // Trains due today arrive.
-    const came = railService.day();
-    for (const o of came) contracts.note(`${o.n} ${TRAINS[o.mode].label}${o.n > 1 ? 's' : ''} arrived for ${o.mode === 'streetcar' ? 'the streetcar lines' : fleetFor(o.line)}.`);
-    if (came.length) { applyNetwork(); drawFinance(); }
+    const came = railService.day(serviceOf);
+    for (const o of came) {
+      if (o.kept !== undefined) {
+        contracts.note(`${fleetFor(o.line)} runs ${(MODELS[o.code] ?? TRAINS[o.code]).name.replace(/^[A-Z]/, (c) => c.toLowerCase())} from today.${o.kept ? ` Its ${o.kept} old trains are in storage.` : ''}`, null, 0, { tone: 'good' });
+        continue;
+      }
+      contracts.note(`${o.n} × ${trainsWord(MODELS[o.code] ?? TRAINS[o.mode] ?? MODELS[DEFAULT_MODEL[o.mode]], o.n)} ${o.stored ? 'went into storage' : `arrived for ${o.mode.startsWith('streetcar') ? 'the streetcar lines' : fleetFor(o.line)}`}.`);
+    }
+    if (came.length) {
+      applyNetwork();
+      drawFinance();
+      if (!panel.hidden && plans.get(selected)) renderPlanPanel(plans.get(selected)); // (the open line's trains may be new)
+      else if (!panel.hidden && linesById[selected]) selectLine(selected);
+    }
     const teamDay = (work) => {
       teamWork = work;
       for (const n of team.day(work)) contracts.note(n);
@@ -2613,11 +2741,15 @@ async function boot() {
           // The change takes effect: the line runs on the new track, with its stations; the plan keeps how it was.
           const ev = evalOf(p);
           p.frozen = { title: changeName(p), ev: JSON.parse(JSON.stringify(ev)) };
+          const was = partOf(p, 'convert') ? serviceOf(p.line) : null;
           applyChange(p, ev);
+          if (was) railService.retire(p.line, was.code, was.owned); // (an LRT's trains, once it is a subway)
+          for (const pe of ev.parts ?? []) for (const sid of pe.raised ?? []) railService.high[sid] = true;
+          railService.save();
           stretchCache.clear();
           wholeCache.clear();
           for (const q of plans.plans) if (q.line === p.line && q.id !== p.id) planEvals.delete(q.id);
-          contracts.note(`${titleOf(p)} is finished and in service${ev.closedRuns?.length ? ': the line runs through again' : ''}.`);
+          contracts.note(`${titleOf(p)} is finished and in service${ev.closedRuns?.length ? ': the line runs through again' : ''}.${was?.owned ? ` Its ${was.owned} old trains are in storage.` : ''}`);
         } else if (p.kind === 'street') {
           // The street joins the graph with the joins it has today (worked out afresh, with the city's streets
           // loaded), after every street opened before it.
@@ -3048,13 +3180,20 @@ async function boot() {
     const b = e.target.closest('[data-train]');
     if (b) orderTrains(b.dataset.train, b.dataset.mode, +b.dataset.n);
   };
+  financeTrains.onchange = (e) => {
+    if (!e.target.dataset.model) return;
+    railService.model[e.target.dataset.model] = e.target.value;
+    railService.save();
+    planEvals.clear(); // (its extensions may be on the street)
+    drawFinance();
+  };
   let liveMoney = null; // the last 24 hours, from the worker's stats
   let financeSub = 'overview'; // Overview, Fares or Fleet
   const drawFinance = () => {
     if (financeSub === 'overview') renderOverview(financeOverview, finance, liveMoney);
     if (financeSub === 'fleet') {
-      renderFleet(financeFleet, finance, fleetNeeds(readyRoutes()));
-      const html = trainsHtml(trainRows(), finance.available);
+      renderFleet(financeFleet, finance, fleetNeeds(readyRoutes()), Object.fromEntries(Object.keys(ELECTRIC).map((v) => [v, electricSwap(v)]).filter(([, x]) => x)), canBuy);
+      const html = trainsHtml(trainRows(), finance.available, railService.stored);
       if (financeTrains.drawnHtml !== html) { financeTrains.innerHTML = html; financeTrains.drawnHtml = html; }
     }
   };
@@ -3076,7 +3215,25 @@ async function boot() {
   cashBtn.onclick = () => toggleTab('finance');
   financeFleet.onclick = (e) => {
     const b = e.target.closest('[data-buy]');
-    if (b) buyBuses(b.dataset.buy, +b.dataset.n);
+    if (b) return buyBuses(b.dataset.buy, +b.dataset.n);
+    const v = e.target.closest('[data-swap]')?.dataset.swap;
+    const x = v && electricSwap(v);
+    if (!x || !confirm(`Put ${x.routes} routes on electric buses${x.n ? ` and buy ${x.n} for ${money(x.cost)}` : ''}? You keep the old buses, at ${money(ECONOMY.busYear)} a year each.`)) return;
+    if (x.n && !finance.buy(ELECTRIC[v], x.n)) return;
+    for (const r of network.routes) if (r.vehicle === v) r.vehicle = ELECTRIC[v];
+    network.save();
+    listRoutes();
+    applyNetwork();
+    showMoney();
+    drawFinance();
+  };
+  // Every route on this kind of bus made electric: {routes, n (buses to buy), cost}, or null with none.
+  const electricSwap = (v) => {
+    const routes = network.routes.filter((r) => r.vehicle === v).length;
+    if (!routes) return null;
+    const to = ELECTRIC[v];
+    const n = Math.max(0, fleetNeeds(readyRoutes().map((r) => (r.vehicle === v ? { ...r, vehicle: to } : r)))[to] - finance.fleet[to]);
+    return { routes, n, cost: n * ECONOMY.busPrice[to] };
   };
   // Winter clearing of protected bike lanes and trails (M7 stage 3): a yearly cost per km; the worker's bike times.
   financeOverview.addEventListener('click', (e) => {
@@ -3718,6 +3875,8 @@ async function boot() {
     map.setLayoutProperty('buildings-3d', 'visibility', three ? 'visible' : 'none');
     map.setLayoutProperty('building', 'visibility', three ? 'none' : 'visible');
     setDevView(map, three);
+    setDecks3D(map, three);
+    if (movers) { movers.three = three; movers.findHeights(); }
     if (three) {
       // A sky past the horizon once the camera tilts low, hazing the far ground into it.
       map.setSky({ 'sky-color': '#cfe0ea', 'horizon-color': '#f4efe6', 'fog-color': '#f4efe6', 'sky-horizon-blend': 0.6,
@@ -3835,6 +3994,7 @@ async function boot() {
       putBackup('start'); // the save loaded and the game started: a copy worth keeping
       movers = new Movers(map, m, 'station-connectors-outline');
       setUpLegend(document.getElementById('map-legend'), m.k);
+      movers.three = is3D;
       window.citydev.movers = movers;
       traffic = new Traffic(map, m.trafficEdges, 'bus-routes-casing', m.playerFrom, m.playerGeom);
       window.citydev.traffic = traffic;
@@ -3911,6 +4071,9 @@ async function boot() {
       placeReplies.delete(m.req);
     } else if (m.type === 'route') {
       editor.onRoute(m);
+    } else if (m.type === 'laneShares') {
+      for (const [id, share] of m.rows) { const q = network.get(id); if (q) q.laneShare = share; }
+      network.save();
     } else if (m.type === 'refit') {
       onRefit(m.rows);
     } else if (m.type === 'ledger') {
@@ -3972,6 +4135,8 @@ async function boot() {
       finance.save();
       faresPanel.draft = structuredClone(m.applied);
       faresPanel.draw();
+    } else if (m.type === 'lengths') {
+      movers?.setLines(m.lines);
     } else if (m.type === 'network') {
       movers?.setNetwork(m);
     } else if (m.type === 'transitWays') {

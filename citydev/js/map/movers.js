@@ -13,6 +13,8 @@
 // inside the train). Trains are drawn in their line's colour, outlined from white to red as they fill; trains are
 // large dots, streetcars small ones, buses small rounded squares.
 
+import { decksNow } from './decks.js';
+
 export const MODE_STYLE = {
   walk: ['Walking', '#9a7650'],
   bike: ['Cycling', '#3f9b5a'],
@@ -65,6 +67,8 @@ uniform highp sampler2D u_sides; // per path point: metres to the right of the p
 uniform float u_sideM; // Mercator units a metre, times how far in the sides have faded (up close)
 uniform float u_step;
 uniform vec2 u_view; // the canvas, px
+uniform highp sampler2D u_heights; // per path point: metres up (decks.js); -1 in a tunnel
+uniform float u_up; // Mercator units a metre up, in 3D
 out vec4 v_fill;
 out vec4 v_stroke;
 out float v_r;
@@ -72,6 +76,7 @@ out float v_sw;
 out float v_square;
 void main() {
   vec2 p;
+  float up = 0.0;
   float side = 0.0; // platforms to the side (a_pos.w: at the frame's start and end, packed; 0: on the line)
   vec2 along = vec2(0.0);
   if (u_onPath) {
@@ -91,6 +96,8 @@ void main() {
     vec2 a = texelFetch(u_paths, ivec2(i, row), 0).rg;
     vec2 b = texelFetch(u_paths, ivec2(i + 1, row), 0).rg;
     p = mix(a, b, clamp(m - float(i), 0.0, 1.0));
+    up = mix(texelFetch(u_heights, ivec2(i, row), 0).r, texelFetch(u_heights, ivec2(i + 1, row), 0).r, clamp(m - float(i), 0.0, 1.0));
+    up = max(up, 0.0);
     // Up close, on its own side: streetcars and LRT on the track on their right, buses on the right of the street.
     if (u_sideM > 0.0 && length(b - a) > 0.0) {
       vec2 sa = texelFetch(u_sides, ivec2(i, row), 0).rg;
@@ -109,7 +116,7 @@ void main() {
     float g = clamp((u_f - a_s0.x) / max(1e-4, a_s0.y - a_s0.x), 0.0, 1.0);
     p = mix(a_pos.xy, a_pos.zw, g) + mix(a_s0.zw, a_s1.xy, g) * u_sideM * 28.99e6;
   }
-  gl_Position = u_matrix * vec4(p, 0.0, 1.0);
+  gl_Position = u_matrix * vec4(p, up * u_up, 1.0);
   int k = int(a_kind + 0.5) % 4; // (plus 4: a vehicle going back along its path)
   float r = u_radius[k];
   float sw = u_strokeW[k];
@@ -118,7 +125,7 @@ void main() {
   v_sw = sw;
   // Beside the line by a dot and a pixel a platform, across its way on screen.
   if (side != 0.0) {
-    vec4 q = u_matrix * vec4(p + along, 0.0, 1.0);
+    vec4 q = u_matrix * vec4(p + along, up * u_up, 1.0);
     vec2 d = (q.xy / q.w - gl_Position.xy / gl_Position.w) * u_view;
     float l = length(d);
     if (l > 0.0) gl_Position.xy += vec2(-d.y, d.x) / l * side * (2.0 * v_r + 1.0) * 2.0 / u_view * gl_Position.w;
@@ -143,6 +150,161 @@ void main() {
   float outer = 1.0 - smoothstep(v_r - 0.5, v_r + 0.5, d);
   if (outer <= 0.0) discard;
   float inner = v_sw > 0.01 ? 1.0 - smoothstep(v_r - v_sw - 0.5, v_r - v_sw + 0.5, d) : 1.0;
+  vec4 c = mix(v_stroke, v_fill, inner);
+  colour = vec4(c.rgb * c.a * outer, c.a * outer);
+}`;
+
+// Up close (from SHAPE_ZOOM), each vehicle at its own length along its path: a strip bent along it, growing from the dot
+// to its real size by zoom 17.
+const SHAPE_ZOOM = 15;
+const SHAPE_SEGS = 12;
+// In 3D they stand up between zooms 16 and 17 (flat in tunnels): the same outline, with sides and a roof. Half its width and its
+// height, metres:
+const BODY = { train: [1.55, 3.7], streetcar: [1.3, 3.7], bus: [1.3, 3.2] };
+// Its points: BODY_ROWS across it (4 round each end), each twice for the roof, the left side and the right; then its two ends.
+const BODY_ROWS = 19;
+const BODY_INDEX = (() => {
+  const out = [];
+  const quad = (a) => out.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+  for (let face = 0; face < 3; face++) for (let k = 0; k + 1 < BODY_ROWS; k++) quad(2 * (face * BODY_ROWS + k));
+  quad(6 * BODY_ROWS);
+  quad(6 * BODY_ROWS + 4);
+  return Uint16Array.from(out);
+})();
+const SHAPE_VERT = `#version 300 es
+in vec4 a_pos;
+in vec4 a_s0;
+in vec4 a_s1;
+in vec4 a_s2;
+in vec4 a_s3;
+in vec4 a_s4;
+in vec4 a_s5;
+in vec4 a_s6;
+in vec4 a_s7;
+in vec4 a_s8;
+in vec4 a_s9;
+in vec4 a_fill;
+in vec4 a_stroke;
+in float a_kind;
+in float a_len; // metres
+uniform mat4 u_matrix;
+uniform float u_f;
+uniform vec4 u_radius; // px, by kind
+uniform float u_mpp; // metres a pixel
+uniform vec2 u_grow; // how far to its real length, width
+uniform float u_near; // how far onto its own track
+uniform highp sampler2D u_paths;
+uniform highp sampler2D u_sides;
+uniform highp sampler2D u_heights;
+uniform float u_step;
+uniform float u_m; // Mercator units a metre
+uniform float u_up;
+uniform vec4 u_wide; // half its width, metres, by kind
+uniform vec4 u_tall; // its height
+uniform float u_lift; // how far it stands up (0: flat)
+out vec4 v_fill;
+out vec4 v_stroke;
+out vec2 v_q; // metres along and across, from its middle
+out vec2 v_half;
+out float v_corner;
+out vec3 v_wall; // on a side: 1, how far up it, its light
+void main() {
+  vec4 sv[10] = vec4[10](a_s0, a_s1, a_s2, a_s3, a_s4, a_s5, a_s6, a_s7, a_s8, a_s9);
+  vec4 q = sv[0];
+  for (int k = 1; k < 10; k++) {
+    if (sv[k].x > 1.0 || u_f < sv[k].x) break;
+    q = sv[k];
+  }
+  float d = u_f - q.x;
+  float m0 = (q.y < 0.0 ? -1.0 - q.y : q.y) + q.z * d + q.w * d * d;
+  int kind = int(a_kind + 0.5) % 4;
+  float r = u_radius[kind] * u_mpp;
+  v_half = vec2(mix(r, max(r, 0.5 * a_len), u_grow.x), mix(r, max(u_wide[kind], 3.5 * u_mpp), u_grow.y));
+  v_half.x = max(v_half.x, v_half.y);
+  v_corner = v_half.y * (kind == 3 ? 0.4 : mix(1.0, 0.5, u_grow.y));
+  float pad = 1.5 * u_mpp;
+  float s = (float(gl_VertexID / 2) / ${SHAPE_SEGS}.0 * 2.0 - 1.0) * (v_half.x + pad);
+  float c = (gl_VertexID % 2 == 0 ? -1.0 : 1.0) * (v_half.y + pad);
+  float top = 0.0; // how far up it this point is
+  vec2 n = vec2(0.0); // the way a side faces: along, across
+  v_wall = vec3(0.0);
+  if (u_lift > 0.0) {
+    int face = gl_VertexID / ${2 * BODY_ROWS};
+    int k = (gl_VertexID % ${2 * BODY_ROWS}) / 2;
+    float j = float(gl_VertexID % 2);
+    if (face < 3) {
+      float back = k < ${BODY_ROWS >> 1} ? -1.0 : 1.0;
+      int e = min(k, ${BODY_ROWS - 1} - k);
+      float turn = float(min(e, 3)) * 0.5235988; // (round the end)
+      float x = v_half.x - v_corner;
+      s = e < 3 ? back * (x + v_corner * cos(turn)) : x * (float(k - 3) / ${BODY_ROWS - 7}.0 * 2.0 - 1.0);
+      float wide = v_half.y - v_corner + v_corner * sin(turn);
+      float across = face == 0 ? j * 2.0 - 1.0 : face == 1 ? -1.0 : 1.0;
+      c = across * wide;
+      top = face == 0 ? 1.0 : j;
+      n = vec2(back * cos(turn), across * sin(turn));
+    } else {
+      int at = gl_VertexID - ${6 * BODY_ROWS};
+      n = vec2(at < 4 ? -1.0 : 1.0, 0.0);
+      s = n.x * v_half.x;
+      c = ((at / 2) % 2 == 0 ? -1.0 : 1.0) * (v_half.y - v_corner);
+      top = j;
+    }
+    v_wall = vec3(face == 0 ? 0.0 : 1.0, top, 0.0);
+  }
+  v_q = vec2(s, c);
+  // Where on its path this part of it is (straight on past the path's ends).
+  float m = (m0 + s) / u_step;
+  int w = textureSize(u_paths, 0).x;
+  int i = clamp(int(floor(m)), 0, w - 2);
+  float f = m - float(i);
+  int row = int(a_pos.x + 0.5);
+  vec2 a = texelFetch(u_paths, ivec2(i, row), 0).rg;
+  vec2 b = texelFetch(u_paths, ivec2(i + 1, row), 0).rg;
+  vec2 u = length(b - a) > 0.0 ? normalize(b - a) : vec2(1.0, 0.0);
+  vec2 sd = mix(texelFetch(u_sides, ivec2(i, row), 0).rg, texelFetch(u_sides, ivec2(i + 1, row), 0).rg, clamp(f, 0.0, 1.0));
+  float lat = (a_kind > 3.5 ? sd.g : sd.r) * u_near;
+  if (a_pos.w > 0.5) { // (at a terminal: the platform's track, left or right of the line)
+    float hi = floor(a_pos.w / 4096.0);
+    float side = mix(hi - 2048.0, a_pos.w - hi * 4096.0 - 2048.0, u_f) / 1000.0;
+    float at = min(1.0, 2.0 * abs(side));
+    lat = mix(lat - side * 2.0 * r, mix(lat, side < 0.0 ? sd.r : sd.g, at), u_near);
+  }
+  vec2 p = mix(a, b, f) + vec2(-u.y, u.x) * (lat + c) * u_m;
+  float up = mix(texelFetch(u_heights, ivec2(i, row), 0).r, texelFetch(u_heights, ivec2(i + 1, row), 0).r, clamp(f, 0.0, 1.0));
+  // (about as tall for its width as it really is; into the ground at a tunnel's mouth)
+  float tall = u_tall[kind] * min(2.0, v_half.y / u_wide[kind]) * u_lift * clamp(up + 1.0, 0.0, 1.0);
+  gl_Position = u_matrix * vec4(p, (max(up, 0.0) + top * tall) * u_up, 1.0);
+  gl_Position.z -= float(gl_InstanceID % 32) * 2e-6 * gl_Position.w; // (two in one place, as GO trains at Union: one in front)
+  v_wall.z = 0.72 + 0.16 * dot(u * n.x + vec2(-u.y, u.x) * n.y, vec2(-0.6, -0.8)); // (lit from the north-west, as the decks' shadows)
+  v_fill = a_fill;
+  v_stroke = a_stroke;
+}`;
+const SHAPE_FRAG = `#version 300 es
+precision highp float;
+in vec4 v_fill;
+in vec4 v_stroke;
+in vec2 v_q;
+in vec2 v_half;
+in float v_corner;
+in vec3 v_wall;
+uniform float u_sw; // the outline, metres
+uniform float u_lift;
+out vec4 colour;
+void main() {
+  if (v_wall.x > 0.5) { // a side, with its windows
+    float w = max(1e-3, fwidth(v_wall.y));
+    float glass = smoothstep(-0.5 * w, 0.5 * w, v_wall.y - 0.48) * (1.0 - smoothstep(-0.5 * w, 0.5 * w, v_wall.y - 0.8));
+    vec3 c = mix(v_fill.rgb * v_wall.z, vec3(0.1, 0.13, 0.16), 0.75 * glass);
+    colour = vec4(c * v_fill.a, v_fill.a);
+    return;
+  }
+  vec2 e = abs(v_q) - (v_half - v_corner);
+  float d = length(max(e, 0.0)) + min(max(e.x, e.y), 0.0) - v_corner;
+  float w = max(1e-3, fwidth(d));
+  float outer = u_lift > 0.0 ? 1.0 : 1.0 - smoothstep(-0.5 * w, 0.5 * w, d); // (a roof ends where its sides begin)
+  if (outer <= 0.0) discard;
+  float inner = 1.0 - smoothstep(-0.5 * w, 0.5 * w, d + u_sw);
   vec4 c = mix(v_stroke, v_fill, inner);
   colour = vec4(c.rgb * c.a * outer, c.a * outer);
 }`;
@@ -294,7 +456,19 @@ export class Movers {
       sideM: gl.getUniformLocation(this.program, 'u_sideM'),
       step: gl.getUniformLocation(this.program, 'u_step'),
       view: gl.getUniformLocation(this.program, 'u_view'),
+      heights: gl.getUniformLocation(this.program, 'u_heights'),
+      up: gl.getUniformLocation(this.program, 'u_up'),
     };
+    this.shapeProgram = program(gl, SHAPE_VERT, SHAPE_FRAG);
+    this.vloc = { stops: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => gl.getAttribLocation(this.shapeProgram, `a_s${k}`)) };
+    for (const a of ['pos', 'fill', 'stroke', 'kind', 'len']) this.vloc[a] = gl.getAttribLocation(this.shapeProgram, `a_${a}`);
+    for (const u of ['matrix', 'f', 'radius', 'mpp', 'grow', 'near', 'paths', 'sides', 'heights', 'step', 'm', 'up', 'sw', 'wide', 'tall', 'lift']) this.vloc[u] = gl.getUniformLocation(this.shapeProgram, `u_${u}`);
+    this.lenBuf = gl.createBuffer();
+    this.bodyIndex = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.bodyIndex);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, BODY_INDEX, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    this.three = false; // 3D: vehicles up on their decks
     // Service paths, one row each: points every `pathStep` metres.
     this.pathStep = ready.pathStep;
     this.pathWidth = ready.pathWidth;
@@ -312,6 +486,9 @@ export class Movers {
     gl.bindTexture(gl.TEXTURE_2D, this.sideTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, ready.pathWidth, ready.pathRows, 0, gl.RG, gl.FLOAT, ready.sides);
     nearest();
+    this.heightTex = gl.createTexture();
+    this.heightRows = ready.pathRows;
+    this.clearHeights();
     for (const k of ['people', 'trains']) {
       this.sets[k] = { n: 0, pos: gl.createBuffer(), colour: gl.createBuffer(), kind: gl.createBuffer() };
     }
@@ -358,6 +535,8 @@ export class Movers {
 
   setLines(lines) {
     this.lineRGB = lines.map((l) => hex(l.colour));
+    this.lineIds = lines.map((l) => l.id);
+    this.lineLen = Float32Array.from(lines, (l) => l.lengthM);
     this.lineKind = Uint8Array.from(lines, (l) => (l.mode === 'bus' ? 3 : l.mode === 'streetcar' ? 2 : 1));
   }
 
@@ -373,12 +552,55 @@ export class Movers {
     sides.set(this.sideData.subarray(0, Math.min(this.sideData.length, sides.length)));
     m.rows.forEach((row, i) => sides.set(m.sides.subarray(i * w, (i + 1) * w), row * w));
     this.sideData = sides;
+    this.heightRows = m.pathRows;
+    this.clearHeights();
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.pathTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, this.pathWidth, m.pathRows, 0, gl.RG, gl.FLOAT, data);
     gl.bindTexture(gl.TEXTURE_2D, this.sideTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, this.pathWidth, m.pathRows, 0, gl.RG, gl.FLOAT, sides);
     this.draw();
+  }
+
+  // How high the lines run (decks.js), looked up the first time a service's vehicles are drawn in 3D.
+  clearHeights() {
+    this.heights = new Float32Array(this.pathWidth * this.heightRows);
+    this.heightsOf = new Set(); // the rows worked out
+    this.sendHeights();
+  }
+
+  sendHeights() {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.heightTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, this.pathWidth, this.heightRows, 0, gl.RED, gl.FLOAT, this.heights);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+      [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  }
+
+  findHeights() {
+    const t = this.trains;
+    if (!this.three || !t) return;
+    const D = decksNow();
+    if (D !== this.decks) { this.decks = D; this.clearHeights(); }
+    let more = false;
+    for (let i = 0; i < t.n; i++) {
+      const row = t.pos[VEHICLE_FLOATS * i];
+      if (this.lineKind[t.lines[i]] !== 1 || this.heightsOf.has(row)) continue;
+      this.heightsOf.add(row);
+      const id = this.lineIds[t.lines[i]];
+      const [ax, ay] = this.anchor;
+      let off = 0;
+      let last = 0;
+      for (let k = 0; k < this.pathWidth && off < 3; k++) {
+        const o = 2 * (row * this.pathWidth + k);
+        const y = ay + this.pathData[o + 1];
+        const a = D.at(id, (ax + this.pathData[o]) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180) / Math.PI);
+        if (a) { off = 0; last = a.grade === 'tunnel' ? -1 : a.h; } else off++; // (past its end: as at its end)
+        this.heights[row * this.pathWidth + k] = last;
+        if (last) more = true;
+      }
+    }
+    if (more) this.sendHeights();
   }
 
   setSpeed(speed) {
@@ -442,7 +664,10 @@ export class Movers {
       tk[i] = this.lineKind[t.lines[i]] + 4 * (t.dirs?.[i] ?? 0);
     }
     this.upload('trains', t.n, t.pos, tc, tk);
+    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.lenBuf);
+    this.gl.bufferData(this.gl.ARRAY_BUFFER, Float32Array.from({ length: t.n }, (_, i) => this.lineLen[t.lines[i]]), this.gl.DYNAMIC_DRAW);
     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
+    this.findHeights();
   }
 
   // The vehicle whose panel is open (its number; 0: none), outlined.
@@ -482,12 +707,85 @@ export class Movers {
         x += (-dy / dl) * side;
         y += (dx / dl) * side;
       }
-      const p = this.map.project(new maplibregl.MercatorCoordinate(x, y).toLngLat());
+      const h = this.heights[row * W + j] + (this.heights[row * W + j + 1] - this.heights[row * W + j]) * f;
+      const body = h < 0 ? 0 : 0.5 * BODY.train[1] * ease(z - 16); // (half way up it)
+      const up = this.upOf(z) * (Math.max(0, h) + body);
+      const p = this.screen(x, y, up);
       const r = ramp(SIZE[['person', 'train', 'streetcar', 'bus'][this.lineKind[t.lines[i]]]], z) + 4;
-      const d = Math.hypot(p.x - point.x, p.y - point.y);
+      let d = Math.hypot(p[0] - point.x, p[1] - point.y);
+      if (z > SHAPE_ZOOM && dl && d > r) { // (anywhere along it)
+        const half = (0.5 * this.lineLen[t.lines[i]] * ease(z - SHAPE_ZOOM)) / 28.99e6 / dl;
+        const e = [-half, half].map((h) => this.screen(x + dx * h, y + dy * h, up));
+        const [vx, vy] = [e[1][0] - e[0][0], e[1][1] - e[0][1]];
+        const g = Math.min(1, Math.max(0, ((point.x - e[0][0]) * vx + (point.y - e[0][1]) * vy) / (vx * vx + vy * vy || 1)));
+        d = Math.hypot(e[0][0] + vx * g - point.x, e[0][1] + vy * g - point.y);
+      }
       if (d <= r && d < bestD) { best = t.ids[i]; bestD = d; }
     }
     return best;
+  }
+
+  // Where a Mercator point `up` (Mercator units) off the ground is on screen, CSS px.
+  screen(x, y, up) {
+    const M = this.matrix;
+    const at = (r) => M[r] * x + M[4 + r] * y + M[8 + r] * up + M[12 + r];
+    const c = this.map.getCanvas();
+    const w = at(3);
+    return w > 0 ? [((at(0) / w + 1) / 2) * c.clientWidth, ((1 - at(1) / w) / 2) * c.clientHeight] : [-1e6, -1e6];
+  }
+
+  // Mercator units a metre up: 0 on the flat map, coming in with the decks in 3D.
+  upOf(z) {
+    return this.three ? Math.min(1, Math.max(0, z - 13)) / 28.99e6 : 0;
+  }
+
+  // The vehicles up close, at their own lengths.
+  drawShapes(u, z, dpr, f) {
+    const gl = this.gl;
+    const L = this.vloc;
+    const s = this.sets.trains;
+    const mpp = 28.99e6 / (512 * 2 ** z * dpr);
+    gl.useProgram(this.shapeProgram);
+    gl.uniformMatrix4fv(L.matrix, false, u);
+    gl.uniform1f(L.f, f);
+    const sw = ramp(SIZE.trainStroke, z) * dpr;
+    gl.uniform4f(L.radius, 0, ...['train', 'streetcar', 'bus'].map((k) => ramp(SIZE[k], z) * dpr + sw));
+    gl.uniform1f(L.mpp, mpp);
+    const wide = ease(z - 16);
+    gl.uniform2f(L.grow, ease(z - SHAPE_ZOOM), wide);
+    gl.uniform1f(L.near, ease(z - 15.5));
+    gl.uniform1f(L.sw, (sw - 0.6 * dpr * wide) * mpp);
+    gl.uniform1i(L.paths, 0);
+    gl.uniform1i(L.sides, 1);
+    gl.uniform1i(L.heights, 2);
+    gl.uniform1f(L.step, this.pathStep);
+    gl.uniform1f(L.m, 1 / 28.99e6);
+    gl.uniform1f(L.up, this.upOf(z));
+    for (const [l, k] of [[L.wide, 0], [L.tall, 1]]) gl.uniform4f(l, 1, BODY.train[k], BODY.streetcar[k], BODY.bus[k]);
+    const lift = this.three ? wide : 0;
+    gl.uniform1f(L.lift, lift);
+    const attr = (l, buf, n, type, norm, stride, at) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(l);
+      gl.vertexAttribPointer(l, n, type, norm, stride, at);
+      gl.vertexAttribDivisor(l, 1);
+    };
+    attr(L.pos, s.pos, 4, gl.FLOAT, false, 4 * VEHICLE_FLOATS, 0);
+    L.stops.forEach((l, k) => attr(l, s.pos, 4, gl.FLOAT, false, 4 * VEHICLE_FLOATS, 16 * (k + 1)));
+    attr(L.fill, s.colour, 4, gl.UNSIGNED_BYTE, true, 8, 0);
+    attr(L.stroke, s.colour, 4, gl.UNSIGNED_BYTE, true, 8, 4);
+    attr(L.kind, s.kind, 1, gl.UNSIGNED_BYTE, false, 1, 0);
+    attr(L.len, this.lenBuf, 1, gl.FLOAT, false, 4, 0);
+    if (lift) {
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.bodyIndex);
+      gl.drawElementsInstanced(gl.TRIANGLES, BODY_INDEX.length, gl.UNSIGNED_SHORT, 0, s.n);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+      gl.disable(gl.DEPTH_TEST);
+    } else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * (SHAPE_SEGS + 1), s.n);
+    for (const l of [L.pos, ...L.stops, L.fill, L.stroke, L.kind, L.len]) { gl.vertexAttribDivisor(l, 0); gl.disableVertexAttribArray(l); }
   }
 
   // New stops made in this frame by buses and streetcars: a pulse each, timed to when the drawn vehicle pulls in.
@@ -615,6 +913,10 @@ export class Movers {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.sideTex);
     gl.uniform1i(this.loc.sides, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.heightTex);
+    gl.uniform1i(this.loc.heights, 2);
+    gl.uniform1f(this.loc.up, this.upOf(z));
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1f(this.loc.sideM, sideFade(z));
     gl.uniform1f(this.loc.step, this.pathStep);
@@ -627,6 +929,7 @@ export class Movers {
     for (const key of ['people', 'trains']) {
       const s = this.sets[key];
       if (!s.n) continue;
+      if (key === 'trains' && z >= SHAPE_ZOOM) { this.drawShapes(u, z, dpr, f); continue; }
       gl.uniform1i(this.loc.onPath, key === 'trains' ? 1 : 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, s.pos);
       gl.enableVertexAttribArray(this.loc.pos);
@@ -656,10 +959,8 @@ export class Movers {
 
 // Vehicles move onto their own side (sides, worker.js servicePaths) as the lanes and tracks come in (lanes.js): Mercator
 // units a metre, times how far in.
-function sideFade(z) {
-  const f = Math.min(1, Math.max(0, z - 15.5));
-  return (f * f * (3 - 2 * f)) / 28.99e6;
-}
+const ease = (x) => { const f = Math.min(1, Math.max(0, x)); return f * f * (3 - 2 * f); };
+const sideFade = (z) => ease(z - 15.5) / 28.99e6;
 
 export function program(gl, vs, fs) {
   const p = gl.createProgram();

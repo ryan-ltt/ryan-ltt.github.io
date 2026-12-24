@@ -360,6 +360,7 @@ export function evaluatePlan(plan, ctx) {
     cost.stations += base * f;
     cost.premium += base * (f - 1);
   }
+  if (plan.extend && res.km.surface > 0 && ctx.offStreet?.(plan.extend.line)) problems.push('Light metro trains can’t run on the street');
   const portals = res.portalsAt.length;
   cost.portals = portals * M.portal;
   cost.total = cost.track.surface + cost.track.elevated + cost.track.tunnel + cost.stations + cost.portals;

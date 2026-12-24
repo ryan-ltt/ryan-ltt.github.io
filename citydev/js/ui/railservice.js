@@ -2,15 +2,15 @@
 // of every line (Finance → Fleet).
 
 import { money } from '../game/finance.js';
-import { KINDS, RAIL_HEADWAYS, TRAINS } from '../game/railservice.js';
+import { KINDS, MODELS, RAIL_HEADWAYS, TRAINS } from '../game/railservice.js';
 import { SERVICE_PERIODS } from '../sim/transit.js';
 
 const KIND_LABEL = { weekday: 'Weekday', saturday: 'Sat', sunday: 'Sun' };
 
 // The Timetable section, appended to a line's panel. info: {headways (as shown), custom (set by the player),
 // cap (trains an hour the track allows), need ({by, max, runMin}), owned, onOrder, scale (or null); a streetcar
-// line: pool ({lines, need, owned, onOrder}) in place of owned and onOrder};
-// on: {set(headways), reset() (city lines), finance()}.
+// line: pool ({lines, need, owned, onOrder}) in place of owned and onOrder; switching, street};
+// on: {set(headways), reset() (city lines), finance(), choices (main.js modelChoices), switchTo(code), available() → dollars}.
 export function timetableSection(panel, info, on) {
   const el = document.createElement('div');
   el.className = 'rail-timetable';
@@ -38,15 +38,16 @@ export function timetableSection(panel, info, on) {
       about ${Math.round(info.cityMin)} min of it).${info.extraTrips ? ` Yours: ${Math.round(info.extraTrips)} more trips a weekday, about ${money(info.weekdayCost)} a weekday in the books.` : ''}</div>
     <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Metrolinx’s timetable</button>' : ''}</div>`
     : `<div class="note">Minutes between ${info.surface ? 'vehicles' : 'trains'}. ${info.surface ? `On the street it can run ${info.cap} an hour (every ${+minH.toFixed(1)} min)`
-      : `The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.cap < 40 ? '; four tracks the whole way allow twice as many' : ''}`}.
+      : `The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.street ? `, held by ${info.street.km.toFixed(1)} km at street level${info.street.at ? ` (${info.street.at})` : ''}` : info.cap < 40 ? '; four tracks the whole way allow twice as many' : ''}`}.
       ${info.custom ? '' : 'This is today’s service.'} End to end about ${Math.round(info.need.runMin)} min.</div>
     <div class="note${short ? ' warn' : ''}">${shared
-      ? `Streetcars: this line needs ${info.need.max} at the busiest time. All ${info.pool.lines.length} streetcar lines share one fleet: together they need ${fleet.need.max}, you own ${fleet.owned}${fleet.onOrder ? `, ${fleet.onOrder} on order` : ''}.
+      ? `Streetcars: this line needs ${info.need.max} at the busiest time. ${info.pool.lines.length > 1 ? `The ${info.pool.lines.length} lines with cars this long share them: together they need ${fleet.need.max}, you` : 'You'} own ${fleet.owned}${fleet.onOrder ? `, ${fleet.onOrder} on order` : ''}.
       ${short ? 'Short of streetcars, every streetcar line runs the same share of its timetable.' : ''}`
       : `${info.surface ? 'Vehicles' : 'Trains'}: needs ${info.need.max} at the busiest time, owns ${fleet.owned}${fleet.onOrder ? `, ${fleet.onOrder} on order` : ''}.
       ${short ? 'Short of vehicles, it runs less often than this timetable.' : ''}`}</div>
-    <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Today’s service</button>' : ''}
-      <button data-act="trains"${short ? ' class="primary"' : ''}>Order ${info.surface ? 'vehicles' : 'trains'}</button></div>`}`;
+        <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Today’s service</button>' : ''}
+      <button data-act="trains"${short ? ' class="primary"' : ''}>Order ${info.surface ? 'vehicles' : 'trains'}</button></div>
+    ${modelsHtml(info, on)}`}`;
   el.querySelectorAll('select').forEach((s) => {
     s.onchange = () => {
       const h = structuredClone(info.headways);
@@ -56,29 +57,48 @@ export function timetableSection(panel, info, on) {
   });
   el.querySelector('[data-act="reset"]')?.addEventListener('click', on.reset);
   el.querySelector('[data-act="trains"]')?.addEventListener('click', on.finance);
+  el.querySelectorAll('[data-switch]').forEach((b) => { b.onclick = () => on.switchTo(b.dataset.switch); });
   const actions = panel.querySelector(':scope > .actions');
   panel.insertBefore(el, actions);
 }
 
+const every = (cap) => `every ${+(60 / cap).toFixed(1)} min`;
+// The other trains a line could run: what they are, what they cost, or what they wait for.
+function modelsHtml({ switching: w, cap, surface }, on) {
+  const head = `<div class="section">Change ${surface ? 'streetcars' : 'trains'}</div>`;
+  const M = w && (MODELS[w.code] ?? TRAINS[w.code]);
+  if (w) return `${head}<div class="note">${M.name} arrive in ${w.days} day${w.days > 1 ? 's' : ''}: ${M.capacity.toLocaleString('en-CA')} riders each.</div>`;
+  if (!on.choices?.length) return '';
+  return `${head}${on.choices.map((c) => `<div class="fleet-row">
+    <div><b>${c.m.name}</b><span class="soft">${c.m.capacity.toLocaleString('en-CA')} riders${c.cap !== cap ? ` · up to ${every(c.cap)}` : ''} · $${c.m.hourly.toLocaleString('en-CA')}/h each</span></div>
+    <div class="fleet-buy"><button data-switch="${c.code}"${c.wait || c.cost > on.available() ? ' disabled' : ''}
+      title="${c.title ?? (c.up ? `More cars for all ${c.n} trains` : `${c.n} trains${c.stored ? `, ${c.stored} from storage` : ''}; the old ones go into storage`)}. ${c.days} days">${c.cost ? money(c.cost) : 'Move here'}</button></div>
+    ${c.wait ? `<div class="soft wait">${c.wait}</div>` : ''}</div>`).join('')}`;
+}
+
 // Finance → Fleet: each subway and LRT line's trains, with orders. rows: [{id, chip, name, mode, owned, onOrder,
-// need, later (being built: needed once it opens)}].
-export function trainsHtml(rows, available) {
+// need, train (its model, else TRAINS'), cost(n) → dollars (storage first), models ([code, name, chosen]: to pick from), later (being
+// built: needed once it opens)}]; stored: {model: trains}.
+export function trainsHtml(rows, available, stored = {}) {
   return `<div class="section">Trains</div>
     ${rows.map((r) => {
-      const t = TRAINS[r.mode];
+      const t = r.train ?? TRAINS[r.mode];
+      const cost = r.cost ?? ((n) => n * t.price);
       const short = Math.max(0, r.need - r.owned - r.onOrder);
+      const plus = (n) => `<button data-train="${r.id}" data-mode="${r.mode}" data-n="${n}"${cost(n) > available ? ' disabled' : ''} title="${cost(n) ? money(cost(n)) : 'From storage'}">+${n}</button>`;
       return `<div class="fleet-row">
-        <div>${r.chip} <b>${r.name}</b><span class="soft">${t.label} · ${t.capacity} riders · ${money(t.price)} each</span></div>
+        <div>${r.chip} <b>${r.name}</b>${r.models ? ` <select data-model="${r.id}" aria-label="Trains">${r.models.map(([k, n, on]) => `<option value="${k}"${on ? ' selected' : ''}>${n}</option>`).join('')}</select>` : ''}<span class="soft">${t.label} · ${t.capacity.toLocaleString('en-CA')} riders · ${money(t.price)} each</span></div>
         <div class="fleet-count ${r.need > r.owned && !r.later ? 'neg' : ''}">own ${r.owned}${r.onOrder ? ` (+${r.onOrder})` : ''} · need ${r.need}${r.later ? ' once open' : ''}</div>
         <div class="fleet-buy">
-          ${short ? `<button data-train="${r.id}" data-mode="${r.mode}" data-n="${short}" class="primary"${short * t.price > available ? ' disabled' : ''}>Order ${short} · ${money(short * t.price)}</button>` : ''}
-          <button data-train="${r.id}" data-mode="${r.mode}" data-n="1"${t.price > available ? ' disabled' : ''}>+1</button>
-          <button data-train="${r.id}" data-mode="${r.mode}" data-n="5"${5 * t.price > available ? ' disabled' : ''}>+5</button>
+          ${short ? `<button data-train="${r.id}" data-mode="${r.mode}" data-n="${short}" class="primary"${cost(short) > available ? ' disabled' : ''}>${cost(short) ? `Order ${short} · ${money(cost(short))}` : `Move ${short} from storage`}</button>` : ''}
+          ${plus(1)}${plus(5)}
         </div>
       </div>`;
     }).join('')}
+    ${Object.keys(stored).length ? `<div class="section">In storage</div>${Object.entries(stored).map(([k, n]) => `<div class="fleet-row" title="Orders take these first, at no cost. To move them to a line with other trains, open the line">
+      <div><b>${MODELS[k].label[0].toUpperCase()}${MODELS[k].label.slice(1)}</b><span class="soft">${MODELS[k].capacity.toLocaleString('en-CA')} riders</span></div><div class="fleet-count">${n}</div></div>`).join('')}` : ''}
     <p class="fin-note">Trains are paid when ordered and arrive after ${TRAINS.leadDays} days (about two seasons). A line
       short of trains runs less often. The city's lines came with the trains they need for today's service. Lines being
-      built are listed too, so their trains can arrive by the time they open. Streetcars
-      are one fleet: any of them runs on any streetcar line.</p>`;
+      built are listed too, so their trains can arrive by the time they open. Streetcar
+      lines share their streetcars: a fleet of each length.</p>`;
 }

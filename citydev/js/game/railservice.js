@@ -15,17 +15,55 @@ import { LAYOVER_MIN, MODE, PADDING, SERVICE_PERIODS } from '../sim/transit.js';
 
 const KEY = 'citydev.railservice.v1';
 export const KINDS = ['weekday', 'saturday', 'sunday'];
+// Vehicles by the line's kind: how long an order takes, and the surface lines' (subway and LRT trains: MODELS).
 export const TRAINS = {
   leadDays: 14, // about two seasons
-  subway: { price: 30e6, capacity: 1100, label: '6-car subway train' },
-  lrt: { price: 10e6, capacity: 260, label: 'LRT train' },
+  moveDays: 2, // trains moved from storage
   // The city's surface lines (feedback after M6): more cars for a streetcar line, or buses where buses run it.
-  streetcar: { price: 10e6, capacity: 130, label: 'streetcar' },
-  surfaceBus: { price: 1.0e6, capacity: 51, label: '12 m bus' },
+  // (streetcar and streetcar45: a line's choice, one fleet each)
+  streetcar: { price: 10e6, capacity: 130, lengthM: 30, label: '30 m streetcar', name: '30 m streetcars', hourly: 300 },
+  streetcar45: { price: 14e6, capacity: 195, lengthM: 45, label: '45 m streetcar', name: '45 m streetcars', hourly: 350 },
+  surfaceBus: { price: 1.0e6, capacity: 51, lengthM: 12, label: '12 m bus' },
 };
+// Subway and LRT trains (M8): a line runs one model. hourly: running cost of a train-hour; lengthM: against the platforms (PLATFORM);
+// longer: the same train with more cars, for `extra` dollars each; sold: offered to any line of its kind (the others only move
+// from storage); driverless: TRACK_LIMIT.driverless trains an hour; high: needs its own platforms and no track on the street.
+export const MODELS = {
+  TR6: { mode: 'subway', name: '6-car trains', label: '6-car subway train', capacity: 1100, price: 30e6, hourly: 1800, lengthM: 138, sold: true },
+  T1_6: { mode: 'subway', name: '6-car trains (older)', label: '6-car subway train (older fleet)', capacity: 1000, price: 30e6, hourly: 1800, lengthM: 138 },
+  TR4: { mode: 'subway', name: '4-car trains', label: '4-car subway train', capacity: 740, price: 20e6, hourly: 1450, lengthM: 92, longer: 'TR6', extra: 10e6 },
+  DLS: { mode: 'subway', name: 'Driverless trains', label: 'driverless subway train', capacity: 1100, price: 40e6, hourly: 1300, lengthM: 138, sold: true, driverless: true },
+  LFLRV: { mode: 'lrt', name: '2-car trains', label: '2-car LRT train', capacity: 260, price: 10e6, hourly: 700, lengthM: 60, longer: 'LFLRV3', extra: 5e6 },
+  LFLRV3: { mode: 'lrt', name: '3-car trains', label: '3-car LRT train', capacity: 390, price: 15e6, hourly: 875, lengthM: 90, sold: true },
+  LRV48: { mode: 'lrt', name: '48 m trains', label: '48 m LRT vehicle', capacity: 174, price: 10e6, hourly: 700, lengthM: 48, longer: 'LRV96', extra: 10e6 },
+  LRV96: { mode: 'lrt', name: 'Coupled pairs', label: '96 m LRT train', capacity: 348, price: 20e6, hourly: 1050, lengthM: 96 },
+  LMT: { mode: 'lrt', name: 'Driverless light metro trains', label: 'light metro train', capacity: 672, price: 20e6, hourly: 800, lengthM: 85, sold: true, driverless: true, high: true },
+};
+export const DEFAULT_MODEL = { subway: 'TR6', lrt: 'LFLRV' }; // a new line's, and a converted one's
+const DRIVERLESS_TIME = 0.95; // × the time between stations
+const PLATFORM = { TR4: 100, LRV48: 50 }; // metres, by the train a city line came with; every other takes the longest
+const vehicleOf = (code) => ({ code, label: MODELS[code].label, capacity: MODELS[code].capacity, lengthM: MODELS[code].lengthM });
+// A line's run with the trains it has.
+export function withModel(run, code) {
+  const m = MODELS[code];
+  return { ...run, vehicle: vehicleOf(code), ...(m.driverless ? { legMin: run.legMin.map((x) => x * DRIVERLESS_TIME) } : {}), ...(m.high ? { street: null } : {}) };
+}
+// The stations of a city line whose platforms are too short for a train of lengthM: not lengthened, and not rebuilt since at another
+// grade (new and rebuilt stations are made long enough).
+export function shortPlatforms(line, arr, st, lengthM = Infinity) {
+  if (lengthM <= (PLATFORM[line.vehicle?.code] ?? Infinity) || (st?.mode && st.mode !== line.mode)) return [];
+  const at = (track, m) => new Set(track.flatMap((s) => s.grades).filter(([a, b]) => m + 5 > a && m - 5 < b).map((g) => g[2]));
+  const now = asBuiltTrack(arr, st);
+  return line.services[0].stops.filter(([id, m]) => {
+    if (st?.closed.includes(id) || st?.platforms.includes(id)) return false;
+    const was = at(arr, m);
+    return [...at(now, m)].some((g) => was.has(g));
+  }).map(([id]) => id);
+}
+
 export const SURFACE_LIMIT = 20; // vehicles an hour a surface line can run on its street (every 3 min)
 // Trains an hour double track allows; four tracks the whole way allow twice as many.
-export const TRACK_LIMIT = { subway: 30, lrtStreet: 20, lrt: 30, regional: 12 }; // GO: shared with freight and other GO lines
+export const TRACK_LIMIT = { subway: 30, lrtStreet: 20, lrt: 30, driverless: 40, regional: 12 }; // GO: shared with freight and other GO lines
 export const RAIL_HEADWAYS = [0, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30];
 // A new line's first timetable (night, morning rush, midday, evening rush, evening).
 export const NEW_LINE_HEADWAYS = {
@@ -113,11 +151,11 @@ export function asBuiltTrack(arr, st) {
 }
 
 // Trains an hour the track allows: the tightest stretch.
-export function trackLimit(mode, stretches) {
+export function trackLimit(mode, stretches, driverless = false) {
   let cap = Infinity;
   for (const s of stretches) {
     const street = mode === 'lrt' && s.grades.some(([, , g]) => g === 'surface');
-    const c = (mode === 'subway' || mode === 'regional' ? TRACK_LIMIT[mode] : street ? TRACK_LIMIT.lrtStreet : TRACK_LIMIT.lrt) * (s.tracks >= 4 ? 2 : 1);
+    const c = (driverless ? TRACK_LIMIT.driverless : mode === 'subway' || mode === 'regional' ? TRACK_LIMIT[mode] : street ? TRACK_LIMIT.lrtStreet : TRACK_LIMIT.lrt) * (s.tracks >= 4 ? 2 : 1);
     cap = Math.min(cap, c);
   }
   return Number.isFinite(cap) ? cap : TRACK_LIMIT[mode] ?? 30;
@@ -160,7 +198,7 @@ export function cityLine(line, arr, st, exts = []) {
     return over.length > 0 && over.every((g) => g[2] === 'surface');
   };
   const street = mode === 'lrt' ? stops.slice(1).map(surface) : null;
-  const vehicle = mode === line.mode ? line.vehicle : { code: mode, label: TRAINS[mode].label, capacity: TRAINS[mode].capacity };
+  const vehicle = mode === line.mode ? line.vehicle : vehicleOf(DEFAULT_MODEL[mode]);
   return withExts({ mode, vehicle, path: sv.path, stops, legMin, street, stopDefs, offset: 0, built }, exts);
 }
 
@@ -244,7 +282,7 @@ export function newLine(plan, ev, to) {
   const len = cumOf(path).at(-1) || 1;
   const scale = len / (cut.m || 1);
   return {
-    mode: plan.mode, vehicle: { code: plan.mode, label: TRAINS[plan.mode].label, capacity: TRAINS[plan.mode].capacity },
+    mode: plan.mode, vehicle: plan.mode === 'streetcar' ? { code: 'streetcar', label: TRAINS.streetcar.label, capacity: TRAINS.streetcar.capacity } : vehicleOf(DEFAULT_MODEL[plan.mode]),
     path, stops: sts.map((s, k) => [`${plan.id}:${k}`, Math.round(s.m * scale)]),
     legMin: sts.slice(1).map((s, k) => (s.t - sts[k].t) / 60),
     stopDefs: sts.map((s, k) => ({ id: `${plan.id}:${k}`, name: s.name, lon: s.lon, lat: s.lat })), offset: 0,
@@ -361,18 +399,24 @@ export class RailService {
     this.lines = {}; // city line id → its finished changes {regrades, quad, added, closed, mode, platforms}
     this.timetables = {}; // line id (or a new line's plan id) → headways {kind: [per period]}
     this.bought = {}; // `${id}:${mode}` → trains bought for that line, beyond what a city line had (surface vehicles: pooled)
-    this.orders = []; // [{line, mode, n, days}] trains on order, days to delivery
+    this.orders = []; // [{line, mode, n, days, code}] trains on order, days to delivery (code: subway and LRT trains' model)
+    this.model = {}; // line id → the model it runs, once it isn't the one it came with
+    this.switching = {}; // line id → {code, n, days, up}: the trains it changes to (up: its own, with more cars)
+    this.stored = {}; // model → trains in storage
+    this.high = {}; // station id → true: it has light metro platforms
     this.joined = {}; // station id → the station it was joined to as one interchange (main.js join)
     try {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null');
-      if (s) Object.assign(this, { lines: s.lines ?? {}, timetables: s.timetables ?? {}, bought: s.bought ?? {}, orders: s.orders ?? [], joined: s.joined ?? {} });
+      if (s) Object.assign(this, { lines: s.lines ?? {}, timetables: s.timetables ?? {}, bought: s.bought ?? {}, orders: s.orders ?? [], joined: s.joined ?? {}, model: s.model ?? {},
+        switching: s.switching ?? {}, stored: s.stored ?? {}, high: s.high ?? {} });
     } catch (e) {
       console.warn('Could not read the saved rail service', e);
     }
   }
 
   save() {
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders, joined: this.joined }));
+    localStorage.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders, joined: this.joined, model: this.model,
+      switching: this.switching, stored: this.stored, high: this.high }));
   }
 
   st(id) {
@@ -413,22 +457,107 @@ export class RailService {
 
   pooledOnOrder(mode) { return this.orders.filter((o) => o.mode === mode).reduce((t, o) => t + o.n, 0); }
 
-  order(id, mode, n) {
-    this.orders.push({ line: id, mode, n, days: TRAINS.leadDays });
+  // The model a line runs. vehicle: the one it came with; mode: as it runs now.
+  codeOf(id, vehicle, mode) {
+    const m = this.model[id];
+    return m && MODELS[m].mode === mode ? m : MODELS[vehicle?.code]?.mode === mode ? vehicle.code : DEFAULT_MODEL[mode];
+  }
+
+  // Whether a line's trains (or those on their way) keep it off the street.
+  offStreet(id) { return !!MODELS[this.switching[id]?.code ?? this.model[id]]?.high; }
+
+  // What n trains of a model take: from storage first, then stored ones with fewer cars, then new.
+  quote(code, n) {
+    const stored = Math.min(n, this.stored[code] ?? 0);
+    const small = Object.keys(MODELS).find((k) => MODELS[k].longer === code);
+    const grown = small ? Math.min(n - stored, this.stored[small] ?? 0) : 0;
+    const buy = n - stored - grown;
+    return { code, n, stored, small, grown, buy, cost: grown * (MODELS[small]?.extra ?? 0) + buy * MODELS[code].price, days: grown + buy ? TRAINS.leadDays : TRAINS.moveDays };
+  }
+
+  store(code, n) {
+    this.stored[code] = (this.stored[code] ?? 0) + n;
+    if (this.stored[code] <= 0) delete this.stored[code];
+  }
+
+  // The trains of a quote, taken out of storage.
+  take(q) {
+    if (q.stored) this.store(q.code, -q.stored);
+    if (q.grown) this.store(q.small, -q.grown);
+  }
+
+  // Trains for a line: n of a model (subway and LRT), or n surface vehicles.
+  order(id, mode, n, code = null) {
+    if (!code) this.orders.push({ line: id, mode, n, days: TRAINS.leadDays });
+    else {
+      const q = this.quote(code, n);
+      this.take(q);
+      if (q.stored) this.orders.push({ line: id, mode, n: q.stored, days: TRAINS.moveDays, code });
+      if (n > q.stored) this.orders.push({ line: id, mode, n: n - q.stored, days: TRAINS.leadDays, code });
+    }
     this.save();
   }
 
-  // A day passes: trains due arrive. Returns the deliveries.
-  day() {
+  // A streetcar line (surface): n more of that kind for its fleet.
+  switchSurface(id, code, n) {
+    this.switching[id] = { code, n, surface: true, days: n ? TRAINS.leadDays : TRAINS.moveDays };
+    this.save();
+  }
+
+  // A line changes model, all its trains on one day: n of the new one, or its own with more cars.
+  switchTo(id, code, n, up = false) {
+    if (up) for (const o of this.orders) if (o.line === id && MODELS[o.code ?? '']?.longer === code) o.code = code;
+    const q = this.quote(code, n);
+    if (!up) this.take(q);
+    this.switching[id] = { code, n, up, days: up ? TRAINS.leadDays : q.days };
+    this.save();
+  }
+
+  // A line that changed kind (LRT to subway): its trains go into storage, and it starts on the new kind's own.
+  retire(id, code, n) {
+    if (n > 0) this.store(code, n);
+    delete this.model[id];
+    this.save();
+  }
+
+  // A day passes: trains due arrive. info(id): a line's {mode, code, owned} now, or null. Returns the deliveries (a line that
+  // changed model: {line, code, kept: old trains stored}).
+  day(info) {
     const came = [];
+    for (const [id, s] of Object.entries(this.switching)) {
+      if (--s.days > 0) continue;
+      delete this.switching[id];
+      if (s.surface) {
+        if (s.n) this.bought[`${id}:${s.code}`] = this.owned(id, s.code) + s.n;
+        this.model[id] = s.code;
+        came.push({ line: id, code: s.code, kept: 0 });
+        continue;
+      }
+      const i = info(id);
+      const mode = MODELS[s.code].mode;
+      if (i?.mode !== mode) { // it changed kind meanwhile
+        if (!s.up) this.store(s.code, s.n);
+        continue;
+      }
+      if (!s.up) {
+        if (i.owned > 0) this.store(i.code, i.owned);
+        this.bought[`${id}:${mode}`] = this.owned(id, mode) + s.n - i.owned; // (below 0 when it had more than it needs now)
+      }
+      this.model[id] = s.code;
+      came.push({ line: id, code: s.code, kept: s.up ? 0 : i.owned });
+    }
     for (const o of this.orders) {
       o.days--;
       if (o.days > 0) continue;
-      const k = `${o.line}:${o.mode}`;
-      this.bought[k] = (this.bought[k] ?? 0) + o.n;
+      const i = o.code ? info(o.line) : null;
+      // (an LRT line being converted keeps its subway trains; once converted, late LRT trains go into storage)
+      const now = i && (i.mode === o.mode || o.mode === 'lrt') ? i.code : null;
+      const sw = this.switching[o.line];
+      if (now && now !== o.code && sw?.code === o.code && !sw.up) sw.n += o.n; // with the rest of its new trains
+      else if (now && now !== o.code && !sw?.up) { this.store(o.code, o.n); o.stored = true; }
+      else this.bought[`${o.line}:${o.mode}`] = (this.bought[`${o.line}:${o.mode}`] ?? 0) + o.n;
       came.push(o);
     }
-    if (!this.orders.length) return came;
     this.orders = this.orders.filter((o) => o.days > 0);
     this.save();
     return came;

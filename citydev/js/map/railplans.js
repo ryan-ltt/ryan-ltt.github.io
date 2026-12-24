@@ -17,18 +17,20 @@ export const CHANGE_STATIONS = 'change-stations';
 const SOURCES = ['rail-plans', 'rail-plan-stations', 'plan-draft', 'plan-draft-bad', 'plan-draft-stations', 'plan-draft-links',
   'change-track', 'change-stations', 'works'];
 
+const CASING_OPACITY = 0.8;
+const PLAN_OPACITY = ['case', ['get', 'dim'], 0.3, 0.9];
 export function addPlanLayers(map, before) {
   for (const id of SOURCES) map.addSource(id, { type: 'geojson', data: EMPTY });
   map.addLayer({
     id: 'rail-plans-casing', type: 'line', source: 'rail-plans',
     layout: { 'line-cap': 'butt', 'line-join': 'round' },
-    paint: { 'line-color': '#fffaf2', 'line-width': width(2), 'line-opacity': 0.8 },
+    paint: { 'line-color': '#fffaf2', 'line-width': width(2), 'line-opacity': CASING_OPACITY },
   }, before);
   map.addLayer({
     id: PLAN_LAYER, type: 'line', source: 'rail-plans',
     layout: { 'line-cap': 'butt', 'line-join': 'round' },
     paint: { 'line-color': ['get', 'colour'], 'line-width': width(), 'line-dasharray': [1.6, 1.1],
-      'line-opacity': ['case', ['get', 'dim'], 0.3, 0.9] },
+      'line-opacity': PLAN_OPACITY },
   }, before);
   // Projects (stage 2): built phases solid, closed stretches of a line dashed red, work in progress hatched.
   map.addImage('works-hatch', hatch());
@@ -199,10 +201,12 @@ function runs(ll, key) {
 
 // Saved plans (their evaluations: {plan, ev}); `editing` is left out, `selected` keeps full colour.
 export function setPlans(map, items, { editing = null, selected = null } = {}) {
+  planned = [items, { editing, selected }];
   const shown = items.filter(({ plan, ev }) => plan.id !== editing && ev.ll.length >= 2);
   const dim = (p) => Boolean(selected) && p.id !== selected;
   map.getSource('rail-plans').setData({ type: 'FeatureCollection',
-    features: shown.map(({ plan, ev }) => line(ev.ll, { plan: plan.id, colour: plan.colour, dim: dim(plan) })) });
+    features: shown.flatMap(({ plan, ev }) => inParts(plan.extend?.line ?? plan.id, ev.ll)
+      .map(([c, up]) => line(c, { plan: plan.id, colour: plan.colour, dim: dim(plan), up }))) });
   map.getSource('rail-plan-stations').setData({ type: 'FeatureCollection',
     features: shown.flatMap(({ plan, ev }) => ev.stations.filter((s) => !s.terminal)
       .map((s) => point([s.lon, s.lat], { plan: plan.id, colour: plan.colour, name: s.name, dim: dim(plan) }))) });
@@ -254,8 +258,20 @@ function hatch() {
 // Projects on the map: [{state: 'active' | 'built' | 'closed', colour, coords}] and [{state: 'station', point, id,
 // name, line}].
 export const WORKS_STATIONS = 'works-stations';
+let works = [];
+let planned = null; // setPlans' last
+const inParts = (line, coords) => (upOf && line ? upOf(line, coords) : [[coords, false]]);
+let upOf = null; // decks.js: [[coords, whether up on its deck]] of a line's track
+/** 3D on or off: up close, opened track up on its deck is drawn there (3D: decks.js, from further out; flat: lanes.js). */
+export function setWorksUp(map, on, f = null) {
+  for (const [layer, flat] of [['works-built', 1], ['rail-plans-casing', CASING_OPACITY], [PLAN_LAYER, PLAN_OPACITY]]) {
+    map.setPaintProperty(layer, 'line-opacity', ['interpolate', ['linear'], ['zoom'], on ? 13.5 : 16, flat, on ? 14.5 : 17, ['case', ['boolean', ['get', 'up'], false], 0, flat]]);
+  }
+  if (f) { upOf = f; setWorks(map, works); if (planned) setPlans(map, ...planned); }
+}
 export function setWorks(map, items) {
+  works = items;
   map.getSource('works')?.setData({ type: 'FeatureCollection', features: items.flatMap((x) => (x.point
     ? [point(x.point, { state: x.state, id: x.id, name: x.name ?? '', line: x.line, joined: !!x.joined, interchange: !!x.interchange })] // (joined: named by its interchange's other station)
-    : x.coords.length > 1 ? [line(x.coords, { state: x.state, colour: x.colour })] : [])) });
+    : x.coords.length < 2 ? [] : inParts(x.line, x.coords).map(([c, up]) => line(c, { state: x.state, colour: x.colour, up })))) });
 }

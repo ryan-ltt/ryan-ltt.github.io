@@ -11,7 +11,7 @@
 // Nothing changes in the city until the route is saved.
 
 import { DRAFT_CHOICES, DRAFT_PATH, DRAFT_STOPS, setDraft } from '../map/busmap.js';
-import { HEADWAYS, KINDS, PALETTE, routeName, routeStats, VEHICLES } from '../game/network.js';
+import { HEADWAYS, KINDS, lanesFor, PALETTE, routeName, routeStats, VEHICLES } from '../game/network.js';
 import { midKey } from '../sim/busroutes.js';
 import { PADDING, SERVICE_PERIODS } from '../sim/transit.js';
 import { chip, RELIABILITY } from './panels.js';
@@ -51,6 +51,7 @@ export class RouteEditor {
     this.added = new Set(route.added ?? []);
     this.good = route.waypoints.slice();
     this.error = '';
+    this.had = isNew ? null : route.vehicle; // (a route that lost its bus lanes keeps its buses)
     this.history = [];
     this.placing = false; // Place stops: clicks on the route add stops, not points
     this.map.getCanvas().style.cursor = 'crosshair';
@@ -115,7 +116,7 @@ export class RouteEditor {
       return;
     }
     this.error = '';
-    Object.assign(d, { dirs: m.dirs, wpAt: m.wpAt, choices: m.choices, count: m.count, runMin: m.runMin });
+    Object.assign(d, { dirs: m.dirs, wpAt: m.wpAt, choices: m.choices, count: m.count, runMin: m.runMin, laneShare: m.laneShare });
     this.good = d.waypoints.slice();
     this.refresh();
   }
@@ -258,8 +259,8 @@ export class RouteEditor {
         <span data-chip>${busChip(d)}</span>
         <input class="route-name" value="${esc(d.name)}" placeholder="${esc(routeName(d))}" aria-label="Route name">
         <div class="swatches" role="group" aria-label="Colour">${PALETTE.map((c) => `<button data-colour="${c}" style="background:${c}"${c === d.colour ? ' class="on"' : ''} aria-label="Colour ${c}"></button>`).join('')}</div>
-        <div class="seg" role="group" aria-label="Vehicle">${Object.entries(VEHICLES).map(([k, v]) =>
-          `<button data-vehicle="${k}"${d.vehicle === k ? ' class="on"' : ''}>${v.label}<span>${v.capacity}</span></button>`).join('')}</div>
+        <select data-vehicle aria-label="Vehicle">${Object.entries(VEHICLES).map(([k, v]) =>
+          `<option value="${k}"${d.vehicle === k ? ' selected' : ''}>${v.label} · ${v.capacity} riders</option>`).join('')}</select>
         <button class="pal-btn" data-act="stops" aria-pressed="false">Place stops</button>
         <button class="pal-btn" data-act="timetable" aria-expanded="false">Timetable</button>
       </div>
@@ -295,13 +296,7 @@ export class RouteEditor {
         this.refresh();
       };
     });
-    pal.querySelectorAll('[data-vehicle]').forEach((b) => {
-      b.onclick = () => {
-        d.vehicle = b.dataset.vehicle;
-        pal.querySelectorAll('[data-vehicle]').forEach((x) => x.classList.toggle('on', x === b));
-        this.refresh();
-      };
-    });
+    q('[data-vehicle]').onchange = (e) => { d.vehicle = e.target.value; this.refresh(); };
     pal.querySelectorAll('select[data-kind]').forEach((sel) => {
       sel.onchange = () => { d.headways[sel.dataset.kind][+sel.dataset.p] = +sel.value; this.refresh(); };
     });
@@ -357,13 +352,16 @@ export class RouteEditor {
     pf.hidden = !short;
     if (short) {
       const cost = short * this.hooks.price(d.vehicle);
-      pf.innerHTML = `Own ${f.own}, need ${f.need} <button>Buy ${short} · ${money(cost)}</button>`;
+      pf.innerHTML = `Own ${f.own}, need ${f.need} <button${lanesFor(d) ? '' : ' disabled'}>Buy ${short} · ${money(cost)}</button>`;
       pf.querySelector('button').onclick = () => { if (this.hooks.buy(d.vehicle, short)) this.refresh(); };
     }
     const err = q('[data-error]');
-    err.hidden = !this.error;
-    err.textContent = this.error;
-    q('[data-act="save"]').disabled = !(d.dirs.length === 2 && d.dirs.every((x) => x.stops.length >= 2));
+    const v = VEHICLES[d.vehicle];
+    const lacks = v.lanes && d.dirs.length && (d.vehicle !== this.had || short) && !lanesFor(d)
+      ? `${v.label}: needs bus lanes on ${Math.round(v.lanes * 100)}% of the route (now ${Math.floor((d.laneShare ?? 0) * 100)}%)` : '';
+    err.hidden = !this.error && !lacks;
+    err.textContent = this.error || lacks;
+    q('[data-act="save"]').disabled = (!!lacks && d.vehicle !== this.had) || !(d.dirs.length === 2 && d.dirs.every((x) => x.stops.length >= 2));
     q('[data-act="undo"]').disabled = !this.history.length;
   }
 

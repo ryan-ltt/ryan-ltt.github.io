@@ -44,6 +44,7 @@
 //                events: [event day, fans' trips, by transit] for event days today and yesterday, agents)
 //               {type: 'stop', id, waiting, boardings, lines}  (people waiting now, boarded today, line ids)
 //               {type: 'vehicle', id, ...}  (vehicleInfo; {id, gone} once it is back at the depot)
+//               {type: 'laneShares', rows: [[route id, share of it in bus lanes]]}  (with every refit)
 //               {type: 'refit', rows}  (the routes that changed: {id, dirs, count, runMin}, {id, error} with no way
 //                round, or {id, ok: true} for one sent as broken that runs again as it was)
 //               {type: 'transitWays', ways, tracks: [[city edge, line ids]]}  (tracks: streets with rails in them)
@@ -992,6 +993,22 @@ function refitRoutes(routes) {
     else if (r.broken) rows.push({ id: r.id, ok: true });
   }
   if (rows.length) postMessage({ type: 'refit', rows });
+  const now = new Map(rows.map((x) => [x.id, x.dirs]));
+  postMessage({ type: 'laneShares', rows: routes.map((r) => [r.id, laneShare(now.get(r.id) ?? r.dirs)]) });
+}
+// The share of a route (both ways) with a lane kept for buses in the weekday morning rush.
+function laneShare(dirs) {
+  let all = 0;
+  let own = 0;
+  for (const d of dirs) {
+    const fwd = roadFwd(net, { edges: d.edges });
+    d.edges.forEach((k, i) => {
+      const m = d.ends[i] - (i ? d.ends[i - 1] : 0);
+      all += m;
+      if (lanes && 2 * k + 1 < lanes.hrs.length && laneFree(lanes, k, fwd[i] === 1, true, 'weekday', 0)) own += m;
+    });
+  }
+  return all ? own / all : 0;
 }
 // A route's minutes end to end each way on a weekday, per service period, in the traffic learned so far.
 const runMinutes = (dirs) => SERVICE_PERIODS.map((_, p) => dirs.map((d) => (d.stops.length < 2 ? 0
@@ -1070,7 +1087,7 @@ function roadTick() {
 }
 
 // ---------------------------------------------------------------- transit
-const lineInfo = () => net.lines.map((l) => ({ id: l.id, colour: l.colour, mode: l.mode, cap: l.cap, retired: l.retired }));
+const lineInfo = () => net.lines.map((l) => ({ id: l.id, colour: l.colour, mode: l.mode, cap: l.cap, lengthM: l.lengthM, retired: l.retired }));
 
 function transitAt(m) {
   const day = Math.floor(m / DAY_MIN);
@@ -1164,7 +1181,8 @@ function project(m) {
     draft.signals = net.signals;
     draft.roadRatio = roadRatio;
     draft.transitRatio = transitRatio;
-    attachRoads(draft, streetRoads());
+    // (the city's own services, the first in both: yours come with their streets, in withStreets)
+    attachRoads(draft, [...streetRoads()].filter(([v]) => v < draft.services.length));
   }
   setPlayerLines(draft, withStreets(m.lines));
   const now = pathSearch(net, 'weekday', 1, null); // the draft knows no crowding: compare like with like
@@ -1430,10 +1448,12 @@ function finish(trip, time) {
 // Services' paths resampled every PATH_STEP metres, one row each (row = service index), for the map's GPU to
 // look up. `rows`: the services to send, in order. With each point, `sides`: where a vehicle going each way is
 // drawn up close, in metres to the right of the path (outbound, back): streetcars and LRT on the track on their right
-// (a route's path follows one of a double track; streettrack.json has both), buses on the right of the street.
+// (a route's path follows one of a double track; streettrack.json has both; a subway or LRT line with none there has
+// one each side of its path, as decks.js draws them), buses on the right of the street.
 const PATH_STEP = 20;
 const PATH_WIDTH = 4096; // 82 km a row; the longest service is under 50 km
 const BUS_SIDE_M = 1.8;
+const TRACK_SIDE_M = 2.1; // (decks.js TRACK_M)
 const TRACK_NEAR_M = 7; // a track this close beside the path, running along it, is one it could be on
 let sideTrack = null; // streettrack.json
 let trackGrid = null; // its pieces in metres, by 50 m cell
@@ -1446,14 +1466,21 @@ function servicePaths(rows) {
     const mode = net.lines[v.line].mode;
     for (let i = 0; i < PATH_WIDTH; i++) {
       const m = Math.min(length, i * PATH_STEP);
-      const [lon, lat] = pointAt(v, m);
+      let [lon, lat] = pointAt(v, m);
       const o = 2 * (r * PATH_WIDTH + i);
+      if (i * PATH_STEP > length && i) { // (on straight past the end, where half of one standing there is)
+        const [b0, c0] = pointAt(v, Math.max(0, length - 5));
+        const f = (i * PATH_STEP - length) / Math.min(5, length || 1);
+        lon += (lon - b0) * f;
+        lat += (lat - c0) * f;
+      }
       data[o] = mercX(lon) - AX;
       data[o + 1] = mercY(lat) - AY;
-      if (mode === 'bus') { sides[o] = BUS_SIDE_M; sides[o + 1] = -BUS_SIDE_M; } else if ((mode === 'streetcar' || mode === 'lrt') && i * PATH_STEP <= length + PATH_STEP) {
+      if (mode === 'bus') { sides[o] = BUS_SIDE_M; sides[o + 1] = -BUS_SIDE_M; } else if ((mode === 'streetcar' || mode === 'lrt' || mode === 'subway') && i * PATH_STEP <= length + PATH_STEP) {
         const [l0, a0] = pointAt(v, Math.max(0, m - 5));
         const [l1, a1] = pointAt(v, Math.min(length, m + 5));
-        const [s0, s1] = trackSides(lon * net.kx, lat * net.ky, (l1 - l0) * net.kx, (a1 - a0) * net.ky);
+        const own = mode === 'streetcar' ? null : net.lines[v.line].id;
+        const [s0, s1] = trackSides(own, lon * net.kx, lat * net.ky, (l1 - l0) * net.kx, (a1 - a0) * net.ky);
         sides[o] = s0;
         sides[o + 1] = s1;
       } else if (i > 0) { sides[o] = sides[o - 2]; sides[o + 1] = sides[o - 1]; }
@@ -1463,8 +1490,9 @@ function servicePaths(rows) {
 }
 
 // The tracks beside a path at (x, y) metres going (dx, dy): metres to the right of it of the rightmost track each way
-// would take (outbound: the most to the right; back: the most to the left), 0 where there is none.
-function trackSides(x, y, dx, dy) {
+// would take (outbound: the most to the right; back: the most to the left), 0 where there is none. own: a subway or
+// LRT line, only on its own track.
+function trackSides(own, x, y, dx, dy) {
   if (!trackGrid) {
     trackGrid = new Map();
     for (const t of sideTrack?.tracks ?? []) {
@@ -1477,13 +1505,14 @@ function trackSides(x, y, dx, dy) {
           if (seen.has(key)) continue;
           seen.add(key);
           if (!trackGrid.has(key)) trackGrid.set(key, []);
-          trackGrid.get(key).push([a, b]);
+          trackGrid.get(key).push([a, b, t.lines]);
         }
       }
     }
   }
   const L = Math.hypot(dx, dy);
-  if (!L) return [0, 0];
+  const none = own ? [TRACK_SIDE_M, -TRACK_SIDE_M] : [0, 0];
+  if (!L) return none;
   const ux = dx / L;
   const uy = dy / L;
   let lo = Infinity;
@@ -1491,7 +1520,8 @@ function trackSides(x, y, dx, dy) {
   const cx = Math.floor(x / 50);
   const cy = Math.floor(y / 50);
   for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) {
-    for (const [a, b] of trackGrid.get(`${i},${j}`) ?? []) {
+    for (const [a, b, ids] of trackGrid.get(`${i},${j}`) ?? []) {
+      if (own && !ids?.includes(own)) continue;
       const vx = b[0] - a[0];
       const vy = b[1] - a[1];
       const vl = Math.hypot(vx, vy);
@@ -1505,7 +1535,7 @@ function trackSides(x, y, dx, dy) {
       hi = Math.max(hi, lat);
     }
   }
-  return hi === -Infinity ? [0, 0] : [hi, lo];
+  return hi === -Infinity ? none : [hi, lo];
 }
 
 // Web Mercator (0..1), relative to an anchor near the city so float32 keeps sub-metre precision.
@@ -2294,7 +2324,11 @@ onmessage = (e) => {
       if (l.player || l.retired) continue;
       if (m.lines[l.id]) { if (!nativeTph.has(l.id)) nativeTph.set(l.id, l.tph); l.tph = m.lines[l.id]; }
       else if (nativeTph.has(l.id)) { l.tph = nativeTph.get(l.id); nativeTph.delete(l.id); }
+      if (l.mode !== 'streetcar') continue;
+      l.came ??= [l.cap, l.lengthM];
+      [l.cap, l.lengthM] = m.cars?.[l.id] ?? l.came;
     }
+    postMessage({ type: 'lengths', lines: lineInfo() });
   }
   if (m.type === 'works') {
     works = m.sites;
@@ -2432,7 +2466,7 @@ onmessage = (e) => {
     const added = m.added ?? [];
     const st = routeStops(busGraph, r, railStops, removed, added);
     const dirs = [[r.out, st.out], [r.back, st.back]].map(([d, stops]) => ({ path: d.path, lengthM: d.lengthM, stops, ...roadAlong(busGraph, d) }));
-    postMessage({ type: 'route', req: m.req, wpAt: r.out.wpAt, choices: st.choices, count: st.count, removed, added, dirs, runMin: runMinutes(dirs) });
+    postMessage({ type: 'route', req: m.req, wpAt: r.out.wpAt, choices: st.choices, count: st.count, removed, added, dirs, runMin: runMinutes(dirs), laneShare: laneShare(dirs) });
   }
 
 };

@@ -11,9 +11,15 @@ import { LAYOVER_MIN, MODE, PADDING, SERVICE_PERIODS } from '../sim/transit.js';
 const KEY = 'citydev.network.v1';
 export const KINDS = [['weekday', 'Weekday'], ['saturday', 'Sat'], ['sunday', 'Sun']];
 export const VEHICLES = {
-  standard: { label: '12 m bus', capacity: 51 },
-  articulated: { label: 'Articulated bus', capacity: 77 },
+  standard: { label: '12 m bus', capacity: 51, lengthM: 12 },
+  articulated: { label: 'Articulated bus', capacity: 77, lengthM: 18 },
+  electric: { label: 'Electric 12 m bus', capacity: 51, lengthM: 12 },
+  eartic: { label: 'Electric articulated bus', capacity: 77, lengthM: 18 },
+  biartic: { label: '24 m bus', capacity: 110, lengthM: 24, lanes: 0.5 }, // lanes: the share of a route with bus lanes it needs
 };
+// Whether a route has the bus lanes its buses (or a type of them) need.
+export const lanesFor = (r, vehicle = r.vehicle) => (r.laneShare ?? 0) >= (VEHICLES[vehicle].lanes ?? 0);
+export const ELECTRIC = { standard: 'electric', articulated: 'eartic' }; // the same bus, electric
 // Minutes between buses a player can pick; 0 = no service.
 export const HEADWAYS = [0, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30];
 const DEFAULT_HEADWAYS = { weekday: [0, 10, 15, 10, 20], saturday: [0, 15, 15, 15, 20], sunday: [0, 20, 15, 15, 20] };
@@ -72,7 +78,7 @@ export class Network {
   }
 
   // The lines for the simulation (rail.json's line format, plus definitions of the route's street stops). With a
-  // fleet ({standard, articulated}: buses owned), routes short of buses run less often (shortage()).
+  // fleet ({vehicle: buses owned}), routes short of buses run less often (shortage()).
   lineDefs(fleet = null) {
     const ready = this.routes.filter((r) => !needsRouting(r));
     const short = fleet ? shortage(ready, fleet) : null;
@@ -90,7 +96,7 @@ export function busesFor(r, kind, p) {
 // Minutes end to end one way on the timetable: the expected run, padded.
 export const scheduledMinutes = (r, p) => runMinutes(r, p) * PADDING[r.padding ?? 'normal'];
 
-// Buses all these routes need, by vehicle type, at the busiest kind of day and period: {standard, articulated}.
+// Buses all these routes need, by vehicle type, at the busiest kind of day and period: {vehicle: buses}.
 export function fleetNeeds(routes) {
   const out = Object.fromEntries(Object.keys(VEHICLES).map((v) => [v, 0]));
   for (const [kind] of KINDS) {
@@ -140,7 +146,7 @@ export function lineDef(r, scale = null) { // scale: {kind: [fraction of the tim
   })]));
   return {
     id: r.id, ref: r.ref, name: routeName(r), mode: 'bus', colour: r.colour, padding: r.padding ?? 'normal', buses,
-    vehicle: { capacity: VEHICLES[r.vehicle].capacity }, tripsPerHour,
+    vehicle: { capacity: VEHICLES[r.vehicle].capacity, lengthM: VEHICLES[r.vehicle].lengthM }, tripsPerHour,
     services: r.dirs.map((d, i) => ({ path: d.path, oneWay: i ? 'back' : 'out', stops: d.stops.map((s) => [s.id, s.m]),
       road: { edges: d.edges, ends: d.ends, stopAt: d.stops.map((s) => s.m) } })),
     stops: r.dirs.flatMap((d) => d.stops.map(({ id, name, lon, lat }) => ({ id, name, lon, lat }))),

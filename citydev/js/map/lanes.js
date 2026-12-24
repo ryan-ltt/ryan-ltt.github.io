@@ -5,7 +5,8 @@
 // pipeline/curbs.py; parking only outside rush hours is drawn in its curb lane, in shorter bays) and sidewalks.
 // Where a street's layout changes partway along, the two layouts blend into each other. Junctions are drawn whole: the road surface between the streets' mouths, curb corners rounded, sidewalks around
 // the corners, and crosswalks where there are signals (signals.json, mid-block crossings too). Streetcar and LRT track
-// at street level (streettrack.json) is drawn rail by rail on its bed, with platforms at the stops that have them.
+// at street level (streettrack.json) is drawn rail by rail on its bed, with platforms at the stops that have them;
+// elevated LRT track on a deck above the street, with its shadow.
 // Streets you build are drawn from their kind (playerstreets.js); streets you changed (widened, bus and bike lanes,
 // one-way, slower), as they are now: arrows down one-way streets, humps and new speed limits on those you slowed.
 //
@@ -15,6 +16,7 @@
 import { setTrackLines } from './layers.js';
 import { applyRules, removedStreets, RULE_FIELDS } from '../sim/playerstreets.js';
 import { drawnLanes, laneState } from '../sim/buslanes.js';
+import { deckPlatforms, deckTracks } from './decks.js';
 import { edgeSection, LANE_M, section, VERGE_M, WALK_M } from './section.js';
 
 export const LANES_MIN_Z = 16;
@@ -27,6 +29,8 @@ const MAJOR = new Set(['motorway', 'trunk', 'primary', 'secondary']);
 const SEAM_M = 10; // where a street's layout changes partway along, the two are blended over this each side
 const MEDIAN_M = 45; // a road's two halves (one-way, same name, opposite ways) within this are one divided road
 const KX = 111320 * Math.cos((43.7 * Math.PI) / 180); // metres per degree of longitude here (latitude: 111132)
+const UPPER_M = 10.5; // a deck higher than this is over another line's (decks.js)
+const SHADOW_M = 5; // an elevated deck's shadow falls this far east
 const CELL = 0.004;
 const ARROW_EVERY_M = 70; // along a one-way street
 const HUMP_EVERY_M = 80; // along a street with traffic calming
@@ -43,8 +47,11 @@ export const LANE_COLOURS = {
   walk: '#ece3d4', asphalt: '#c8bfae', park: '#b8af9d', bus: '#df9286', bike: '#8cc091', offpeak: '#bfb6a5',
   line: '#fbf9f4', centre: '#e2b43c', plaza: '#dcc49c',
   trackbed: '#bdb4a3', lrtbed: '#aaa294', rail: '#8a8377', platform: '#e6ddcc', platedge: '#e8c14a',
-  hump: '#e0c48e', limit: '#3b2f23', limitHalo: '#fffaf1',
+  deck: '#ddd3c1', deckedge: '#a39a8b', shadow: '#6b6051', hump: '#e0c48e', limit: '#3b2f23', limitHalo: '#fffaf1',
 };
+
+/** The flat decks' layers (3D raises them instead: decks.js; their shadows stay). */
+export const FLAT_DECKS = ['', '2'].flatMap((n) => ['deckedge', 'deck', 'upband', 'upplatform', 'upplatedge', 'uprail'].map((t) => `lanes-${t}${n}`));
 
 export function addLaneLayers(map, before) {
   map.addSource('lanes', { type: 'geojson', data: EMPTY });
@@ -88,6 +95,20 @@ export function addLaneLayers(map, before) {
   fill('platform', LANE_COLOURS.platform);
   fill('platedge', LANE_COLOURS.platedge);
   fill('rail', LANE_COLOURS.rail);
+  // Elevated track: over all of the street, its shadow to the south-east; where two lines meet, the upper over the lower.
+  const [sx, sy] = [SHADOW_M * PX16, 0.7 * SHADOW_M * PX16];
+  for (const n of ['', '2']) {
+    const id = (t) => `${t}${n}`;
+    const of = (t) => ['==', ['get', 't'], id(t)];
+    layer(`lanes-${id('shadow')}`, of('shadow'), { 'line-color': LANE_COLOURS.shadow, 'line-width': px('w'), 'line-offset': px('o'),
+      'line-opacity': 0.5, 'line-translate': ['interpolate', ['exponential', 2], ['zoom'], LANES_MIN_Z, ['literal', [sx, sy]], 22, ['literal', [sx * 64, sy * 64]]],
+      'line-blur': ['interpolate', ['exponential', 2], ['zoom'], LANES_MIN_Z, PX16, 22, PX16 * 64] });
+    fill(id('deckedge'), LANE_COLOURS.deckedge);
+    fill(id('deck'), LANE_COLOURS.deck);
+    layer(`lanes-${id('upband')}`, of('upband'), { 'line-color': ['get', 'c'], 'line-width': px('w'),
+      'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.3, 17, 0.7] });
+    for (const t of ['platform', 'platedge', 'rail']) fill(id(`up${t}`), LANE_COLOURS[t]);
+  }
 }
 
 // Long work here is done in slices, so the map keeps drawing: await breathe() lets it, once SLICE_MS have gone by.
@@ -198,8 +219,7 @@ function load() {
     E.medSide = medSide;
     E.medGap = medGap;
     const J = await junctions(s, E, lines, deg, signalsData, cells);
-    const T = trackIndex(trackData);
-    return { s, E, lines, cells, deg, ...J, T, strips: new Map(), motorway: s.classes.indexOf('motorway') };
+    return { s, E, lines, cells, deg, ...J, trackData, strips: new Map(), motorway: s.classes.indexOf('motorway') };
   });
   return data;
 }
@@ -528,12 +548,66 @@ function sub(pts, s0, s1) {
   return out;
 }
 
-// Streetcar and LRT track and platforms, indexed by cell.
-function trackIndex(t) {
+// How a line's track runs at a point (D: decks.js): whether in a tunnel, and the storey it is up on (1, 2; 0: at the
+// street). city: whether it is in a tunnel in the city's data, kept for a line you never re-graded.
+function runsAt(D, line, [lon, lat], city) {
+  const a = D.at(line, lon, lat);
+  const under = a && D.changed.has(line) ? a.grade === 'tunnel' : !!city;
+  return { under, up: under || a?.grade !== 'elevated' ? 0 : a.h > UPPER_M ? 2 : 1 };
+}
+
+// A track cut where its line goes into a tunnel or up or down a storey: [{pts, under, up}].
+function byGrade(pts, city, D, line) {
+  const out = [];
+  const put = (p, vertex) => {
+    const { under, up } = runsAt(D, line, p, city);
+    const last = out.at(-1);
+    const same = last?.under === under && last.up === up;
+    if (last && (vertex || !same)) last.pts.push(p); // (at a cut the two meet)
+    if (!same) out.push({ pts: [p], under, up });
+  };
+  put(pts[0], true);
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = [pts[i - 1], pts[i]];
+    const n = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * 111132) / 5));
+    for (let j = 1; j <= n; j++) put([a[0] + ((b[0] - a[0]) * j) / n, a[1] + ((b[1] - a[1]) * j) / n], j === n);
+  }
+  return out.filter((x) => x.pts.length > 1);
+}
+
+// A line without its first and last m metres.
+function within(pts, m) {
+  const cut = (p) => {
+    let left = m;
+    for (let i = 1; i < p.length; i++) {
+      const d = Math.hypot((p[i][0] - p[i - 1][0]) * KX, (p[i][1] - p[i - 1][1]) * 111132);
+      if (d > left) { const f = left / d; return [[p[i - 1][0] + (p[i][0] - p[i - 1][0]) * f, p[i - 1][1] + (p[i][1] - p[i - 1][1]) * f], ...p.slice(i)]; }
+      left -= d;
+    }
+    return [];
+  };
+  return cut(cut(pts).reverse()).reverse();
+}
+
+// Streetcar and LRT track and platforms, indexed by cell: the LRT lines by their grades now, and every other line's
+// where it is up on its deck.
+function trackIndex(t, D) {
   const unpack = (c) => { const out = []; for (let i = 0; i < c.length; i += 2) out.push([c[i] / 1e5, c[i + 1] / 1e5]); return out; };
+  const ids = D.lines.filter((l) => l.street.includes(1)).map((l) => l.id);
   const items = [
-    ...t.tracks.map((x) => ({ kind: x.kind, pts: unpack(x.c), platform: 0, under: x.under, colour: x.colour })),
-    ...t.platforms.map((x) => ({ kind: x.kind, pts: unpack(x.c), platform: x.side })),
+    ...t.tracks.flatMap((x) => {
+      const pts = unpack(x.c);
+      const id = ids.find((y) => x.lines?.includes(y));
+      return (id ? byGrade(pts, x.under, D, id) : [{ pts, under: x.under }]).map((y) => ({ kind: x.kind, platform: 0, colour: x.colour, ...y }));
+    }),
+    ...t.platforms.flatMap((x) => {
+      const pts = unpack(x.c);
+      const on = x.kind ? ids.filter((id) => D.at(id, ...pts[pts.length >> 1])?.street).map((id) => runsAt(D, id, pts[pts.length >> 1], false)) : [];
+      if (on.some((r) => r.under)) return []; // (none in the street where the line was buried)
+      return [{ kind: x.kind, pts, platform: x.side, up: Math.max(0, ...on.map((r) => r.up)) }];
+    }),
+    ...deckTracks(D).flatMap((x) => byGrade(x.pts, false, D, x.line).filter((y) => y.up).map((y) => ({ kind: 1, platform: 0, colour: x.colour, ...y }))),
+    ...deckPlatforms(D).map((x) => ({ kind: 1, pts: x.pts, platform: x.side, up: runsAt(D, x.line, x.pts[x.pts.length >> 1], false).up })),
   ];
   const cells = new Map();
   items.forEach((it, i) => {
@@ -699,12 +773,14 @@ export async function drawLanes(map) {
     return;
   }
   const from = load();
-  const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, T, strips, motorway } = await from;
+  const D = await from;
   if (from !== data) return; // (your streets changed meanwhile: drawn again by that)
+  if (D.T?.decks !== trackDecks) D.T = Object.assign(trackIndex(D.trackData, trackDecks.get()), { decks: trackDecks });
+  const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, T, strips, motorway } = D;
   if (handed !== map) { setTrackLines(map, T.covered); handed = map; }
   if (map.getZoom() < LANES_MIN_Z) return; // (moved out while they loaded)
-  if (drawn?.map === map && drawn.data === data && drawn.own === own && cellsInView(map, 0).every((c) => drawn.cells.has(c))) return;
-  const mine = drawn = { map, data, own, cells: new Set(cellsInView(map, AHEAD_M)) };
+  if (drawn?.map === map && drawn.data === data && drawn.own === own && drawn.T === T && cellsInView(map, 0).every((c) => drawn.cells.has(c))) return;
+  const mine = drawn = { map, data, own, T, cells: new Set(cellsInView(map, AHEAD_M)) };
   const ks = new Set();
   const shapes = new Set();
   const tracks = new Set();
@@ -813,16 +889,20 @@ export async function drawLanes(map) {
   for (const i of tracks) {
     const it = T.items[i];
     const band = (t, w) => line(t, it.pts, 0, w, it.colour);
+    const up = it.up ? 'up' : '';
+    const n = it.up === 2 ? '2' : ''; // (its storey's layers)
     if (it.platform) {
-      line('platform', it.pts, it.platform * 2.95, 3);
-      line('platedge', it.pts, it.platform * 1.65, 0.4);
+      if (up) for (const [t, w] of [['shadow', 4.2], ['deckedge', 4.2]]) line(t + n, it.pts, it.platform * 2.95, w);
+      line(`${up}platform${n}`, it.pts, it.platform * 2.95, 3);
+      line(`${up}platedge${n}`, it.pts, it.platform * 1.65, 0.4);
     } else if (it.under) {
       if (it.colour) band('tunnel', it.kind ? 3.8 : 3.4);
     } else {
-      if (it.colour) band('band', it.kind ? 3.8 : 3.4);
-      line(it.kind ? 'lrtbed' : 'trackbed', it.pts, 0, it.kind ? 3.4 : 2.6);
-      line('rail', it.pts, 0.72, 0.14);
-      line('rail', it.pts, -0.72, 0.14);
+      if (up) for (const [t, w] of [['shadow', 6.2], ['deckedge', 6.2], ['deck', 5]]) line(t + n, n && t === 'shadow' ? within(it.pts, 1.5 * SHADOW_M) : it.pts, 0, w); // (the upper's shadow not past its ends, on the same line's deck)
+      else line(it.kind ? 'lrtbed' : 'trackbed', it.pts, 0, it.kind ? 3.4 : 2.6);
+      if (it.colour) band(`${up}band${n}`, up ? 3 : it.kind ? 3.8 : 3.4);
+      line(`${up}rail${n}`, it.pts, 0.72, 0.14);
+      line(`${up}rail${n}`, it.pts, -0.72, 0.14);
     }
   }
   for (const s of own) if (s.type !== 'path') add(s.ll, KIND_SECTION[s.type] ?? KIND_SECTION.local, [TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M, TRIM_M]);
@@ -839,6 +919,13 @@ export function setStreetChanges(map, list) {
   if (JSON.stringify(list) === JSON.stringify(changes)) return;
   changes = list;
   data = null;
+  drawLanes(map);
+}
+
+// How the subway and LRT lines run now (decks.js), worked out when first needed: {get() → its lines, at()}.
+let trackDecks = { get: () => ({ lines: [], changed: new Set(), at: () => null }) };
+export function setTrackDecks(map, decks) {
+  trackDecks = decks;
   drawLanes(map);
 }
 

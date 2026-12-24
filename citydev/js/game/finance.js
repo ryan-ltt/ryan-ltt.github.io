@@ -24,10 +24,10 @@ export const ECONOMY = {
   credit: 250e6,
   subsidyPerTrip: 1.1, // the City's, per transit trip (scaled by City standing from stage 5); sets recovery ≈ 84%
   // Running cost per vehicle-hour (a train is the whole train).
-  hourly: { subway: 1800, lrt: 700, streetcar: 300, regional: 3000, UP: 1500, standard: 185, articulated: 210 },
+  hourly: { subway: 1800, lrt: 700, streetcar: 300, regional: 3000, UP: 1500, standard: 185, articulated: 210, electric: 155, eartic: 180, biartic: 235 },
   stationYear: { subway: 3e6, lrt: 1e6, regional: 1.5e6, streetcar: 0.1e6 }, // upkeep per in-city station
   busYear: 25e3, // per bus owned: storage, insurance, upkeep not tied to hours
-  busPrice: { standard: 1.0e6, articulated: 1.4e6 },
+  busPrice: { standard: 1.0e6, articulated: 1.4e6, electric: 1.6e6, eartic: 2.3e6, biartic: 3.0e6 },
   lotYear: { parklot: 300, garage: 700 }, // running park-and-ride, a year for each space
   clearKmYear: 12e3, // winter clearing (M7 stage 3): a year, per km of protected lane or trail kept clear of snow
 };
@@ -43,6 +43,7 @@ export class Finance {
   constructor(rail, routeOf) {
     this.rail = rail;
     this.routeOf = routeOf;
+    this.runOf = {}; // line → × its mode's cost a train-hour (its trains' model: railservice.js MODELS)
     this.modeOf = Object.fromEntries(rail.lines.map((l) => [l.id, l.mode]));
     this.cash = ECONOMY.startCash;
     this.fleet = Object.fromEntries(Object.keys(VEHICLES).map((v) => [v, 0]));
@@ -98,8 +99,8 @@ export class Finance {
   rateOf(id) {
     const mode = this.modeOf[id];
     if (id === 'UP') return ['regional', ECONOMY.hourly.UP];
-    if (mode === 'subway' || mode === 'lrt') return ['rapid', ECONOMY.hourly[mode]];
-    if (mode) return [mode, ECONOMY.hourly[mode]];
+    if (mode === 'subway' || mode === 'lrt') return ['rapid', ECONOMY.hourly[mode] * (this.runOf[id] ?? 1)];
+    if (mode) return [mode, ECONOMY.hourly[mode] * (this.runOf[id] ?? 1)];
     return ['bus', ECONOMY.hourly[this.routeOf(id)?.vehicle ?? 'standard']];
   }
 

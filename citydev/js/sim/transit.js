@@ -45,25 +45,31 @@ import { Heap } from './roads.js';
 import { zoneDetour } from './walk.js';
 
 // rampMin: how long a vehicle takes to get up to top speed from a stop, or to brake to one from it (so it speeds up
-// and brakes at topKmh / rampMin: accelOf), and topKmh the fastest it goes. Queuing: lengthM, a vehicle's length with the gap left to the one ahead; berths,
+// and brakes at topKmh / rampMin: accelOf), and topKmh the fastest it goes. Queuing: lengthM, a vehicle's length with the gap left to the one ahead (gapM), for one of unknown length (lenOf has each line's); berths,
 // how many can serve a stop at once, one behind the other (a second bus pulls in behind the first; a streetcar
 // waits behind for the stop to clear); passes, whether it may drive past one standing at a stop it isn't calling
 // at; tracks, how many wait side by side at the end of the line (rail terminals have two platforms), the rest
 // lining up behind on the way in. Only the front ones leave.
 export const MODE = {
-  subway: { cruiseKmh: 40, dwellMin: 0.5, accessM: 1200, label: 'train', rampMin: 0.35, topKmh: 80, lengthM: 145, berths: 1, passes: false, tracks: 2 },
+  subway: { cruiseKmh: 40, dwellMin: 0.5, accessM: 1200, label: 'train', rampMin: 0.35, topKmh: 80, lengthM: 145, gapM: 7, berths: 1, passes: false, tracks: 2 },
   // LRT legs at street level (Line 5 east of Laird, Line 6) run on their street's signals, in their own lanes: see
   // street in addLine. Other legs keep cruiseKmh or the line's given leg times.
   lrt: { cruiseKmh: 28, dwellMin: 0.4, accessM: 1000, label: 'train', rampMin: 0.3, topKmh: 80, road: { maxKmh: 60, accelMin: 0.25 },
-    lengthM: 64, berths: 1, passes: false, tracks: 2 },
+    lengthM: 64, gapM: 4, berths: 1, passes: false, tracks: 2 },
   // Streetcars and buses on streets run at the congested road speed (see profileOf) when their streets are known;
   // cruiseKmh is the fallback.
   streetcar: { cruiseKmh: 16, dwellMin: 0.35, accessM: 600, label: 'streetcar', rampMin: 0.25, topKmh: 50, road: { maxKmh: 50, accelMin: 0.25 },
-    lengthM: 34, berths: 1, passes: false, tracks: 1 },
-  regional: { cruiseKmh: 70, dwellMin: 1, accessM: 1500, label: 'train', rampMin: 0.6, topKmh: 130, lengthM: 305, berths: 1, passes: false, tracks: 2 },
+    lengthM: 34, gapM: 4, berths: 1, passes: false, tracks: 1 },
+  regional: { cruiseKmh: 70, dwellMin: 1, accessM: 1500, label: 'train', rampMin: 0.6, topKmh: 130, lengthM: 305, gapM: 5, berths: 1, passes: false, tracks: 2 },
   bus: { cruiseKmh: 20, dwellMin: 0.3, accessM: 500, label: 'bus', rampMin: 0.25, topKmh: 60, road: { maxKmh: 60, accelMin: 0.25 },
-    lengthM: 16, berths: 2, passes: true, tracks: 1 },
+    lengthM: 16, gapM: 4, berths: 2, passes: true, tracks: 1 },
 };
+// Metres of the vehicles the city's lines came with (rail.json); others bring theirs (vehicle.lengthM).
+const LENGTHS = { TR6: 138, T1_6: 138, TR4: 92, LFLRV: 60, LRV48: 48, TTC_LFSC: 30, TTC_BUS: 12, GO_T8: 226, GO_T10: 278, GO_T12: 330, UP_TRAIN: 78 };
+/** A vehicle's length, metres (v: {code, lengthM}). */
+export const lengthOf = (v, mode) => v.lengthM ?? LENGTHS[v.code] ?? MODE[mode].lengthM - MODE[mode].gapM;
+// The road or track one of a line's vehicles takes up, with the gap left to the one ahead.
+const lenOf = (line) => line.lengthM + MODE[line.mode].gapM;
 // Metres a minute per minute a vehicle speeds up and brakes at.
 const accelOf = (mode) => (mode.topKmh * 1000) / 60 / mode.rampMin;
 // A bus route's turnaround (from its last stop round to the first stop of its other direction): this speed, plus
@@ -250,7 +256,7 @@ function addLine(net, l, hash = null) {
   const { kx, ky } = net;
   const li = net.lines.length;
   const line = {
-    id: l.id, name: l.name, mode: l.mode, colour: l.colour, cap: l.vehicle.capacity, player: hash !== null, hash,
+    id: l.id, name: l.name, mode: l.mode, colour: l.colour, cap: l.vehicle.capacity, lengthM: lengthOf(l.vehicle, l.mode), player: hash !== null, hash,
     retired: false, services: [], pad: PADDING[l.padding] ?? PADDING.normal, buses: l.buses ?? null,
     tph: l.tripsPerHour ?? { weekday: l.weekdayTripsPerHour, saturday: l.weekdayTripsPerHour, sunday: l.weekdayTripsPerHour },
   };
@@ -1017,7 +1023,7 @@ function legModel(net, sv, leg, p0, p1, t, v0, noise, incident, stopEnd, endCap,
   const mode = MODE[line.mode];
   const top = (mode.topKmh * 1000) / 60;
   const S = Math.abs(p1 - p0);
-  const M = { S, A, top, stopEnd, endCap, fixed, lengthM: mode.lengthM, pts: [0, S], what: [-1, -1], caps: [top],
+  const M = { S, A, top, stopEnd, endCap, fixed, lengthM: lenOf(line), pts: [0, S], what: [-1, -1], caps: [top],
     inc: null, incAt: -1, sig: null, fwd: true, SIG: net.signals };
   if (fixed >= 0) return M;
   const rr = ownWay(line) ? null
@@ -1996,7 +2002,7 @@ export class Trains {
     // (no sooner than the one that left before it is a length on: two sent at once leave one after the other)
     const dk = n.v * 2 + n.d;
     start = Math.max(start, this.nextOff.get(dk) ?? -Infinity);
-    this.nextOff.set(dk, start + Math.sqrt((2 * MODE[line.mode].lengthM) / accelOf(MODE[line.mode])));
+    this.nextOff.set(dk, start + Math.sqrt((2 * lenOf(line)) / accelOf(MODE[line.mode])));
     // (the platform it leaves from: where it stood, or one free for a train from the depot)
     const track0 = tr.lineUp ? tr.lineUp.track : this.freeTrack(n.v * 2 + n.d, MODE[line.mode].tracks);
     if (tr.lineUp) this.moveUp(n.v * 2 + n.d, start); // those waiting behind it move up
@@ -2173,7 +2179,7 @@ export class Trains {
     // stands or is going to (m), the minutes its last move starts (go) and ends (free), and its motion (M, from
     // minute t0) to add its moves to.
     const u = { r1: rank, track, front: sv.turn ? sv.turn.end : dir.pos[last], sgn: Math.sign(dir.pos[last] - dir.pos[last - 1]) || 1,
-      len: mode.lengthM, A: accelOf(mode), m: this.stopM(tr, dir, last), go: -Infinity, C: Infinity, free: tr.t0 + tr.depart[last],
+      len: lenOf(this.net.lines[sv.line]), A: accelOf(mode), m: this.stopM(tr, dir, last), go: -Infinity, C: Infinity, free: tr.t0 + tr.depart[last],
       M: tr.motion, t0: tr.t0 };
     tr.lineUp = u;
     // Once its riders are off, to its place, once those ahead are clear of it: round a turnaround at its speed.
@@ -2200,9 +2206,10 @@ export class Trains {
   moveUp(key, T) {
     const q = this.idle.get(key);
     if (!q?.length) return;
-    const mode = MODE[this.net.lines[this.net.services[q[0].v].line].mode];
+    const line = this.net.lines[this.net.services[q[0].v].line];
+    const mode = MODE[line.mode];
     const tracks = mode.tracks;
-    let after = T + Math.sqrt((2 * mode.lengthM) / accelOf(mode)); // (the one leaving a length on)
+    let after = T + Math.sqrt((2 * lenOf(line)) / accelOf(mode)); // (the one leaving a length on)
     q.forEach((o, i) => {
       const r = placeOf(i, tracks);
       const u = o.lineUp;
@@ -2298,7 +2305,7 @@ export class Trains {
         tr.rank = placeOf((this.idle.get(key)?.length ?? 0) + ib.size, mode.tracks);
         tr.track = tr.rank > 0 ? -1 : this.freeTrack(key, mode.tracks); // (the platform it pulls in at)
         ib.add(tr);
-        const behind = tr.rank * mode.lengthM - (sv.turn ? Math.abs(sv.turn.end - dir.pos[last]) : 0);
+        const behind = tr.rank * lenOf(net.lines[sv.line]) - (sv.turn ? Math.abs(sv.turn.end - dir.pos[last]) : 0);
         const off = Math.min(behind, Math.max(0, Math.abs(dir.pos[last] - dir.pos[k]) - 1));
         if (off > 0) (tr.stands ??= new Map()).set(last, dir.pos[last] - Math.sign(dir.pos[last] - dir.pos[k]) * off);
       }
@@ -2325,7 +2332,7 @@ export class Trains {
     const drive = () => {
       L.model = legModel(net, sv, leg, p0, p1, when, v0, noise, incident, stop, endCap, A, f);
       // (where it may stop behind another: its berths; at the end of the line, behind one still there)
-      L.model.zone = next === last ? (L.end >= 0 ? mode.lengthM : 0) : stop ? (mode.berths - 1) * mode.lengthM : 0;
+      L.model.zone = next === last ? (L.end >= 0 ? L.model.lengthM : 0) : stop ? (mode.berths - 1) * L.model.lengthM : 0;
       return this.driveLeg(tr, L, when, 0, v0);
     };
     let r = drive();
@@ -2369,9 +2376,9 @@ export class Trains {
       // the other)
       const tie = map === same ? 0 : FOLLOW.tieM;
       if (sy !== null && (sy > reach || sy < s - tie || (sy <= s + tie && Y.seq > tr.seq))) return;
-      const mode = MODE[net.lines[net.services[Y.v].line].mode];
-      const AY = accelOf(mode);
-      const gap = (L.model.lengthM + mode.lengthM) / 2 + (signalled ? FOLLOW.marginM : 0);
+      const lineY = net.lines[net.services[Y.v].line];
+      const AY = accelOf(MODE[lineY.mode]);
+      const gap = (L.model.lengthM + lenOf(lineY)) / 2 + (signalled ? FOLLOW.marginM : 0);
       (sy === null ? later : on).push({ Y, sy, firm, gap, same: map === same, ended: Y.k >= Y.arrive.length, bound: (q, x) => {
         const [p, v] = motionState(Y.motion, Math.min(q, firm) - Y.t0);
         const y = map(p);
@@ -2496,15 +2503,11 @@ export class Trains {
     const h = FOLLOW.stepMin;
     const tau = FOLLOW.reactMin;
     const push = (a) => { if (!P.length || Math.abs(P[P.length - 2] - a) > 1e-9) P.push(t, s, v, a, 0); };
-    // Coming to rest d metres on (as gently as it can in that room).
+    // Coming to rest d metres on: as gently as it can in that room, or, too slow for that (one held just short of it
+    // creeps, and would take days over the last centimetres), speeding up first.
     const stopIn = (d) => {
-      if (d > 1e-3 && v > 1e-6) { push(-(v * v) / (2 * d)); t += (2 * d) / v; }
-      else if (d > 1e-3) {
-        const T = 2 * Math.sqrt(d / A);
-        push(A);
-        P.push(t + T / 2, s + d / 2, (A * T) / 2, -A, 0);
-        t += T;
-      }
+      if (d > 1e-3 && v * v >= A * d) { push(-(v * v) / (2 * d)); t += (2 * d) / v; }
+      else if (d > 1e-3) t += stretch(P, t, s, v, 0, Infinity, d, A);
       s += d;
       v = 0;
     };
@@ -2538,8 +2541,10 @@ export class Trains {
         if (w < hard) { hard = w; who = Ld; wb = b; }
       }
       const held = hard < want - 1e-9;
-      // Stopping in its berth behind one standing at the stop: it has got there.
-      if (who && held && M.zone && s >= S - M.zone - 0.5 && (who.standAt(t1) || who.ended) && wb - s < 0.5 && v * v <= 2 * A * Math.max(0, wb - s) + 1e-9) {
+      // Stopping in its berth behind one standing at the stop: it has got there. At the end of the line, others may
+      // have passed it on the way and taken its place: it joins the line behind the last of them, wherever that is.
+      const berth = who && held && M.zone && (s >= S - M.zone - 0.5 ? who.standAt(t1) || who.ended : who.ended && who.bound(t1 + 1, s) === wb);
+      if (berth && wb - s < 0.5 && v * v <= 2 * A * Math.max(0, wb - s) + 1e-9) {
         stopIn(Math.max(0, wb - s));
         return { why: 'end', t, s, v };
       }
@@ -2778,7 +2783,7 @@ export class Trains {
     if (mode.tracks < 2) return 0;
     const dir = sv.dirs[run.d];
     const m = this.metresAt(run, t);
-    const near = (x, j) => (j >= 0 ? (j - (mode.tracks - 1) / 2) * Math.max(0, 1 - Math.abs(m - x) / mode.lengthM) : 0);
+    const near = (x, j) => (j >= 0 ? (j - (mode.tracks - 1) / 2) * Math.max(0, 1 - Math.abs(m - x) / lenOf(this.net.lines[sv.line])) : 0);
     return near(dir.pos[0], run.track0 ?? -1) + near(dir.pos[dir.pos.length - 1], run.lineUp ? run.lineUp.track : run.track ?? -1);
   }
 

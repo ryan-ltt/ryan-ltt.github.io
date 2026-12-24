@@ -20,7 +20,7 @@ const HISTORY = 50;
 const HINTS = {
   regrade: 'Click the line to select it in pieces, station to station or where its grade changes (shift-click for every piece from the last). Re-grading closes the stretches being worked on.',
   tracks: 'Click stretches to select them. Two more tracks are built beside the line while it keeps running.',
-  stations: 'Click a station to close it, or a closed one (✕) to reopen it: no selection needed. To add one, select stretches, then click the selected track. Longer platforms apply to the selected stations.',
+  stations: 'Click a station to close it, or a closed one (✕) to reopen it: no selection needed. To add one, select stretches, then click the selected track.',
   convert: 'Converting rebuilds the whole line for subway trains; it closes while that is done.',
 };
 
@@ -187,8 +187,9 @@ export class ChangeEditor {
       regrade: `<div class="seg plain" role="group" aria-label="New grade" data-grades>${GRADES.map((g) =>
         `<button data-grade="${g}"${c.grade === g ? ' class="on"' : ''}><i class="grade-sw ${g}"></i>${GRADE_LABEL[g]}</button>`).join('')}</div>`,
       tracks: '',
-      stations: go ? '<span class="pal-label">Metrolinx stops every train at a new station</span>' : own ? ''
-        : `<label class="check"><input type="checkbox" data-lengthen${c.lengthen ? ' checked' : ''}> Longer platforms</label>`,
+      stations: go ? '<span class="pal-label">Metrolinx stops every train at a new station</span>' : [
+        !own && (this.line.short?.length || c.lengthen) ? `<label class="check" title="For longer trains: needed at ${esc((this.line.short ?? []).map((id) => this.hooks.stationName(id)).join(', '))}"><input type="checkbox" data-lengthen${c.lengthen ? ' checked' : ''}> Longer platforms</label>` : '',
+        lrt && !this.line.offStreet ? `<label class="check" title="For driverless light metro trains: needed at every station"><input type="checkbox" data-high${c.high ? ' checked' : ''}> Light metro platforms</label>` : ''].join(''),
       convert: `<span class="pal-label">To subway; street track goes</span><div class="seg plain" role="group" aria-label="Street track" data-grades>${['tunnel', 'elevated'].map((g) =>
         `<button data-grade="${g}"${c.grade === g ? ' class="on"' : ''}><i class="grade-sw ${g}"></i>${GRADE_LABEL[g]}</button>`).join('')}</div>`,
     }[c.type];
@@ -235,6 +236,8 @@ export class ChangeEditor {
     };
     const len = q('[data-lengthen]');
     if (len) len.onchange = () => { this.snapshot(); c.lengthen = len.checked; this.update(); };
+    const high = q('[data-high]');
+    if (high) high.onchange = () => { this.snapshot(); c.high = high.checked; this.update(); };
     const details = (open) => {
       q('[data-details]').hidden = !open;
       q('[data-act="details"]').setAttribute('aria-expanded', String(open));

@@ -15,11 +15,23 @@ const zoomCurve = (stops, f) => ['interpolate', ['exponential', 1.4], ['zoom'], 
 // Up close, a streetcar or LRT line whose track is drawn in the street (lanes.js, streettrack.json "covered") hands
 // over to it: the line's colour runs along its real tracks there instead.
 let trackLines = [];
-const lineOpacity = (layer) => {
-  const base = layer === 'rail-streetcar' ? 0.85 : 1;
-  if (!trackLines.length || (layer !== 'rail-streetcar' && layer !== 'rail-lrt')) return base;
-  return ['interpolate', ['linear'], ['zoom'], 16, base, 17, ['case', ['in', ['get', 'line'], ['literal', trackLines]], 0, base]];
+let raised = false; // 3D: track up on its deck is drawn there from further out (decks.js; flat: lanes.js)
+const lineOpacity = (layer, picked = null) => {
+  const base = picked ? ['case', ['==', ['get', 'line'], picked], 1, 0.18] : layer === 'rail-streetcar' ? 0.85 : 1;
+  const near = picked || !trackLines.length || (layer !== 'rail-streetcar' && layer !== 'rail-lrt') ? base
+    : ['case', ['in', ['get', 'line'], ['literal', trackLines]], 0, base];
+  const off = (x) => ['case', ['boolean', ['get', 'up'], false], 0, x];
+  if (!raised) return ['interpolate', ['linear'], ['zoom'], 16, base, 17, off(near)];
+  return ['interpolate', ['linear'], ['zoom'], 13.5, base, 14.5, off(base), 16, off(base), 17, off(near)];
 };
+/** 3D on or off. upOf(line, coords) → [[coords, whether it is up on its deck]], when that has changed. */
+export function setRailUp(map, on, upOf = null) {
+  raised = on;
+  if (upOf) map.getSource('rail').setData({ type: 'FeatureCollection', features: railLines.flatMap((f) => upOf(f.properties.line, f.geometry.coordinates).map(([coordinates, up]) => (
+    { type: 'Feature', properties: { ...f.properties, up }, geometry: { type: 'LineString', coordinates } }))) });
+  for (const layer of LINE_LAYERS) map.setPaintProperty(layer, 'line-opacity', lineOpacity(layer));
+}
+let railLines = []; // the city's lines' pieces, as drawn
 
 /** The lines drawn along their tracks up close (lanes.js). */
 export function setTrackLines(map, ids) {
@@ -185,6 +197,7 @@ function pillImage(from, to) {
 
 export function addRail(map, rail) {
   const { lines, labels, markers, connectors } = railGeoJSON(rail);
+  railLines = lines.features;
   map.addSource('rail', { type: 'geojson', data: lines });
   map.addSource('station-labels', { type: 'geojson', data: labels });
   map.addSource('station-markers', { type: 'geojson', data: markers });
@@ -304,8 +317,7 @@ export function addRail(map, rail) {
 /** Dim every line except `lineId` (or restore all when null). */
 export function highlightLine(map, lineId) {
   for (const layer of LINE_LAYERS) {
-    map.setPaintProperty(layer, 'line-opacity',
-      lineId ? ['case', ['==', ['get', 'line'], lineId], 1, 0.18] : lineOpacity(layer));
+    map.setPaintProperty(layer, 'line-opacity', lineOpacity(layer, lineId));
   }
 }
 

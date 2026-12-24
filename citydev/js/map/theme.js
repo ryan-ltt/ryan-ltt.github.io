@@ -37,6 +37,7 @@ const DARK = {
   '#fbf9f4': '#8e8578', '#dcc49c': '#66583f', '#e2b43c': '#b38c2c', '#bfb6a5': '#433d36',
   '#e0c48e': '#6d5a34', '#3b2f23': '#efe4d2', '#fffaf1': '#1d1a17',
   '#bdb4a3': '#4c463e', '#aaa294': '#38332d', '#8a8377': '#9a9184', '#e6ddcc': '#57514a', '#e8c14a': '#b8902e',
+  '#ddd3c1': '#5c554b', '#a39a8b': '#a3998b', '#6b6051': '#080706', // (an elevated line's deck and shadow)
   // bike share stations, by how busy (bikeshare.js): brighter, not darker, and their rims
   '#b7cbb9': '#31493a', '#7fb08a': '#4a7f5c', '#3f8f5b': '#62b57f', '#1d6b3f': '#a2ecb9', '#fffaf3': '#161412',
   // the sky in 3D (main.js)

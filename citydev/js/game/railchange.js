@@ -8,7 +8,7 @@
 // (sel: part indices u):
 //   {type: 'regrade', sel, grade}                 bury, elevate or bring down the selected stretches
 //   {type: 'tracks', sel}                         double → four tracks (more trains an hour; express later)
-//   {type: 'stations', sel, add: [{m, lon, lat, name}], close: [station id], open: [station id], lengthen}
+//   {type: 'stations', sel, add: [{m, lon, lat, name}], close: [station id], open: [station id], lengthen, high}
 //                                                 infill, close, reopen (stations a change closed), longer platforms
 //   {type: 'convert', sel, grade}                 LRT → subway, the whole line; its street-running track goes to
 //                                                 `grade` (tunnel or elevated)
@@ -85,7 +85,7 @@ export const partOf = (plan, type) => plan.parts.find((x) => x.type === type);
 // A new, empty part.
 export function blankPart(type, line) {
   if (type === 'regrade') return { type, sel: [], grade: line.mode === 'lrt' ? 'elevated' : 'tunnel' };
-  if (type === 'stations') return { type, sel: [], add: [], close: [], open: [], lengthen: false };
+  if (type === 'stations') return { type, sel: [], add: [], close: [], open: [], lengthen: false, high: false };
   if (type === 'convert') return { type, sel: [], grade: 'tunnel' };
   return { type, sel: [] };
 }
@@ -209,7 +209,8 @@ function evaluatePart(c, line, stretches, ctx) {
       res.problems.push(`The selection is already ${GRADE_LABEL[g].toLowerCase()}: nothing to re-grade`);
       res.nothing = true;
     }
-    if (line.mode === 'lrt' && g === 'surface') res.note = 'On the surface the LRT runs in its own lanes in the street.';
+    if (line.offStreet && g === 'surface') res.problems.push('Light metro trains can’t run on the street');
+    else if (line.mode === 'lrt' && g === 'surface') res.note = 'On the surface the LRT runs in its own lanes in the street.';
   } else if (c.type === 'tracks') {
     const todo = sel.filter((u) => stretches[units[u].k].tracks < 4);
     let track = 0;
@@ -243,16 +244,26 @@ function evaluatePart(c, line, stretches, ctx) {
       if (Math.min(outside(near.from) ? Infinity : s.m - near.m0, outside(near.to) ? Infinity : near.m1 - s.m) < M.spacing / 2) res.problems.push(`${s.name} is too close to the next station`);
     }
     if (c.lengthen) {
-      const st = res.stationsIn.filter((id) => !c.close.includes(id));
+      const st = res.stationsIn.filter((id) => !c.close.includes(id) && (line.short?.includes(id) ?? true));
+      if (!st.length) res.problems.push('The platforms there are long enough already');
+      res.longer = st;
       st.forEach(box);
       add(`Longer platforms at ${st.length} station${st.length === 1 ? '' : 's'}`, st.reduce((t, id) => t + M.perStation[stationGrade(stretches, id)] * LENGTHEN, 0));
       days = Math.max(days, SETUP_DAYS + st.length * 1.5);
     }
+    if (c.high) { // light metro platforms (M8 stage 2)
+      const st = res.stationsIn.filter((id) => !c.close.includes(id) && !line.high?.[id]);
+      if (!st.length) res.problems.push('The platforms there are light metro ones already');
+      res.raised = st;
+      st.forEach(box);
+      add(`Light metro platforms at ${st.length} station${st.length === 1 ? '' : 's'}`, st.reduce((t, id) => t + M.perStation[stationGrade(stretches, id)] * LENGTHEN, 0));
+      days = Math.max(days, SETUP_DAYS + st.length * 1.5);
+    }
     if (c.close.length) res.items.push([`Close ${c.close.map(name).join(', ')}`, 0]);
     if (open.length) res.items.push([`Reopen ${open.map(name).join(', ')}`, 0]);
-    if ((c.close.length || open.length) && !c.add.length && !c.lengthen) days = CLOSE_DAYS; // nothing to build: notice to riders
-    if (!c.add.length && !c.close.length && !open.length && !c.lengthen) res.nothing = true;
-    if (res.nothing) res.problems.push('Click the selected track to add a station, a station to close or reopen it, or choose longer platforms');
+    if ((c.close.length || open.length) && !c.add.length && !c.lengthen && !c.high) days = CLOSE_DAYS; // nothing to build: notice to riders
+    if (!c.add.length && !c.close.length && !open.length && !c.lengthen && !c.high) res.nothing = true;
+    if (res.nothing) res.problems.push('Click the selected track to add a station, a station to close or reopen it, or choose new platforms');
     if (c.close.length) res.note = 'A closed station’s riders walk to the next one or find another way.';
   } else if (c.type === 'convert') {
     if (line.mode !== 'lrt') {
@@ -315,7 +326,7 @@ export const changeTitle = (plan, stretches, stationName) => {
     if (c.type === 'convert') return 'Convert to subway';
     const where = whereOf(c.sel);
     if (c.type === 'stations') {
-      if (!c.add.length && !c.lengthen) {
+      if (!c.add.length && !c.lengthen && !c.high) {
         return [c.close.length ? `Close ${c.close.map(stationName).join(', ')}` : '',
           c.open?.length ? `Reopen ${c.open.map(stationName).join(', ')}` : ''].filter(Boolean).join(' · ');
       }

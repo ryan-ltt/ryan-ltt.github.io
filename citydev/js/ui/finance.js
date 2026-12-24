@@ -73,20 +73,24 @@ export function renderOverview(el, fin, live) {
 }
 
 // needs: buses the routes need at the busiest time, by vehicle.
-export function renderFleet(el, fin, needs) {
+// swaps: {vehicle: {n (electric buses to buy), cost}} to turn all its routes electric.
+// canBuy(vehicle): whether a route can run it.
+export function renderFleet(el, fin, needs, swaps = {}, canBuy = () => true) {
   draw(el, `
     ${Object.entries(VEHICLES).map(([v, info]) => {
       const own = fin.fleet[v];
       const need = needs[v] ?? 0;
       const short = Math.max(0, need - own);
       const price = ECONOMY.busPrice[v];
+      const off = (n) => (n * price > fin.available || !canBuy(v) ? ' disabled' : '');
       return `<div class="fleet-row">
-        <div><b>${info.label}</b><span class="soft">${info.capacity} riders · ${money(price)} each</span></div>
+        <div><b>${info.label}</b><span class="soft">${info.capacity} riders · ${money(price)} each · $${ECONOMY.hourly[v]}/h${info.lanes ? ' · needs bus lanes' : ''}</span></div>
         <div class="fleet-count ${short ? 'neg' : ''}">own ${own} · need ${need}</div>
         <div class="fleet-buy">
-          ${short ? `<button data-buy="${v}" data-n="${short}" class="primary"${short * price > fin.available ? ' disabled' : ''}>Buy ${short} · ${money(short * price)}</button>` : ''}
-          <button data-buy="${v}" data-n="1"${price > fin.available ? ' disabled' : ''}>+1</button>
-          <button data-buy="${v}" data-n="10"${10 * price > fin.available ? ' disabled' : ''}>+10</button>
+          ${short ? `<button data-buy="${v}" data-n="${short}" class="primary"${off(short)}>Buy ${short} · ${money(short * price)}</button>` : ''}
+          <button data-buy="${v}" data-n="1"${off(1)}>+1</button>
+          <button data-buy="${v}" data-n="10"${off(10)}>+10</button>
+          ${swaps[v] ? `<button data-swap="${v}"${swaps[v].cost > fin.available ? ' disabled' : ''} title="Buys ${swaps[v].n} electric buses and puts every one of these routes on them">All electric · ${money(swaps[v].cost)}</button>` : ''}
         </div>
       </div>`;
     }).join('')}
