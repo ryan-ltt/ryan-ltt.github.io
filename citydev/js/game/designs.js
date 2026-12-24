@@ -572,10 +572,10 @@ export function starter({ form, use, budget, room, setting = 'local', seed }) {
     const most = Math.min(MAX_TOWERS, fitRow * (D >= 2 * pw + gap + 15 ? 2 : 1));
     // The fewest towers (from one for about 30,000 m²) whose height stays under the limit, as far as they fit.
     const size = (n) => {
-      const rows = n > 2 && D >= 2 * pw + gap + 15 ? 2 : 1;
+      const rows = (n > 2 || n > fitRow) && D >= 2 * pw + gap + 15 ? 2 : 1;
       const perRow = Math.ceil(n / rows);
-      const w = perRow * pw + (perRow - 1) * gap + 10;
-      const d = rows * pw + (rows - 1) * gap + 10;
+      const w = Math.min(W, perRow * pw + (perRow - 1) * gap + 10);
+      const d = Math.min(D - 3, rows * pw + (rows - 1) * gap + 10);
       return { n, rows, perRow, w, d, s: (F - w * d * 4) / (n * 700) };
     };
     let t = size(clamp(Math.round(F / 30000), 1, most));
@@ -604,9 +604,10 @@ export function starter({ form, use, budget, room, setting = 'local', seed }) {
     const nRows = clamp(Math.round(F / (48 * 12 * 3)), 1, deep * Math.max(1, Math.floor((W + 6) / 54)));
     const cols = Math.ceil(nRows / deep);
     const mat = material(r, LOOKS.low, setting);
+    const w = Math.min(48, W);
     for (let k = 0; k < nRows; k++) {
       const col = Math.floor(k / deep), row = k % deep;
-      parts.push({ kind: 'row', x: (col - (cols - 1) / 2) * 54, y: 6 + row * 24, w: 48, d: 12, storeys: 3, shape: 'rect', step: 0, retail: false, mat });
+      parts.push({ kind: 'row', x: (col - (cols - 1) / 2) * 54, y: 6 + row * 24, w, d: 12, storeys: 3, shape: 'rect', step: 0, retail: false, mat });
     }
   }
   const b = boundsOf(parts.map((p) => rect(p.x - p.w / 2, p.y, p.x + p.w / 2, p.y + p.d)));

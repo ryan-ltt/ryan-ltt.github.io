@@ -121,7 +121,10 @@ export class Developments {
 
   // A site's setting, and so the forms that suit it (designs.js): station, arterial or local.
   async site(lon, lat, need) {
-    const frame = await this.hooks.fit(lon, lat, need);
+    return this.siteOn(await this.hooks.fit(lon, lat, need), lon, lat);
+  }
+
+  siteOn(frame, lon, lat) {
     const zone = this.zoneOf(lon, lat);
     const setting = this.hooks.rapidM(zone) <= DEV.stationM ? 'station' : ARTERIAL.has(frame.cls) ? 'arterial' : 'local';
     return { frame, zone, setting };
@@ -139,10 +142,11 @@ export class Developments {
   // What would be built at (lon, lat): the site, the brief and the design. add() builds from it, and a developer's
   // offer is previewed with it before it is taken (the same seed gives the same building).
   // custom: a design of your own (designs.js customDesign; a partnership's), kept whole in the brief.
-  async plan({ lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, spaces, seed, custom }) {
+  // site: the one you chose, with the street it faces (siteOn), else the best one at (lon, lat).
+  async plan({ lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, spaces, seed, custom, site }) {
     const u = USES[use];
     if (!u) throw new Error(`Unknown use ${use}: ${Object.keys(USES).join(', ')}`);
-    let { frame, zone, setting } = await this.site(lon, lat);
+    let { frame, zone, setting } = site ?? await this.site(lon, lat);
     if (custom) {
       const brief = { form: 'custom', custom, setting };
       return { frame, zone, setting, brief, massing: design({ use, ...brief, seed }) };
@@ -216,9 +220,9 @@ export class Developments {
 
   // lot: the surface parking lot it is built on ({id, spaces}: the spaces lost, for M7's drivers).
   async add({ name, lon, lat, use = 'homes', form, towers, budget, homes = 0, jobs = 0, seats = 0, announceDays = DEV.announceDays,
-    buildDays, source = null, contract = null, partner = null, seed, infill = false, custom, approval = false, lot = null, spaces, fee, cost }) {
+    buildDays, source = null, contract = null, partner = null, seed, infill = false, custom, approval = false, lot = null, spaces, fee, cost, site }) {
     const id = `D${this.next++}`;
-    const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, spaces, seed: seed ?? id, custom });
+    const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, spaces, seed: seed ?? id, custom, site });
     if (custom) use = massing.use; // homes, or homes over shops if any part has them
     const u = USES[use];
     // People per home: the zone's own ratio (Toronto's is about 2.2), or the design's mix of homes.

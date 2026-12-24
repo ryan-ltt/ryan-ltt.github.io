@@ -43,7 +43,7 @@ function loadStreets() {
       for (let j = 0; j < g.length; j += 2) pts.push([(x += g[j]), (y += g[j + 1])]);
       pts.push([s.nodes[2 * E.b[k]], s.nodes[2 * E.b[k] + 1]]);
       for (let j = 1; j < pts.length; j++) {
-        const seg = [pts[j - 1][0] / 1e5, pts[j - 1][1] / 1e5, pts[j][0] / 1e5, pts[j][1] / 1e5, cls, k];
+        const seg = [pts[j - 1][0] / 1e5, pts[j - 1][1] / 1e5, pts[j][0] / 1e5, pts[j][1] / 1e5, cls, k, s.names[E.name[k]]];
         const key = `${Math.floor((seg[0] + seg[2]) / 2 / CELL)},${Math.floor((seg[1] + seg[3]) / 2 / CELL)}`;
         if (!grid.has(key)) grid.set(key, []);
         grid.get(key).push(seg);
@@ -152,22 +152,33 @@ const crosses = (px, py, [ax, ay, bx, by]) => {
 };
 
 // The street a site faces: the lot's frame, its origin on the street's edge nearest the site, x along the
-// street and y toward the site. {lon, lat, ux, uy, vx, vy, cls, highwayM, railM, room, blocked}; with no street
+// street and y toward the site. {lon, lat, ux, uy, vx, vy, cls, name, highwayM, railM, room, blocked}; with no street
 // near, a north-facing frame centred on the site. A lot never faces a motorway; highwayM is how far the site is from
-// one (Infinity past the search), so infill keeps off them, and railM from track. room: how far the block runs from
-// the lot's origin to the next streets and barriers, to each side and behind ({left, right, back} metres, at most
-// ROOM_M), so a lot keeps off them. blocked: a barrier at the lot's own frontage.
+// one (Infinity past the search), so infill keeps off them, and railM from track. room: the biggest lot the block has
+// room for at the origin, to the next streets and barriers ({left, right, back} metres), so a lot keeps off them.
+// blocked: a barrier at the lot's own frontage.
 const ROOM_M = 250;
+export const LOT_M = [250, 200]; // the biggest lot there is: along the street, and deep
 const HALF = { motorway: 15, trunk: 12, primary: 10, secondary: 9, tertiary: 7 }; // half a street's width, metres
+const FACE = {
+  along: 45, // metres either way of the site its street is followed for the line the lot is set to
+  same: Math.cos((30 * Math.PI) / 180), // two directions as good as one
+  bend: 4, // metres the street itself may bend into the lot before it counts
+  main: { trunk: 10, primary: 10, secondary: 10, tertiary: 5 }, // as if this much nearer: a site faces the main street of two
+  cramped: 60, // as if this much further: no room for a lot
+  short: 25, // the same: a lot too shallow to reach the site
+  keep: 45, // as if this much nearer, each: the street, and the side, the site faced before
+};
 // A site too cramped for its lot: a barrier at its frontage, or a design that outgrew the room it was given (need:
 // the lot it must hold, {w, d} metres; developments.js plan). Tried again SHIFT_M away to each side of the nearest
 // barrier, or along the street both ways and behind the block, then twice as far, keeping the roomiest.
 const SHIFT_M = 45;
+const WANT = { w: 30, d: 20 };
+const cramped = (f, want) => f.blocked || (f.room && (f.room.back < want.d || f.room.left + f.room.right < want.w));
 export async function fitStreet(lon, lat, need = null) {
-  const want = need ?? { w: 30, d: 20 };
-  const cramped = (x) => x.blocked || (x.room && (x.room.back < want.d || x.room.left + x.room.right < want.w));
-  const f = await fitAt(lon, lat);
-  if (!cramped(f) || (!need && !f.blocked)) return f;
+  const want = need ?? WANT;
+  const f = await fitAt(lon, lat, want);
+  if (!cramped(f, want) || (!need && !f.blocked)) return f;
   const near = nearestOf(barriersAround(lon, lat));
   let dirs;
   if (near && near.d < 100) {
@@ -181,131 +192,212 @@ export async function fitStreet(lon, lat, need = null) {
   let best = f;
   for (const far of [SHIFT_M, 2 * SHIFT_M]) {
     for (const [dx, dy] of dirs) {
-      const g = await fitAt(lon + (dx * far) / kx, lat + (dy * far) / M_LAT);
-      if ((cramped(best) && !cramped(g)) || (cramped(best) === cramped(g) && area(g) > area(best))) best = g;
+      const g = await fitAt(lon + (dx * far) / kx, lat + (dy * far) / M_LAT, want);
+      const [a, b] = [cramped(best, want), cramped(g, want)];
+      if ((a && !b) || (a === b && area(g) > area(best))) best = g;
     }
-    if (!cramped(best)) break;
+    if (!cramped(best, want)) break;
   }
   return best;
 }
-async function fitAt(lon, lat) {
+// The streets a site could face, the best first: the frames of those round its block (one for each side of it). was:
+// the frame it had, whose street it keeps if it can. lots: rings to keep off too (other developments).
+export async function facesAt(lon, lat, was = null, want = WANT, lots = []) {
   const grid = await loadStreets();
   const kx = mLon(lat);
   const cx = Math.floor(lon / CELL);
   const cy = Math.floor(lat / CELL);
-  let best = null;
-  let highwayM = Infinity;
-  const near = []; // the street segments around, metres from the site: [ax, ay, bx, by, half width]
+  const near = []; // the street segments around, metres from the site: [ax, ay, bx, by, half width, class, name]
   const motorways = []; // of them, motorways
   const bars = barriersAround(lon, lat);
+  for (const ring of lots) for (let i = 1; i < ring.length; i++) bars.push([...[ring[i - 1], ring[i]].flatMap(([x, y]) => [(x - lon) * kx, (y - lat) * M_LAT]), 1, 'lot']);
   const railM = nearestOf(bars.filter((s) => s[5] === 'rail'))?.d ?? Infinity;
   for (let i = -2; i <= 2; i++) {
     for (let j = -2; j <= 2; j++) {
-      for (const [x0, y0, x1, y1, cls] of segsAt(grid, `${cx + i},${cy + j}`) ?? []) {
-        const ax = (x0 - lon) * kx;
-        const ay = (y0 - lat) * M_LAT;
-        const dx = (x1 - x0) * kx;
-        const dy = (y1 - y0) * M_LAT;
-        near.push([ax, ay, ax + dx, ay + dy, HALF[cls] ?? 5]);
-        const len2 = dx * dx + dy * dy;
-        if (len2 < 1) continue;
-        const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
-        const px = ax + t * dx;
-        const py = ay + t * dy;
-        const d = Math.hypot(px, py);
-        if (cls === 'motorway') { highwayM = Math.min(highwayM, d); motorways.push([ax, ay, ax + dx, ay + dy]); continue; }
-        if (d <= SEARCH_M && (!best || d < best.d) && !bars.some((s) => crosses(px, py, s))) best = { d, px, py, dx, dy, cls };
+      for (const [x0, y0, x1, y1, cls, , name] of segsAt(grid, `${cx + i},${cy + j}`) ?? []) {
+        const s = [(x0 - lon) * kx, (y0 - lat) * M_LAT, (x1 - lon) * kx, (y1 - lat) * M_LAT, HALF[cls] ?? 5, cls, name ?? ''];
+        near.push(s);
+        if (cls === 'motorway') motorways.push(s);
       }
     }
   }
-  if (!best) {
-    // An open site (no street near; player's report 2026-12-19, a lot on Brown's Line): its lot is centred on it, so
-    // the site moves straight away from any barrier or motorway nearer than OPEN_CLEAR (an interchange's land), a few
-    // times for some on two sides.
-    const avoid = [...bars, ...motorways];
-    let sx = 0;
-    let sy = 0;
-    for (let t = 0; t < 4; t++) {
-      const nb = nearestOf(avoid, sx, sy);
-      if (!nb || nb.d >= OPEN_CLEAR) break;
-      const [ax, ay, bx, by] = nb.s;
-      const dx = bx - ax;
-      const dy = by - ay;
-      const k = Math.max(0, Math.min(1, ((sx - ax) * dx + (sy - ay) * dy) / (dx * dx + dy * dy || 1)));
-      const fx = ax + k * dx;
-      const fy = ay + k * dy;
-      let nx = sx - fx;
-      let ny = sy - fy;
-      if (Math.hypot(nx, ny) < 0.5) { nx = -dy; ny = dx; } // on the line: off to one side
-      const n = Math.hypot(nx, ny) || 1;
-      sx = fx + (nx / n) * OPEN_CLEAR;
-      sy = fy + (ny / n) * OPEN_CLEAR;
-    }
-    const at = nearestOf(bars.filter((s) => s[5] === 'rail'), sx, sy)?.d ?? Infinity;
-    return { lon: lon + sx / kx, lat: lat + sy / M_LAT, ux: 1, uy: 0, vx: 0, vy: 1, cls: null, centre: true, highwayM, railM: at };
+  const highwayM = nearestOf(motorways)?.d ?? Infinity;
+  const out = [];
+  out.motorways = motorways;
+  out.bars = bars;
+  const feet = [];
+  for (const s of near) {
+    const [ax, ay, bx, by, , cls] = s;
+    const [dx, dy] = [bx - ax, by - ay];
+    const len2 = dx * dx + dy * dy;
+    if (cls === 'motorway' || len2 < 1) continue;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
+    const [px, py] = [ax + t * dx, ay + t * dy];
+    const d = Math.hypot(px, py);
+    if (d <= SEARCH_M) feet.push({ d, px, py, s, past: Math.abs(px * dx + py * dy) > Math.abs(px * dy - py * dx) });
   }
-  const len = Math.hypot(best.dx, best.dy);
-  let ux = best.dx / len;
-  let uy = best.dy / len;
+  // (past: a street that ends well before the site, not alongside it, is faced only for want of another)
+  feet.sort((a, b) => a.past - b.past || a.d - b.d);
+  for (const { d, px, py, s, past } of feet) {
+    if (past && out.length) break;
+    // (a street across another one, or across track or water, is not on the site's block)
+    if (bars.some((b) => crosses(px, py, b)) || near.some((b) => b !== s && crosses(px * 0.95, py * 0.95, b))) continue;
+    let f = frameOn(px, py, d, s, near, bars);
+    // (the street bends into the lot, or a corner is cut off: set back a little if that gives it room)
+    for (const back of [5, 10, 20]) {
+      if (!cramped(f, want)) break;
+      const g = frameOn(px, py, d, s, near, bars, back);
+      if (!cramped(g, want)) f = g;
+    }
+    // (one frame a side of the block: the street's next segments, or a street that only changes its name)
+    if (out.some((g) => { const c = g.vx * f.vx + g.vy * f.vy; return g.name === f.name ? c > 0.5 : c > FACE.same && Math.abs((f.ox - g.ox) * g.vx + (f.oy - g.oy) * g.vy) < 15; })) continue;
+    const y = -f.ox * f.vx - f.oy * f.vy; // how deep the site is
+    const kept = was?.cls ? FACE.keep * ((was.name === f.name) + (was.vx * f.vx + was.vy * f.vy > FACE.same)) : 0;
+    f.score = d - (FACE.main[f.cls] ?? 0) - kept + (cramped(f, want) ? FACE.cramped : 0) + (f.room.back < y ? FACE.short : 0);
+    out.push(f);
+  }
+  out.sort((a, b) => a.score - b.score);
+  return Object.assign(out.map(({ ox, oy, score, bounds, ...f }) => {
+    const g = { lon: lon + ox / kx, lat: lat + oy / M_LAT, ...f, highwayM, railM };
+    Object.defineProperty(g, 'bounds', { value: bounds }); // (what is around the lot, for limitsOf: never saved)
+    return g;
+  }), { motorways, bars, highwayM });
+}
+async function fitAt(lon, lat, want) {
+  const faces = await facesAt(lon, lat, null, want);
+  if (faces.length) return faces[0];
+  // An open site (no street near; player's report 2026-12-19, a lot on Brown's Line): its lot is centred on it, so
+  // the site moves straight away from any barrier or motorway nearer than OPEN_CLEAR (an interchange's land), a few
+  // times for some on two sides.
+  const { bars, motorways, highwayM } = faces;
+  const avoid = [...bars, ...motorways];
+  let sx = 0;
+  let sy = 0;
+  for (let t = 0; t < 4; t++) {
+    const nb = nearestOf(avoid, sx, sy);
+    if (!nb || nb.d >= OPEN_CLEAR) break;
+    const [ax, ay, bx, by] = nb.s;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const k = Math.max(0, Math.min(1, ((sx - ax) * dx + (sy - ay) * dy) / (dx * dx + dy * dy || 1)));
+    const fx = ax + k * dx;
+    const fy = ay + k * dy;
+    let nx = sx - fx;
+    let ny = sy - fy;
+    if (Math.hypot(nx, ny) < 0.5) { nx = -dy; ny = dx; } // on the line: off to one side
+    const n = Math.hypot(nx, ny) || 1;
+    sx = fx + (nx / n) * OPEN_CLEAR;
+    sy = fy + (ny / n) * OPEN_CLEAR;
+  }
+  const at = nearestOf(bars.filter((s) => s[5] === 'rail'), sx, sy)?.d ?? Infinity;
+  return { lon: lon + sx / mLon(lat), lat: lat + sy / M_LAT, ux: 1, uy: 0, vx: 0, vy: 1, cls: null, centre: true, highwayM, railM: at };
+}
+// The frame of a lot on street segment s, nearest the site (0, 0) at (px, py), d metres away; extra: set back further.
+function frameOn(px, py, d, s, near, bars, extra = 0) {
+  const [, , , , half, cls, name] = s;
+  let len = Math.hypot(s[2] - s[0], s[3] - s[1]);
+  let ux = (s[2] - s[0]) / len;
+  let uy = (s[3] - s[1]) / len;
+  // The street itself: its pieces along the site that go the same way, so one short or crooked segment does not turn the
+  // lot, and a bend further on is not taken for a cross street (player's report 2026-12-24, Queens Quay).
+  const own = new Set();
+  let [sx, sy, cx, cy, w] = [0, 0, 0, 0, 0];
+  for (const q of near) {
+    const [dx, dy] = [q[2] - q[0], q[3] - q[1]];
+    const l = Math.hypot(dx, dy);
+    if (l < 0.5 || (q !== s && q[6] !== name && q[5] !== cls)) continue;
+    const c = (dx * ux + dy * uy) / l;
+    if (q !== s && Math.abs(c) < FACE.same) continue;
+    const off = (x, y) => Math.abs((x - px) * uy - (y - py) * ux);
+    if (q !== s && Math.min(off(q[0], q[1]), off(q[2], q[3])) > (q[6] === name ? 25 : 6)) continue;
+    own.add(q);
+    const n = Math.max(1, Math.ceil(l / 5));
+    for (let k = 0; k < n; k++) {
+      const [x, y] = [q[0] + (dx * (k + 0.5)) / n, q[1] + (dy * (k + 0.5)) / n];
+      if (Math.hypot(x - px, y - py) > FACE.along || off(x, y) > 8) continue;
+      const e = l / n;
+      sx += (Math.sign(c) * dx * e) / l; sy += (Math.sign(c) * dy * e) / l;
+      cx += x * e; cy += y * e; w += e;
+    }
+  }
+  if (w > 0) {
+    len = Math.hypot(sx, sy);
+    [ux, uy] = [sx / len, sy / len];
+    const t = (px - cx / w) * ux + (py - cy / w) * uy;
+    [px, py] = [cx / w + t * ux, cy / w + t * uy];
+  }
   // y points from the street to the site (to the left of the street when the site is on it).
   let vx = -uy;
   let vy = ux;
-  if (best.d > 1 && -best.px * vx - best.py * vy < 0) { vx = -vx; vy = -vy; ux = -ux; uy = -uy; }
-  // The street's edge: a few metres off its centre line.
-  const half = HALF[best.cls] ?? 5;
+  if (d > 1 && -px * vx - py * vy < 0) { vx = -vx; vy = -vy; ux = -ux; uy = -uy; }
   // Track along the street on the site's side of its centre line (a line of yours drawn down the road's edge;
   // player's report 2026-12-19): the lot's front moves back from the street edge to its clearance behind it. Track
   // down the far half of the street leaves the lot facing the street, as along any line in a median.
-  let set = 0;
+  let set = extra;
   for (const [ax, ay, bx, by, clear, kind] of bars) {
     if (kind !== 'rail') continue;
     const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 4));
     for (let k = 0; k <= n; k++) {
-      const qx = ax + ((bx - ax) * k) / n - best.px;
-      const qy = ay + ((by - ay) * k) / n - best.py;
+      const qx = ax + ((bx - ax) * k) / n - px;
+      const qy = ay + ((by - ay) * k) / n - py;
       const x = qx * ux + qy * uy;
       const y = qx * vx + qy * vy - half; // from the street's edge, toward the site
       if (Math.abs(x) <= 30 && y > -half && y < clear) set = Math.max(set, y + clear);
     }
   }
-  const ox = best.px + vx * (half + set);
-  const oy = best.py + vy * (half + set);
-  // The block (player's report 2026-12-19: lots across streets): every street and barrier around, as points every
-  // 4 m in the lot's frame, nearest first; each the block would reach cuts its back or the side it is on, whichever
-  // keeps more, to the line's clearance (half a street's width; a barrier's CLEAR). A line on the street's side of
-  // the frontage cuts only a side, and only where it crosses the frontage (a cross street, not the street itself or
-  // a line down its median).
-  const room = { left: ROOM_M, right: ROOM_M, back: ROOM_M };
-  const pts = [];
-  const lines = [...near.map((s) => [...s, 'street']), ...bars];
-  for (const [ax, ay, bx, by, clear, kind] of lines) {
+  const ox = px + vx * (half + set);
+  const oy = py + vy * (half + set);
+  // What is around the lot (player's report 2026-12-19: lots across streets): every street and barrier, as points
+  // every 4 m in the lot's frame, each kept off by its line's clearance (half a street's width; a barrier's CLEAR). A
+  // line on the street's side of the frontage counts only where it crosses the frontage (a cross street, not the street
+  // itself or a line down its median).
+  const bounds = [];
+  let blocked = false;
+  for (const q of [...near, ...bars]) {
+    const [ax, ay, bx, by] = q;
+    const bar = q.length === 6;
+    const clear = own.has(q) ? q[4] - FACE.bend : q[4];
     const [x0, y0, x1, y1] = [(ax - ox) * ux + (ay - oy) * uy, (ax - ox) * vx + (ay - oy) * vy, (bx - ox) * ux + (by - oy) * uy, (bx - ox) * vx + (by - oy) * vy];
     if (Math.max(y0, y1) <= -clear || Math.min(y0, y1) >= ROOM_M + clear || Math.max(x0, x1) <= -ROOM_M - clear || Math.min(x0, x1) >= ROOM_M + clear) continue;
     const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 4));
-    const across = Math.max(y0, y1) > 0;
-    for (let k = 0; k <= n; k++) pts.push([x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n, clear, across, kind]);
-  }
-  pts.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
-  for (const [x, y, clear, across] of pts) {
-    if (y <= -clear || y >= room.back + clear || x <= -room.left - clear || x >= room.right + clear) continue;
-    const side = Math.max(0, Math.abs(x) - clear);
-    if (y <= 0) {
-      if (!across) continue;
-      if (x >= 0) room.right = Math.min(room.right, side);
-      else room.left = Math.min(room.left, side);
-      continue;
+    const across = Math.max(y0, y1) > 0 && !own.has(q);
+    for (let k = 0; k <= n; k++) {
+      const [x, y] = [x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n];
+      if (y <= -clear || (y <= 0 && !across && !own.has(q))) continue;
+      bounds.push([x, y, clear]);
+      // A barrier at the lot's own frontage (a lot always reaches the origin, and is at least 20 × 15 m): no cut helps.
+      if (bar && q[5] !== 'lot' && Math.abs(x) < clear && y < 15 + clear) blocked = true;
     }
-    const back = Math.max(0, y - clear);
-    const byBack = (room.left + room.right) * back;
-    const bySide = (x >= 0 ? room.left + side : side + room.right) * room.back;
-    if (byBack >= bySide) room.back = back;
-    else if (x >= 0) room.right = side;
-    else room.left = side;
   }
-  for (const k in room) room[k] = Math.max(0, Math.round(room[k]));
-  // A barrier at the lot's own frontage (a lot always reaches the origin, and is at least 20 × 15 m): no cut helps.
-  const blocked = pts.some(([x, y, clear, across, kind]) => kind !== 'street' && Math.abs(x) < clear && (y > 0 || (across && y > -clear)) && y < 15 + clear);
-  return { lon: lon + ox / kx, lat: lat + oy / M_LAT, ux, uy, vx, vy, cls: best.cls, highwayM, railM, room, blocked };
+  bounds.sort((a, b) => a[1] - a[2] - b[1] + b[2]);
+  // The biggest lot at the origin: as it grows deeper it meets each in turn, which then cuts the side it is on.
+  const room = { left: 0, right: 0, back: 0 };
+  let [left, right, best] = [ROOM_M, ROOM_M, -1];
+  const depth = -ox * vx - oy * vy; // (one that reaches the site counts for more)
+  const tryAt = (back) => {
+    const area = Math.min(LOT_M[0], left + right) * Math.min(LOT_M[1], back) * (back < Math.min(depth, LOT_M[1]) ? 0.6 : 1);
+    if (left + right > 0 && area > best) { best = area; Object.assign(room, { left, right, back }); }
+  };
+  for (const [x, y, clear] of bounds) {
+    if (y - clear >= ROOM_M) break;
+    if (y - clear > 0) tryAt(y - clear);
+    if (x >= 0) right = Math.min(right, x - clear); else left = Math.min(left, -x - clear);
+  }
+  tryAt(ROOM_M);
+  for (const k in room) room[k] = Math.floor(room[k]);
+  return { ox, oy, ux, uy, vx, vy, cls, name, room, blocked, bounds };
+}
+// How far each edge of a lot could go with the others where they are: {left, right, back}, metres as in room.
+export function limitsOf(f, L) {
+  if (!f.bounds) return f.room ?? { left: 125, right: 125, back: 120 };
+  const out = { left: L.x1 - LOT_M[0], right: L.x0 + LOT_M[0], back: LOT_M[1] };
+  for (const [x, y, clear] of f.bounds) {
+    const beside = y - clear < L.y1 - 1;
+    if (beside && x > (L.x0 + L.x1) / 2) out.right = Math.min(out.right, x - clear);
+    else if (beside) out.left = Math.max(out.left, x + clear);
+    else if (x + clear > L.x0 + 1 && x - clear < L.x1 - 1) out.back = Math.min(out.back, y - clear);
+  }
+  return { left: -Math.ceil(out.left), right: Math.floor(out.right), back: Math.floor(out.back) };
 }
 
 // ---------------------------------------------------------------- geometry
@@ -548,6 +640,21 @@ export function setDesignHandles(map, d, custom, sel) {
     }
   }
   map.getSource('dz-handles').setData({ type: 'FeatureCollection', features });
+}
+
+// The lot of a site being picked or designed: its outline, the side on its street in gold (ring: lotRing's), or null.
+export function setGhostLot(map, ring) {
+  if (!map.getSource('dz-ghost')) {
+    if (!ring) return;
+    map.addSource('dz-ghost', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    const before = map.getLayer('dev-ground') ? 'dev-ground' : undefined;
+    map.addLayer({ id: 'dz-ghost-fill', type: 'fill', source: 'dz-ghost', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': COLOUR.gold, 'fill-opacity': 0.25 } }, before);
+    map.addLayer({ id: 'dz-ghost-line', type: 'line', source: 'dz-ghost', layout: { 'line-cap': 'round' },
+      paint: { 'line-color': ['case', ['has', 'front'], '#e3a92b', COLOUR.outline], 'line-width': ['case', ['has', 'front'], 6, 2] } }, before);
+  }
+  map.getSource('dz-ghost').setData({ type: 'FeatureCollection', features: ring ? [
+    { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } },
+    { type: 'Feature', properties: { front: 1 }, geometry: { type: 'LineString', coordinates: ring.slice(0, 2) } }] : [] });
 }
 
 // The 3D view shows the massing extruded, the flat view its footprints. MapLibre draws flat fills over 3D

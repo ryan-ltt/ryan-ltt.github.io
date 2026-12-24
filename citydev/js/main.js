@@ -11,7 +11,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, lotUseText, showArea, showBuilding, showDesign, showParkRide, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, fitStreet, frameOf, fromMap, pickDev, setCraneMotion, setDesignHandles, setGoneStreets, hiddenBuildings, setDemolished, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, facesAt, fitStreet, frameOf, fromMap, limitsOf, LOT_M, pickDev, setCraneMotion, setDesignHandles, setGhostLot, setGoneStreets, hiddenBuildings, setDemolished, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
@@ -703,6 +703,7 @@ async function boot() {
     map.getCanvas().style.cursor = '';
     drawDevelopments(map, developments.list);
     setDesignHandles(map, null);
+    setGhostLot(map, null);
     showContractAreas(map);
   };
   const cancelDevPick = () => {
@@ -714,12 +715,13 @@ async function boot() {
     const c = devPick.c;
     devPick.site = null;
     devPick.custom = null;
+    setGhostLot(map, null);
     drawDevelopments(map, developments.list);
     setDesignHandles(map, null);
     panel.innerHTML = `<button class="close back">Back</button><h2>${esc(c.title)}</h2><div class="kind">Pick the site</div>
       <p class="note">Click inside the purple area, within ${c.own ? `${DEVS.public.radiusM} m of a subway, LRT or frequent GO station (every 15 min, 7am to 7pm)`
-        : `${DEVS.partner.radiusM} m of ${esc(c.stations.join(', '))}`}. The lot faces the nearest street; a click on a parking lot
-      (grey, P) builds on it. Towers suit a station best; the better the transit, the faster it fills.</p>`;
+        : `${DEVS.partner.radiusM} m of ${esc(c.stations.join(', '))}`}. Parking lots are grey, P. The better the transit,
+      the faster it fills.</p>`;
     panel.hidden = false;
     panel.querySelector('.close').onclick = cancelDevPick;
   };
@@ -763,17 +765,72 @@ async function boot() {
     const p = devPick;
     p.custom = starter({ form, use: 'homes', budget: p.c.budget, room: p.site.frame.room, setting: p.site.setting, seed: p.seed });
     p.sel = null;
+    p.form = form;
+    p.edited = false;
   };
-  // Parts kept on the block (3 m off its streets) and the lot round them.
-  const roomOf = () => devPick.site.frame.room ?? { left: 125, right: 125, back: 120 };
+  // A site at a spot, with every street it could face (faces, the one chosen first), keeping the street of the frame it
+  // had (was) while it can, and off the other developments' lots.
+  const siteAt = async (lon, lat, was = null) => {
+    const lots = developments.list.filter((d) => Math.hypot((d.frame.lon - lon) * zones.hex.kx, (d.frame.lat - lat) * zones.hex.ky) < 500)
+      .map(lotRing).filter((ring) => !inRing([lon, lat], ring));
+    const faces = await facesAt(lon, lat, was, undefined, lots);
+    const frame = faces[0] && !faces[0].blocked ? faces[0] : await fitStreet(lon, lat);
+    return { ...developments.siteOn(frame, lon, lat), faces: faces.filter((f) => f === frame || !noRoom({ frame: f })).slice(0, 4) };
+  };
+  const inArea = (p, lon, lat) => (p.c.within ? p.c.within(lon, lat) : p.c.zones.includes(developments.zoneOf(lon, lat)));
+  // (a sliver between streets, or up against track)
+  const noRoom = ({ frame: f }) => f.blocked || (f.room && (f.room.left + f.room.right < 30 || f.room.back < 20));
+  // The design on a new site: sized to it again if it is still as it started, else kept, moved onto the block.
+  const setSite = (p, lon, lat, site) => {
+    Object.assign(p, { lon, lat, site, under: null, underKey: null });
+    if (!p.edited) { const { sel } = p; startFrom(p.form); p.sel = p.custom.parts[sel] ? sel : null; return; }
+    const L = p.custom.lot;
+    const R = site.frame.room ?? { left: 125, right: 125, back: 120 };
+    const w = Math.min(L.x1 - L.x0, R.left + R.right);
+    const dx = clamp(L.x0, -R.left, R.right - w) - L.x0;
+    Object.assign(L, { x0: L.x0 + dx, x1: L.x0 + dx + w, y1: Math.min(L.y1, Math.max(20, R.back)) });
+    for (const q of p.custom.parts) { q.x += dx; keepIn(q); }
+  };
+  // The parking lot it is built on, if any: the one under its middle, or where you clicked.
+  const parkingUnder = (p) => {
+    const f = p.frame ?? p.site.frame;
+    const L = p.custom.lot;
+    const mid = lotRing({ frame: f, massing: { lot: L } }).slice(0, 4).reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]);
+    const [x, y] = fromMap(f, p.lon, p.lat);
+    return parking?.at(...mid) ?? (x >= L.x0 && x <= L.x1 && y >= 0 && y <= L.y1 ? parking?.at(p.lon, p.lat) : null) ?? null;
+  };
+  // A part kept on the block (3 m off its streets), the lot grown round it.
   const keepIn = (q) => {
-    const R = roomOf();
-    const lo = -R.left + 3, hi = R.right - 3, back = Math.min(120, R.back) - 3;
+    const f = devPick.site.frame;
+    const L = devPick.custom.lot;
+    const { left, right } = limitsOf(f, L);
+    const lo = -left + 3, hi = right - 3;
     q.w = Math.min(q.w, Math.max(8, hi - lo));
-    q.d = Math.min(q.d, Math.max(8, back));
     q.x = clamp(q.x, lo + q.w / 2, Math.max(lo + q.w / 2, hi - q.w / 2));
+    L.x0 = Math.min(L.x0, Math.floor(q.x - q.w / 2 - 3));
+    L.x1 = Math.max(L.x1, Math.ceil(q.x + q.w / 2 + 3));
+    const back = limitsOf(f, L).back - 3;
+    q.d = Math.min(q.d, Math.max(8, back));
     q.y = clamp(q.y, 0, Math.max(0, back - q.d));
+    L.y1 = Math.max(L.y1, Math.ceil(q.y + q.d + 3));
   };
+  // The lot out to the block's edges: along the street first or back first, whichever is bigger.
+  const wholeBlock = () => {
+    const c = devPick.custom;
+    const grow = (order) => {
+      const M = { ...c.lot };
+      for (const k of order) {
+        const R = limitsOf(devPick.site.frame, M);
+        if (k === 'left') M.x0 = Math.min(M.x0, -R.left); else if (k === 'right') M.x1 = Math.max(M.x1, R.right); else M.y1 = Math.max(M.y1, R.back);
+      }
+      return M;
+    };
+    const m2 = (M) => (M.x1 - M.x0) * M.y1;
+    c.lot = [grow(['left', 'right', 'back']), grow(['back', 'left', 'right'])].sort((a, b) => m2(b) - m2(a))[0];
+  };
+  // The towers standing on a block.
+  const onTop = (c, q) => (q.kind !== 'block' ? [] : c.parts.filter((t) => t.kind === 'tower' && baseOf(c, t) > 0
+    && Math.abs(t.x - q.x) <= q.w / 2 && t.y + t.d / 2 >= q.y && t.y + t.d / 2 <= q.y + q.d));
   const fitLot = () => {
     const c = devPick.custom;
     const L = c.lot;
@@ -793,13 +850,17 @@ async function boot() {
     const part = p.sel != null ? c.parts[p.sel] : null;
     const counts = {};
     const parts = c.parts.map((q) => {
-      const carries = q.kind === 'block' && c.parts.some((t) => t.kind === 'tower' && baseOf(c, t) > 0
-        && Math.abs(t.x - q.x) <= q.w / 2 && t.y + t.d / 2 >= q.y && t.y + t.d / 2 <= q.y + q.d);
-      const label = carries ? 'Podium' : EDIT.kinds[q.kind].label;
+      const label = onTop(c, q).length ? 'Podium' : EDIT.kinds[q.kind].label;
       counts[label] = (counts[label] ?? 0) + 1;
       return { label: `${label} ${counts[label]}`, line: `${q.storeys} storey${q.storeys > 1 ? 's' : ''} · ${Math.round(q.w)} × ${Math.round(q.d)} m` };
     });
-    return { title: p.c.title, note: SETTING[p.site.setting], starts: formsFor('homes', p.site.setting).map((f) => [f, FORMS[f].label]),
+    // The streets it could face, clockwise so that they stay in place; one there twice says which side of it.
+    const side = (f) => ['north', 'east', 'south', 'west'][Math.round(Math.atan2(-f.vx, -f.vy) / (Math.PI / 2) + 4) % 4];
+    const at = (f) => (Math.atan2(-f.vx, -f.vy) + 2 * Math.PI) % (2 * Math.PI);
+    p.faces = [...(p.site.faces ?? [])].sort((a, b) => at(a) - at(b));
+    const named = (f) => f.name || 'New street';
+    const faces = p.faces.map((f) => ({ on: f === p.site.frame, label: p.faces.some((g) => g !== f && named(g) === named(f)) ? `${named(f)}, ${side(f)}` : named(f) }));
+    return { title: p.c.title, note: SETTING[p.site.setting], faces, most: LOT_M, starts: formsFor('homes', p.site.setting).map((f) => [f, FORMS[f].label]),
       parts, sel: p.sel, part, kinds: EDIT.kinds, shapeLabels: EDIT.shapeLabels, mats: EDIT.mats, adds: ADDS,
       canShop: !!part && part.kind !== 'row' && baseOf(c, part) === 0,
       mix: c.mix, mixPct: Object.fromEntries(Object.entries(c.mix).map(([k, w]) => [k, Math.round((100 * w) / total)])),
@@ -819,6 +880,7 @@ async function boot() {
     const d = { id: 'preview', name: '', frame: devPick.site.frame, massing: m, state: 'open', openDays: 2, occupancy: 0 };
     devPick.frame = frameOf(d);
     drawDevelopments(map, [...developments.list, d]);
+    setGhostLot(map, lotRing(d));
     setDesignHandles(map, d, devPick.custom, devPick.sel);
   };
   // Who the lot would displace (the worker counts the people in the city's buildings under it), asked a moment after
@@ -844,6 +906,7 @@ async function boot() {
   const quick = () => { const w = designView(); preview(w.m); devPick.update(w); askUnder(); }; // the map and numbers only
   const renderDesign = () => {
     const p = devPick;
+    p.lot = parkingUnder(p);
     const v = designView();
     preview(v.m);
     askUnder();
@@ -851,7 +914,10 @@ async function boot() {
     p.update = showDesign(panel, v, {
       start: (f) => { startFrom(f); renderDesign(); },
       select: (k) => { p.sel = k; renderDesign(); },
+      face: (k) => { setSite(p, p.lon, p.lat, { ...developments.siteOn(p.faces[k], p.lon, p.lat), faces: p.site.faces }); renderDesign(); },
+      whole: () => { p.edited = true; wholeBlock(); renderDesign(); },
       add: (a) => {
+        p.edited = true;
         const L = p.custom.lot;
         const q = { ...EDIT.adds[a], x: Math.round((L.x0 + L.x1) / 2), y: 0, retail: false, mat: (part() ?? p.custom.parts.at(-1))?.mat ?? 'brick' };
         q.y = Math.round(Math.max(3, L.y1 / 2 - q.d / 2));
@@ -865,126 +931,137 @@ async function boot() {
         const q = part();
         if (!q) return;
         const K = EDIT.kinds[q.kind];
+        p.edited = true;
         if (key === 'storeys') q.storeys = clamp(Math.round(val) || K.storeys[0], K.storeys[0], K.storeys[1]);
         else if (key === 'step') q.step = clamp(Math.round(val) || 0, 0, q.storeys - 1);
-        else if (key === 'w' || key === 'd') q[key] = clamp(Math.round(val) || EDIT.minSize, EDIT.minSize, key === 'w' ? 250 : 120);
+        else if (key === 'w' || key === 'd') q[key] = clamp(Math.round(val) || EDIT.minSize, EDIT.minSize, LOT_M[key === 'w' ? 0 : 1]);
         else q[key] = val;
         q.step = Math.min(q.step, q.storeys - 1);
         keepIn(q);
         fitLot();
         renderDesign();
       },
-      remove: () => { p.custom.parts.splice(p.sel, 1); p.sel = null; renderDesign(); },
+      remove: () => { p.edited = true; p.custom.parts.splice(p.sel, 1); p.sel = null; renderDesign(); },
       mix: (k, dd) => {
         const mix = p.custom.mix;
+        p.edited = true;
         mix[k] = clamp(mix[k] + dd, 0, 100);
         if (!Object.values(mix).some((w) => w > 0)) mix[k] = 10; // some homes of some size
         renderDesign();
       },
-      parking: (k, val) => { p.custom[k] = val; quick(); },
+      parking: (k, val) => { p.edited = true; p.custom[k] = val; quick(); },
       place: placeDev, move: pickHint, cancel: cancelDevPick,
     });
   };
   // Dragging a handle (setDesignHandles): a part's middle or back corner, or one of the lot's edges.
   let drag = null;
   const endDrag = () => { if (drag) { drag = null; map.dragPan.enable(); } };
-  let siteDrag = null; // dragging the whole site: {from: the lngLat it started at, frame0, dlon, dlat}
+  let dragged = null; // as it started: {from: the lngLat, lon, lat, custom, n: the last site asked for}
   map.on('mousedown', 'dz-handle', (e) => {
     if (!devPick?.custom) return;
     e.preventDefault();
     drag = e.features[0].properties.h;
-    if (drag === 'site') siteDrag = { from: e.lngLat, frame0: devPick.site.frame, dlon: 0, dlat: 0 };
+    dragged = { from: e.lngLat, lon: devPick.lon, lat: devPick.lat, custom: structuredClone(devPick.custom), n: 0 };
     map.dragPan.disable();
   });
-  // Let go: the site where it was dropped, facing its nearest street (its frame and room fitted again); the design is
-  // kept, its parts kept on the new block. Outside the area it goes back.
-  const dropSite = async () => {
+  // The whole site moves fitted to its block as it goes, keeping its street while it can, and stops at the area's edge.
+  const dragSite = async (to) => {
     const p = devPick;
-    const { dlon, dlat, frame0 } = siteDrag;
-    siteDrag = null;
-    const lon = p.lon + dlon;
-    const lat = p.lat + dlat;
-    const ok = p.c.within ? p.c.within(lon, lat) : p.c.zones.includes(developments.zoneOf(lon, lat));
-    if (!ok) {
-      p.site.frame = frame0;
-      toasts.show({ text: p.c.own ? `Keep it within ${DEVS.public.radiusM} m of a subway, LRT or frequent GO station.` : 'Keep it inside the purple area, near the stations.', tone: 'warn' });
-      renderDesign();
-      return;
-    }
-    const site = await developments.site(lon, lat);
-    if (devPick !== p) return;
-    Object.assign(p, { lon, lat, site, lot: parking?.at(lon, lat) ?? null, under: null, underKey: null });
-    const L = p.custom.lot;
-    const R = roomOf();
-    for (const q of p.custom.parts) keepIn(q);
-    L.x0 = Math.max(L.x0, -R.left);
-    L.x1 = Math.min(L.x1, R.right);
-    L.y1 = Math.min(L.y1, Math.max(20, Math.min(R.back, 120)));
-    fitLot();
-    renderDesign();
+    const s = dragged;
+    const lon = s.lon + to.lng - s.from.lng;
+    const lat = s.lat + to.lat - s.from.lat;
+    if (!inArea(p, lon, lat)) return;
+    const n = ++s.n;
+    const site = await siteAt(lon, lat, p.site.frame);
+    if (devPick !== p || dragged !== s || s.n !== n || noRoom(site)) return;
+    p.custom = structuredClone(s.custom); // (as it was: a tight spot on the way must not shrink it)
+    setSite(p, lon, lat, site);
+    quick();
   };
   const dragTo = (e) => {
+    if (drag === 'site') { dragSite(e.lngLat); return; }
     const p = devPick;
+    p.edited = true;
+    p.custom = structuredClone(dragged.custom);
     const c = p.custom;
     const L = c.lot;
-    const R = roomOf();
+    const R = limitsOf(p.site.frame, L);
     const [x, y] = fromMap(p.frame, e.lngLat.lng, e.lngLat.lat);
     const q = p.sel != null ? c.parts[p.sel] : null;
-    if (drag === 'site') {
-      siteDrag.dlon = e.lngLat.lng - siteDrag.from.lng;
-      siteDrag.dlat = e.lngLat.lat - siteDrag.from.lat;
-      p.site.frame = { ...siteDrag.frame0, lon: siteDrag.frame0.lon + siteDrag.dlon, lat: siteDrag.frame0.lat + siteDrag.dlat };
-      quick();
-      return;
+    if (drag === 'move' && q) {
+      const carried = onTop(c, q).map((t) => [t, t.x - q.x, t.y - q.y]);
+      q.x = Math.round(x);
+      q.y = Math.round(y - q.d / 2);
+      keepIn(q);
+      for (const [t, dx, dy] of carried) { t.x = q.x + dx; t.y = q.y + dy; keepIn(t); }
     }
-    if (drag === 'move' && q) { q.x = Math.round(x); q.y = Math.round(y - q.d / 2); keepIn(q); }
     else if (drag === 'size' && q) {
       const x0 = q.x - q.w / 2;
-      q.w = clamp(Math.round(x - x0), EDIT.minSize, 250);
-      q.d = clamp(Math.round(y - q.y), EDIT.minSize, 120);
+      q.w = clamp(Math.round(x - x0), EDIT.minSize, Math.max(EDIT.minSize, R.right - 3 - x0));
+      q.d = clamp(Math.round(y - q.y), EDIT.minSize, Math.max(EDIT.minSize, R.back - 3 - q.y));
       q.x = x0 + q.w / 2;
       keepIn(q);
     } else if (drag === 'lot-x0') {
       const inner = Math.min(...c.parts.map((r) => r.x - r.w / 2 - 3), L.x1 - 20);
-      L.x0 = clamp(Math.round(x), Math.max(-R.left, L.x1 - 250), inner);
+      L.x0 = clamp(Math.round(x), Math.min(-R.left, inner), inner);
     } else if (drag === 'lot-x1') {
       const inner = Math.max(...c.parts.map((r) => r.x + r.w / 2 + 3), L.x0 + 20);
-      L.x1 = clamp(Math.round(x), inner, Math.min(R.right, L.x0 + 250));
+      L.x1 = clamp(Math.round(x), inner, Math.max(R.right, inner));
     } else if (drag === 'lot-y1') {
       const inner = Math.max(...c.parts.map((r) => r.y + r.d + 3), 20);
-      L.y1 = clamp(Math.round(y), inner, Math.max(inner, Math.min(R.back, 120)));
+      L.y1 = clamp(Math.round(y), inner, Math.max(inner, R.back));
     }
     fitLot();
     quick();
   };
   map.on('mouseup', () => {
     if (!drag) return;
-    const site = drag === 'site';
     endDrag();
-    if (site) dropSite(); else renderDesign();
+    dragged = null;
+    if (devPick?.custom) renderDesign();
   });
-  // A click on the map while designing picks the part clicked (Pick another spot to move the site).
+  // The lot a click would give, as the cursor moves over the area.
+  let ghostReq = 0;
+  const hoverSite = async (e) => {
+    const p = devPick;
+    const { lng, lat } = e.lngLat;
+    const n = ++ghostReq;
+    const ok = inArea(p, lng, lat);
+    map.getCanvas().style.cursor = ok ? 'crosshair' : 'not-allowed';
+    if (!ok) { setGhostLot(map, null); return; }
+    await new Promise(requestAnimationFrame);
+    if (n !== ghostReq || devPick !== p || p.custom) return;
+    const site = await siteAt(lng, lat);
+    if (n !== ghostReq || devPick !== p || p.custom) return;
+    if (noRoom(site)) { map.getCanvas().style.cursor = 'not-allowed'; setGhostLot(map, null); return; }
+    const c = starter({ form: formsFor('homes', site.setting)[0], use: 'homes', budget: p.c.budget, room: site.frame.room, setting: site.setting, seed: p.seed });
+    setGhostLot(map, lotRing({ frame: site.frame, massing: { lot: c.lot } }));
+  };
+  // A click on the map while designing picks the part clicked; elsewhere, it moves the site there while the design is
+  // still as it started.
   const designClick = (e) => {
     const f = map.queryRenderedFeatures(e.point, { layers: [is3D ? 'dev-3d' : 'dev-flat'] }).find((x) => x.properties.dev === 'preview');
     const k = f ? f.properties.part : -1;
-    if (k >= 0) { devPick.sel = k; renderDesign(); }
+    if (k >= 0) { devPick.sel = k; renderDesign(); return true; }
+    return devPick.edited || !!f;
   };
   const pickClick = async (e) => {
     const p = devPick;
-    if (p.custom) return designClick(e);
     const { lng, lat } = e.lngLat;
-    const ok = (x, y) => (p.c.within ? p.c.within(x, y) : p.c.zones.includes(developments.zoneOf(x, y)));
-    if (!ok(lng, lat)) {
+    if (p.custom && (designClick(e) || !inArea(p, lng, lat))) return;
+    if (!inArea(p, lng, lat)) {
       toasts.show({ text: p.c.own ? `Pick a spot within ${DEVS.public.radiusM} m of a subway, LRT or frequent GO station.` : 'Pick a spot inside the purple area, near the stations.', tone: 'warn' });
       return;
     }
-    // On a parking lot: the site is the lot's middle (if that is still in the area), and the lot is recorded.
-    const lot = parking?.at(lng, lat) ?? null;
-    const [lon, la] = lot && ok(...lot.centre) ? lot.centre : [lng, lat];
-    const site = await developments.site(lon, la);
+    const site = await siteAt(lng, lat);
     if (devPick !== p) return;
-    Object.assign(p, { lon, lat: la, site, lot, under: null, underKey: null });
-    startFrom(formsFor('homes', site.setting)[0]);
+    if (noRoom(site)) { toasts.show({ text: 'No room for a lot there.', tone: 'warn' }); return; }
+    setGhostLot(map, null);
+    map.getCanvas().style.cursor = '';
+    p.form = formsFor('homes', site.setting)[0];
+    p.edited = false;
+    p.sel = null;
+    setSite(p, lng, lat, site);
     renderDesign();
   };
   const placeDev = async () => {
@@ -994,13 +1071,20 @@ async function boot() {
     if (!finance.invest(v.stats.share)) { toasts.show({ text: `Not enough money for ${v.own ? 'it' : 'your share'}.`, tone: 'warn' }); return; }
     const c = p.c;
     const lot = p.lot && { id: p.lot.id, spaces: p.lot.spaces };
+    // Its place: where you clicked, or the nearest point of its lot to it.
+    const f = p.site.frame;
+    const [x, y] = fromMap(f, p.lon, p.lat);
+    const L = p.custom.lot;
+    const [mx, my] = f.centre ? [0, 0] : [clamp(x, L.x0, L.x1) - x, clamp(y, 0, L.y1) - y];
+    const [lon, lat] = [p.lon + (mx * f.ux + my * f.vx) / zones.hex.kx, p.lat + (mx * f.uy + my * f.vy) / zones.hex.ky];
+    const site = { frame: f, zone: p.site.zone, setting: p.site.setting };
     const near = c.stations[c.points.reduce((best, [x, y], i) => {
       const dd = Math.hypot((x - p.lon) * zones.hex.kx, (y - p.lat) * zones.hex.ky);
       return dd < best[1] ? [i, dd] : best;
     }, [0, Infinity])[0]]; // named for the station nearest it
     const m = v.m;
     if (c.own) {
-      const d = await developments.add({ name: `${near} Commons`, lon: p.lon, lat: p.lat, use: m.use, custom: structuredClone(p.custom),
+      const d = await developments.add({ name: `${near} Commons`, lon, lat, site, use: m.use, custom: structuredClone(p.custom),
         seed: p.seed, announceDays: m.approvalDays, approval: m.approvalDays > 0, source: 'Public housing', lot,
         partner: { share: 1, yield: DEVS.public.rentYield, public: true } });
       const paid = `${money(v.stats.share)}, ${v.payPct}% of the cost`;
@@ -1013,7 +1097,7 @@ async function boot() {
       goToDev(d);
       return;
     }
-    const d = await developments.add({ name: `${near} ${m.use === 'mixed' ? 'Square' : 'Place'}`, lon: p.lon, lat: p.lat,
+    const d = await developments.add({ name: `${near} ${m.use === 'mixed' ? 'Square' : 'Place'}`, lon, lat, site,
       use: m.use, custom: structuredClone(p.custom), seed: p.seed, announceDays: m.approvalDays, approval: m.approvalDays > 0,
       source: c.title, contract: c.id, partner: { share: DEVS.partner.share }, lot });
     contracts.devStarted(c, d);
@@ -3826,8 +3910,9 @@ async function boot() {
   map.on('mousemove', (e) => {
     if (devPick) {
       if (drag) return dragTo(e);
+      if (!devPick.custom) return e.originalEvent.buttons || map.isMoving() ? undefined : hoverSite(e);
       const onHandle = devPick.custom && map.queryRenderedFeatures(e.point, { layers: ['dz-handle'] }).length;
-      map.getCanvas().style.cursor = devPick.custom ? (onHandle ? 'grab' : '') : 'crosshair';
+      map.getCanvas().style.cursor = onHandle ? 'grab' : '';
       return;
     }
     if (editor.active) return editor.hover(e);

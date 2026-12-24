@@ -296,8 +296,8 @@ export function showDesign(panel, v, on) {
       <div class="dz-nums">
         ${num('storeys', 'Storeys', p.storeys, v.kinds[p.kind].storeys[0], v.kinds[p.kind].storeys[1])}
         ${p.kind === 'row' ? '' : num('step', 'Top storeys set back', p.step, 0, p.storeys - 1)}
-        ${num('w', p.kind === 'row' ? 'Length' : 'Width', Math.round(p.w), 8, 250, 'm')}
-        ${num('d', 'Depth', Math.round(p.d), 8, 120, 'm')}
+        ${num('w', p.kind === 'row' ? 'Length' : 'Width', Math.round(p.w), 8, v.most[0], 'm')}
+        ${num('d', 'Depth', Math.round(p.d), 8, v.most[1], 'm')}
       </div>
       ${v.kinds[p.kind].shapes.length > 1 ? `<div class="dz-opts">${v.kinds[p.kind].shapes.map((sh) => opt('shape', sh, v.shapeLabels[sh], sh === p.shape)).join('')}</div>` : ''}
       <div class="dz-opts">${Object.entries(v.mats).map(([m, l]) => opt('mat', m, l, m === p.mat)).join('')}</div>
@@ -310,11 +310,14 @@ export function showDesign(panel, v, on) {
     <button class="close back">Back</button>
     <h2>${esc(v.title)}</h2>
     <div class="kind">${esc(v.note)}</div>
+    ${v.faces.length ? `<div class="section">Faces</div>
+    <div class="dz-opts">${v.faces.map((f, i) => opt('face', i, f.label, f.on)).join('')}</div>` : ''}
     <div class="section">Start from</div>
     <div class="dz-opts">${v.starts.map(([f, l], i) => opt('start', f, `${l}${i === 0 ? ' · suits the site' : ''}`, false)).join('')}</div>
     <div class="section">Parts</div>
     <div class="dz-parts">${v.parts.map((x, k) => `<button data-sel="${k}" aria-pressed="${k === v.sel}"><b>${esc(x.label)}</b> ${esc(x.line)}</button>`).join('')}</div>
-    <div class="dz-opts">${v.adds.map(([a, l]) => `<button data-add="${a}">+ ${esc(l)}</button>`).join('')}</div>
+    <div class="dz-opts">${v.adds.map(([a, l]) => `<button data-add="${a}">+ ${esc(l)}</button>`).join('')}
+      <button data-whole title="Grow the lot to the block's edges">Whole block</button></div>
     ${partEditor}
     <div class="section">Homes</div>
     <div class="dz-mix">${Object.entries(v.mix).map(([k, w]) => `<span>${esc(v.unitLabels[k])}</span>
@@ -332,6 +335,8 @@ export function showDesign(panel, v, on) {
   panel.hidden = false;
   const q = (sel) => panel.querySelectorAll(sel);
   panel.querySelector('.close').onclick = on.cancel;
+  q('[data-face]').forEach((b) => { b.onclick = () => on.face(+b.dataset.face); });
+  q('[data-whole]').forEach((b) => { b.onclick = on.whole; });
   q('[data-start]').forEach((b) => { b.onclick = () => on.start(b.dataset.start); });
   q('[data-sel]').forEach((b) => { b.onclick = () => on.select(+b.dataset.sel === v.sel ? null : +b.dataset.sel); });
   q('[data-add]').forEach((b) => { b.onclick = () => on.add(b.dataset.add); });
