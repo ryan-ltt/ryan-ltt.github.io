@@ -11,6 +11,7 @@
 import { K } from '../sim/population.js';
 import { design, FORMS, formsFor, pickForm } from './designs.js';
 import { spacesLost } from './parking.js';
+import { boundsOf, inside, overlap } from './shapes.js';
 
 const KEY = 'citydev.developments.v1';
 
@@ -173,35 +174,20 @@ export class Developments {
   // lots to keep off, as rings (hooks.ring).
   clash(d, avoid = []) {
     const { kx, ky } = this.zones.hex;
-    const box = (ring) => ring.slice(0, 4).map(([lon, lat]) => [(lon - d.frame.lon) * kx, (lat - d.frame.lat) * ky]);
+    const box = (ring) => ring.filter(([x, y], i) => !i || x !== ring[0][0] || y !== ring[0][1]).map(([lon, lat]) => [(lon - d.frame.lon) * kx, (lat - d.frame.lat) * ky]);
     const A = box(this.hooks.ring(d));
-    const overlaps = (B) => {
-      for (const P of [A, B]) {
-        for (let i = 0; i < 2; i++) { // a rectangle's two directions
-          const nx = P[i + 1][0] - P[i][0];
-          const ny = P[i + 1][1] - P[i][1];
-          const on = (Q) => Q.map(([x, y]) => (x * nx + y * ny) / Math.hypot(nx, ny));
-          const [a, b] = [on(A), on(B)];
-          if (Math.min(Math.max(...a) - Math.min(...b), Math.max(...b) - Math.min(...a)) < 0.5) return false;
-        }
-      }
-      return true;
-    };
+    const overlaps = (B) => overlap(A, B);
     return this.list.find((o) => o.id !== d.id && Math.hypot((o.frame.lon - d.frame.lon) * kx, (o.frame.lat - d.frame.lat) * ky) < 700 && overlaps(box(this.hooks.ring(o))))
       ?? avoid.find((ring) => overlaps(box(ring))) ?? (this.onKept(this.hooks.ring(d)) ? { name: 'a green space or a demolition' } : null);
   }
 
   // Does a lot reach onto land kept free (hooks.kept: green spaces, and demolitions going on)?
   onKept(lot) {
-    const inside = ([x, y], P) => {
-      let c = false;
-      for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
-      return c;
-    };
-    const [a, b, c, d] = lot;
-    const pts = [];
-    for (let i = 0; i <= 6; i++) for (let j = 0; j <= 6; j++) pts.push([0, 1].map((k) => (a[k] * (6 - i) + b[k] * i) * (6 - j) / 36 + (d[k] * (6 - i) + c[k] * i) * j / 36));
-    return (this.hooks.kept?.() ?? []).some((ring) => Math.abs(ring[0][0] - a[0]) < 0.02 && (pts.some((p) => inside(p, ring)) || ring.some((p) => inside(p, [a, b, c, d]))));
+    const L = lot.slice(0, -1);
+    const b = boundsOf([L]);
+    const pts = [...L];
+    for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) { const p = [b.x0 + ((b.x1 - b.x0) * i) / 8, b.y0 + ((b.y1 - b.y0) * j) / 8]; if (inside(p, L)) pts.push(p); }
+    return (this.hooks.kept?.() ?? []).some((ring) => Math.abs(ring[0][0] - L[0][0]) < 0.02 && (pts.some((p) => inside(p, ring)) || ring.some((p) => inside(p, L))));
   }
 
   // A site for a brief (plan's) as near its own as its lot is clear of the others, up to 240 m away; its own if none is.
@@ -261,7 +247,7 @@ export class Developments {
   // Your open park-and-ride lots, for the worker (travel.js setLots).
   lotsForSim() {
     return this.list.filter((d) => d.use === 'parking' && d.state === 'open').map((d) => {
-      const [lon, lat] = this.hooks.ring(d).slice(0, 4).reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
+      const [lon, lat] = this.hooks.ring(d).slice(0, -1).reduce((a, p, i, l) => [a[0] + p[0] / l.length, a[1] + p[1] / l.length], [0, 0]);
       return { id: d.id, lon, lat, zone: d.zone, spaces: d.spaces, fee: d.fee };
     });
   }

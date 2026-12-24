@@ -5,6 +5,8 @@
 
 import { firstSymbolLayer, PICKED } from './basemap.js';
 import { stageOf } from '../game/developments.js';
+import { outline } from '../game/designs.js';
+import { boundsOf, inset, landAround, lotPoly, turned } from '../game/shapes.js';
 import { detailLayer, setDetailGrowth, setDetailMeshes, setDetailOn, setDetailPicked } from './devdetail.js';
 
 export { setCraneMotion } from './devdetail.js';
@@ -158,7 +160,7 @@ const crosses = (px, py, [ax, ay, bx, by]) => {
 // room for at the origin, to the next streets and barriers ({left, right, back} metres), so a lot keeps off them.
 // blocked: a barrier at the lot's own frontage.
 const ROOM_M = 250;
-export const LOT_M = [250, 200]; // the biggest lot there is: along the street, and deep
+export const LOT_M = [250, 250]; // the biggest lot there is: along the street, and deep
 const HALF = { motorway: 15, trunk: 12, primary: 10, secondary: 9, tertiary: 7 }; // half a street's width, metres
 const FACE = {
   along: 45, // metres either way of the site its street is followed for the line the lot is set to
@@ -257,9 +259,9 @@ export async function facesAt(lon, lat, was = null, want = WANT, lots = []) {
     out.push(f);
   }
   out.sort((a, b) => a.score - b.score);
-  return Object.assign(out.map(({ ox, oy, score, bounds, ...f }) => {
+  return Object.assign(out.map(({ ox, oy, score, bounds, lines, ...f }) => {
     const g = { lon: lon + ox / kx, lat: lat + oy / M_LAT, ...f, highwayM, railM };
-    Object.defineProperty(g, 'bounds', { value: bounds }); // (what is around the lot, for limitsOf: never saved)
+    Object.defineProperties(g, { bounds: { value: bounds }, lines: { value: lines } }); // (what is around the lot, for limitsOf and blockAround: never saved)
     return g;
   }), { motorways, bars, highwayM });
 }
@@ -352,12 +354,14 @@ function frameOn(px, py, d, s, near, bars, extra = 0) {
   // line on the street's side of the frontage counts only where it crosses the frontage (a cross street, not the street
   // itself or a line down its median).
   const bounds = [];
+  const lines = []; // (the same whole, with their full clearance: blockAround)
   let blocked = false;
   for (const q of [...near, ...bars]) {
     const [ax, ay, bx, by] = q;
     const bar = q.length === 6;
     const clear = own.has(q) ? q[4] - FACE.bend : q[4];
     const [x0, y0, x1, y1] = [(ax - ox) * ux + (ay - oy) * uy, (ax - ox) * vx + (ay - oy) * vy, (bx - ox) * ux + (by - oy) * uy, (bx - ox) * vx + (by - oy) * vy];
+    lines.push([x0, y0, x1, y1, q[4]]);
     if (Math.max(y0, y1) <= -clear || Math.min(y0, y1) >= ROOM_M + clear || Math.max(x0, x1) <= -ROOM_M - clear || Math.min(x0, x1) >= ROOM_M + clear) continue;
     const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 4));
     const across = Math.max(y0, y1) > 0 && !own.has(q);
@@ -385,7 +389,24 @@ function frameOn(px, py, d, s, near, bars, extra = 0) {
   }
   tryAt(ROOM_M);
   for (const k in room) room[k] = Math.floor(room[k]);
-  return { ox, oy, ux, uy, vx, vy, cls, name, room, blocked, bounds };
+  return { ox, oy, ux, uy, vx, vy, cls, name, room, blocked, bounds, lines };
+}
+// The block round a point of a frame (metres), as a polygon: the land to its streets, track, water and neighbours' lots,
+// at most LOT_M; null if the point is on none of it.
+export function blockAround(f, [x, y]) {
+  const w = LOT_M[0] / 2;
+  const land = (x0, x1) => landAround([x, y], f.lines, { x0, x1, y0: -20, y1: LOT_M[1] });
+  if (f.lines) {
+    let P = land(x - w, x + w);
+    let b = P && boundsOf([P]);
+    if (!P || (b.x0 > x - w + 5 && b.x1 < x + w - 5)) return P;
+    P = land(x - 2 * w, x + 2 * w) ?? P; // (it goes on past the first look)
+    b = boundsOf([P]);
+    if (b.x1 - b.x0 <= 2 * w) return P;
+    const x0 = Math.max(b.x0, Math.min(b.x1 - 2 * w, x - w)); // (too long a block: the stretch round the point)
+    return land(x0, x0 + 2 * w);
+  }
+  return [[-w, 0], [w, 0], [w, 120], [-w, 120]];
 }
 // How far each edge of a lot could go with the others where they are: {left, right, back}, metres as in room.
 export function limitsOf(f, L) {
@@ -403,7 +424,7 @@ export function limitsOf(f, L) {
 // ---------------------------------------------------------------- geometry
 
 // A point in a lot's frame (metres) on the map, and back.
-function toMap(f, x, y) {
+export function toMap(f, x, y) {
   return [f.lon + (x * f.ux + y * f.vx) / mLon(f.lat), f.lat + (x * f.uy + y * f.vy) / M_LAT];
 }
 export function fromMap(f, lon, lat) {
@@ -411,7 +432,6 @@ export function fromMap(f, lon, lat) {
   const ey = (lat - f.lat) * M_LAT;
   return [ex * f.ux + ey * f.uy, ex * f.vx + ey * f.vy];
 }
-const ring = (f, x0, y0, x1, y1) => [[toMap(f, x0, y0), toMap(f, x1, y0), toMap(f, x1, y1), toMap(f, x0, y1), toMap(f, x0, y0)]];
 const polyRing = (f, poly) => [[...poly.map(([x, y]) => toMap(f, x, y)), toMap(f, ...poly[0])]];
 const boxOf = (poly) => ({ x0: Math.min(...poly.map((p) => p[0])), x1: Math.max(...poly.map((p) => p[0])),
   y0: Math.min(...poly.map((p) => p[1])), y1: Math.max(...poly.map((p) => p[1])) });
@@ -419,8 +439,7 @@ const boxOf = (poly) => ({ x0: Math.min(...poly.map((p) => p[0])), x1: Math.max(
 export const frameOf = (d) => (d.frame.centre ? { ...d.frame, lon: d.frame.lon, lat: d.frame.lat - (d.massing.lot.y1 / 2) / M_LAT } : d.frame);
 // A development's lot on the map: a closed ring of [lon, lat] (what it clears).
 export function lotRing(d) {
-  const L = d.massing.lot;
-  return ring(frameOf(d), L.x0, L.y0 ?? 0, L.x1, L.y1)[0];
+  return polyRing(frameOf(d), lotPoly(d.massing.lot))[0];
 }
 
 // Construction you can see (development look stage 4): hoarding round the lot once work starts, a pit while the
@@ -443,10 +462,11 @@ export function devGeoJSON(list) {
     const { stage, rise, dig } = stageOf(d);
     const centre = toMap(f, (lot.x0 + lot.x1) / 2, lot.y1 / 2);
     const working = stage === 'demolition' || stage === 'excavation' || stage === 'rising';
+    const edge = lot.poly ?? lotPoly({ ...lot, y0: lot.y0 + 1 }); // the lot's edge, a box's a metre back from the street
+    const hole = stage === 'excavation' ? inset(edge, 2) : null;
     if (stage !== 'open' && stage !== 'complete') {
-      const L = { x0: lot.x0, y0: lot.y0 + 1, x1: lot.x1, y1: lot.y1 };
-      lots.push({ type: 'Feature', properties: { dev: d.id, bare: working, stage }, geometry: { type: 'Polygon', coordinates: ring(f, L.x0, L.y0, L.x1, L.y1) } });
-      if (stage === 'excavation') lots.push({ type: 'Feature', properties: { dev: d.id, pit: true, stage }, geometry: { type: 'Polygon', coordinates: ring(f, L.x0 + 2, L.y0 + 2, L.x1 - 2, L.y1 - 2) } });
+      lots.push({ type: 'Feature', properties: { dev: d.id, bare: working, stage }, geometry: { type: 'Polygon', coordinates: polyRing(f, edge) } });
+      if (stage === 'excavation' && hole) lots.push({ type: 'Feature', properties: { dev: d.id, pit: true, stage }, geometry: { type: 'Polygon', coordinates: polyRing(f, hole) } });
       // The hoarding's sign: the project's name and how far along it is.
       const word = stage === 'announced' && d.approval ? 'In approval' : STAGE_WORD[stage];
       const label = working ? `${d.name}\n${word} · ${Math.round((100 * d.built) / d.buildDays)}%` : `${d.name}\n${word}`;
@@ -454,9 +474,9 @@ export function devGeoJSON(list) {
     }
     if (stage === 'announced') continue;
     const mesh = { dev: d.id, frame: f, place: (x, y) => toMap(f, x, y), parts: [], frames: [], crane: null,
-      hoarding: working ? { x0: lot.x0, y0: lot.y0 + 1, x1: lot.x1, y1: lot.y1 } : null,
-      ground: stage === 'demolition' || stage === 'excavation' ? { x0: lot.x0, y0: lot.y0 + 1, x1: lot.x1, y1: lot.y1, colour: COLOUR.ground } : null,
-      pit: stage === 'excavation' ? { x0: lot.x0 + 2, y0: lot.y0 + 3, x1: lot.x1 - 2, y1: lot.y1 - 2, depth: dig * (height > 30 ? PIT_M.tall : PIT_M.low) } : null };
+      hoarding: working ? edge : null,
+      ground: stage === 'demolition' || stage === 'excavation' ? { poly: edge, colour: COLOUR.ground } : null,
+      pit: hole ? { poly: hole, depth: dig * (height > 30 ? PIT_M.tall : PIT_M.low) } : null };
     meshes.push(mesh);
     if (stage === 'demolition' || stage === 'excavation') continue;
     // Rising: the frame to the current floor, clad to a few floors under it.
@@ -619,24 +639,37 @@ export function setDesignHandles(map, d, custom, sel) {
   if (!map.getSource('dz-handles')) {
     map.addSource('dz-handles', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({ id: 'dz-handle', type: 'circle', source: 'dz-handles',
-      paint: { 'circle-radius': ['match', ['get', 'h'], 'move', 8, 'site', 10, 7],
-        'circle-color': ['match', ['get', 'h'], 'move', '#2b2620', 'size', '#2b2620', 'site', '#e3a92b', '#fff'],
-        'circle-stroke-color': ['match', ['get', 'h'], 'move', '#fff', 'size', '#fff', 'site', '#2b2620', COLOUR.outline], 'circle-stroke-width': 2.5 } });
+      paint: { 'circle-radius': ['match', ['get', 'k'], 'move', 8, 'site', 10, 'mid', 4, 7],
+        'circle-color': ['match', ['get', 'k'], ['move', 'size', 'corner'], '#2b2620', ['site', 'turn'], '#e3a92b', '#fff'],
+        'circle-stroke-color': ['match', ['get', 'k'], ['move', 'size', 'corner'], '#fff', ['site', 'turn'], '#2b2620', COLOUR.outline], 'circle-stroke-width': ['match', ['get', 'k'], 'mid', 1.5, 2.5] } });
   }
   const features = [];
   if (d) {
     map.moveLayer('dz-handle'); // over everything
     const f = frameOf(d);
     const L = custom.lot;
-    const pt = (h, x, y) => features.push({ type: 'Feature', properties: { h }, geometry: { type: 'Point', coordinates: toMap(f, x, y) } });
-    pt('lot-x0', L.x0, L.y1 / 2);
-    pt('lot-x1', L.x1, L.y1 / 2);
-    pt('lot-y1', (L.x0 + L.x1) / 2, L.y1);
-    pt('site', (L.x0 + L.x1) / 2, 0); // (gold, at the front: drags the whole site)
+    const pt = (h, x, y, k = h) => features.push({ type: 'Feature', properties: { h, k }, geometry: { type: 'Point', coordinates: toMap(f, x, y) } });
+    // A polygon's corners, and between them the middles that become new ones: dragged as h + its number.
+    const corners = (poly, h, m, k) => poly.forEach(([x, y], i) => {
+      const [bx, by] = poly[(i + 1) % poly.length];
+      if (Math.hypot(bx - x, by - y) > 12) pt(`${m}${i}`, (x + bx) / 2, (y + by) / 2, 'mid');
+      pt(`${h}${i}`, x, y, k);
+    });
     const q = sel != null ? custom.parts[sel] : null;
+    if (!q && L.poly) corners(L.poly, 'lc', 'lm', 'lot');
+    else if (!q) {
+      pt('lot-x0', L.x0, L.y1 / 2, 'lot');
+      pt('lot-x1', L.x1, L.y1 / 2, 'lot');
+      pt('lot-y1', (L.x0 + L.x1) / 2, L.y1, 'lot');
+    }
+    pt('site', (L.x0 + L.x1) / 2, 0); // (gold, at the front: drags the whole site)
     if (q) {
-      pt('move', q.x, q.y + q.d / 2);
-      pt('size', q.x + q.w / 2, q.y + q.d);
+      const [cx, cy] = [q.x, q.y + q.d / 2];
+      const at = (x, y) => turned([[cx + x, cy + y]], q.turn, [cx, cy])[0];
+      pt('move', cx, cy);
+      pt('turn', ...at(0, q.d / 2 + 12));
+      if (q.shape === 'poly') corners(outline(q), 'c', 'm', 'corner');
+      else pt('size', ...at(q.w / 2, q.d / 2));
     }
   }
   map.getSource('dz-handles').setData({ type: 'FeatureCollection', features });
@@ -655,6 +688,22 @@ export function setGhostLot(map, ring) {
   map.getSource('dz-ghost').setData({ type: 'FeatureCollection', features: ring ? [
     { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } },
     { type: 'Feature', properties: { front: 1 }, geometry: { type: 'LineString', coordinates: ring.slice(0, 2) } }] : [] });
+}
+
+// A building being drawn: its corners so far and the line to the cursor ([lon, lat] each), or null.
+export function setDrawing(map, pts) {
+  if (!map.getSource('dz-draw')) {
+    if (!pts) return;
+    map.addSource('dz-draw', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addLayer({ id: 'dz-draw-fill', type: 'fill', source: 'dz-draw', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': COLOUR.gold, 'fill-opacity': 0.35 } });
+    map.addLayer({ id: 'dz-draw-line', type: 'line', source: 'dz-draw', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#e3a92b', 'line-width': 3 } });
+    map.addLayer({ id: 'dz-draw-dot', type: 'circle', source: 'dz-draw', filter: ['==', ['geometry-type'], 'Point'],
+      paint: { 'circle-radius': ['case', ['has', 'first'], 8, 5], 'circle-color': '#fff', 'circle-stroke-color': '#e3a92b', 'circle-stroke-width': 3 } });
+  }
+  const f = (type, coordinates, properties = {}) => ({ type: 'Feature', properties, geometry: { type, coordinates } });
+  map.getSource('dz-draw').setData({ type: 'FeatureCollection', features: !pts?.length ? [] : [
+    ...(pts.length > 2 ? [f('Polygon', [[...pts, pts[0]]])] : []), ...(pts.length > 1 ? [f('LineString', pts)] : []),
+    ...pts.map((p, i) => f('Point', p, i ? {} : { first: 1 }))] });
 }
 
 // The 3D view shows the massing extruded, the flat view its footprints. MapLibre draws flat fills over 3D
@@ -715,7 +764,7 @@ let demolished = [];
 export function setDemolished(map, ids) { demolished = ids; applyCleared(map); }
 export const hiddenBuildings = () => new Set(cleared.ids);
 const cleared = { ids: [], list: [], byLot: new Map(), applied: '', base: null, worker: null }; // byLot: key -> [ids], null while looked up
-const lotKey = (d) => { const f = frameOf(d); const l = d.massing.lot; return `${d.id}|${f.lon}|${f.lat}|${l.x0}|${l.x1}|${l.y1}`; };
+const lotKey = (d) => { const f = frameOf(d); const l = d.massing.lot; return `${d.id}|${f.lon}|${f.lat}|${l.x0}|${l.x1}|${l.y1}${l.poly ? `|${l.poly}` : ''}`; };
 function hideCleared(map) {
   const keys = new Set();
   const ask = [];
@@ -725,8 +774,8 @@ function hideCleared(map) {
     if (cleared.byLot.has(key)) continue;
     cleared.byLot.set(key, null);
     const f = frameOf(d);
-    const { x0, y0, x1, y1 } = d.massing.lot;
-    ask.push({ key, lon: f.lon, lat: f.lat, kx: mLon(f.lat), ky: M_LAT, ux: f.ux, uy: f.uy, vx: f.vx, vy: f.vy, x0, y0, x1, y1 });
+    const { x0, y0, x1, y1, poly } = d.massing.lot;
+    ask.push({ key, lon: f.lon, lat: f.lat, kx: mLon(f.lat), ky: M_LAT, ux: f.ux, uy: f.uy, vx: f.vx, vy: f.vy, x0, y0, x1, y1, poly });
   }
   for (const k of cleared.byLot.keys()) if (!keys.has(k)) cleared.byLot.delete(k);
   if (ask.length) {

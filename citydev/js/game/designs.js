@@ -11,6 +11,8 @@
 // site's room (how far the block runs to each side and behind, from fitStreet) keeps the lot off the streets
 // around it.
 
+import { areaOf, boundsOf, ccw, innermost, inset, inside, lotArea, lotPoly, ringOf, turned } from './shapes.js';
+
 export const FORMS = {
   lowrise: { label: 'Townhouses', storeys: [3, 4], cost: 3000, homeM2: 140, setback: 6 },
   midrise: { label: 'Mid-rise street wall', storeys: [6, 11], cost: 4000, homeM2: 90, setback: 3 },
@@ -111,20 +113,6 @@ function round(x0, y0, x1, y1) {
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
   return Array.from({ length: 12 }, (_, k) => [cx + rx * Math.cos((k * Math.PI) / 6), cy + ry * Math.sin((k * Math.PI) / 6)]);
 }
-const areaOf = (poly) => {
-  let a = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const [x0, y0] = poly[i];
-    const [x1, y1] = poly[(i + 1) % poly.length];
-    a += x0 * y1 - x1 * y0;
-  }
-  return Math.abs(a) / 2;
-};
-const boundsOf = (polys) => {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const poly of polys) for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-  return { x0, y0, x1, y1 };
-};
 
 // ---------------------------------------------------------------- materials
 
@@ -432,12 +420,14 @@ function parkRide(form, spaces, room) {
 
 // A partnership development you design yourself: parts you place and size, its lot, the mix of homes and its
 // parking. custom = {parts: [{kind, x (centre along the street), y (front, metres from the street), w, d,
-// storeys, shape, step (top storeys stepped back), retail (shops on the ground floor), mat}], lot: {x0, x1, y1},
+// storeys, shape, step (top storeys stepped back), retail (shops on the ground floor), mat, turn? (degrees, about its
+// middle), court? (a courtyard in the middle), pts? (shape 'poly': its corners, 0–1 across its box and back), fill? (as
+// big as the lot)}], lot: {x0, x1, y1, y0?, poly? (its outline: shapes.js)},
 // mix: {studio, one, two, three} (percent), car, bike (parking spaces per home)}.
 export const EDIT = {
   kinds: {
-    block: { label: 'Block', storeys: [1, 12], cost: 4000, shapes: ['rect', 'chamfer', 'L'] }, // a podium, street wall or wing
-    tower: { label: 'Tower', storeys: [4, 80], cost: 5000, shapes: ['rect', 'chamfer', 'round'] },
+    block: { label: 'Block', storeys: [1, 12], cost: 4000, shapes: ['rect', 'chamfer', 'L', 'poly'] }, // a podium, street wall or wing
+    tower: { label: 'Tower', storeys: [4, 80], cost: 5000, shapes: ['rect', 'chamfer', 'round', 'poly'] },
     row: { label: 'Townhouse row', storeys: [2, 4], cost: 3000, shapes: ['rect'] },
   },
   // What "+ Add" puts in, at the lot's middle.
@@ -447,13 +437,15 @@ export const EDIT = {
     tower: { kind: 'tower', w: 27, d: 27, storeys: 20, shape: 'chamfer', step: 0 },
     row: { kind: 'row', w: 48, d: 12, storeys: 3, shape: 'rect', step: 0 },
   },
-  shapeLabels: { rect: 'Rectangle', chamfer: 'Cut corners', L: 'L', round: 'Round' },
+  shapeLabels: { rect: 'Rectangle', chamfer: 'Cut corners', L: 'L', round: 'Round', poly: 'Free' },
   mats: { brick: 'Brick', precast: 'Precast', glass: 'Glass', metal: 'Metal panel' },
   // Homes: floor area (m², before corridors and walls: × gross) and people in each.
   units: { studio: { label: 'Studios', m2: 40, people: 1.1 }, one: { label: '1-bedroom', m2: 55, people: 1.5 },
     two: { label: '2-bedroom', m2: 80, people: 2.4 }, three: { label: '3-bedroom', m2: 100, people: 3.3 } },
   gross: 1.25,
   rowPeople: 3.3, // a townhouse is one home, a family's
+  court: 18, // metres deep round a courtyard, light from both sides
+  courtMin: 50, // a block at least this wide and deep can have one
   minSize: 8, // metres, a part's least width or depth
   carSpace: 100000, // $ a parking space underground
   carM2: 30, // m² of garage a space takes, with its aisle
@@ -474,16 +466,35 @@ function footprint(p, inset = 0, front = 0) {
   if (p.shape === 'chamfer') return chamfer(x0, y0, x1, y1, c, p.kind === 'tower' ? [1, 1, 1, 1] : [1, 1, 0, 0]);
   if (p.shape === 'L') return ell(x0, y0, x1, y1, Math.min(20, (y1 - y0) / 2), Math.min(20, (x1 - x0) / 2), true);
   if (p.shape === 'round') return round(x0, y0, x1, y1);
+  if (p.shape === 'poly') return p.pts.map(([u, v]) => [p.x + (u - 0.5) * p.w, p.y + v * p.d]);
   return rect(x0, y0, x1, y1);
+}
+const midOf = (p) => [p.x, p.y + p.d / 2];
+// A part's outline on the lot, turned.
+export const outline = (p) => turned(footprint(p), p.turn, midOf(p));
+// A part given an outline: its box, and its corners in it.
+export function setOutline(p, P) {
+  const b = boundsOf([P]);
+  const [w, d] = [Math.max(1, b.x1 - b.x0), Math.max(1, b.y1 - b.y0)];
+  Object.assign(p, { x: (b.x0 + b.x1) / 2, y: b.y0, w, d, shape: 'poly', pts: ccw(P).map(([x, y]) => [+((x - b.x0) / w).toFixed(4), +((y - b.y0) / d).toFixed(4)]) });
+  delete p.turn;
+}
+// The floor plates of a part, as polygons: one, or two round a courtyard.
+function plates(p, back = 0, front = 0) {
+  const free = p.shape === 'poly' || p.court;
+  const whole = free ? outline(p) : turned(footprint(p, back, front), p.turn, midOf(p));
+  const out = free && (back || front) ? inset(whole, back || front) ?? whole : whole;
+  const hole = p.court ? inset(outline(p), EDIT.court) : null;
+  return hole && areaOf(hole) > 150 ? ringOf(out, hole) : [out];
 }
 // The height a tower starts at: the top of the block under its middle.
 export function baseOf(c, p) {
   if (p.kind !== 'tower') return 0;
-  const cx = p.x, cy = p.y + p.d / 2;
   let base = 0;
-  for (const b of c.parts) if (b.kind === 'block' && cx >= b.x - b.w / 2 && cx <= b.x + b.w / 2 && cy >= b.y && cy <= b.y + b.d) base = Math.max(base, hOf(0, b.storeys));
+  for (const b of c.parts) if (b.kind === 'block' && onBlock(b, p)) base = Math.max(base, hOf(0, b.storeys));
   return base;
 }
+export const onBlock = (b, p) => plates(b).some((q) => inside(midOf(p), q));
 
 function customDesign(c, setting, seed) {
   const r = rng(seed);
@@ -497,7 +508,7 @@ function customDesign(c, setting, seed) {
       const u = p.w / n;
       for (let i = 0; i < n; i++) {
         const x = p.x - p.w / 2 + i * u;
-        add(rect(x, p.y, x + u, p.y + p.d), 0, p.storeys * STOREY.homes + Math.floor(r() * 3) * 0.5, p.storeys, 'unit', p.mat, (k + i) % SHADES, k);
+        add(turned(rect(x, p.y, x + u, p.y + p.d), p.turn, midOf(p)), 0, p.storeys * STOREY.homes + Math.floor(r() * 3) * 0.5, p.storeys, 'unit', p.mat, (k + i) % SHADES, k);
       }
       units += n;
       return;
@@ -507,14 +518,21 @@ function customDesign(c, setting, seed) {
     const low = p.storeys - step;
     const shops = p.retail && base === 0;
     const role = p.kind === 'tower' ? 'tower' : 'body';
-    if (shops) add(footprint(p), 0, STOREY.ground, 1, 'retail', 'retail', 0, k);
-    if (low > (shops ? 1 : 0)) add(footprint(p), shops ? STOREY.ground : base, hOf(base, low), shops ? low - 1 : low, role, p.mat, sh, k);
-    if (step) add(p.kind === 'tower' ? footprint(p, 2) : footprint(p, 0, 3), hOf(base, low), hOf(base, p.storeys), step, p.kind === 'tower' ? 'crown' : 'body', p.mat, sh, k);
+    const all = plates(p);
+    if (shops) for (const q of all) add(q, 0, STOREY.ground, 1, 'retail', 'retail', 0, k);
+    if (low > (shops ? 1 : 0)) for (const q of all) add(q, shops ? STOREY.ground : base, hOf(base, low), shops ? low - 1 : low, role, p.mat, sh, k);
+    if (step) for (const q of p.kind === 'tower' ? plates(p, 2) : plates(p, 0, 3)) add(q, hOf(base, low), hOf(base, p.storeys), step, p.kind === 'tower' ? 'crown' : 'body', p.mat, sh, k);
     if (p.kind === 'tower' || p.storeys >= 6) {
       const t = hOf(base, p.storeys);
+      if (p.shape === 'poly' || p.court) { // (on the widest part of its roof)
+        const { p: [x, y], d } = plates(p, 0, step ? 3 : 0).map(innermost).reduce((a, b) => (b.d > a.d ? b : a));
+        const h = Math.min(p.kind === 'tower' ? 7 : 9, d * 0.55);
+        if (h > 1) add(rect(x - h, y - h, x + h, y + h), t, t + 5, 0, 'plant', 'roof', 0, k);
+        return;
+      }
       const q = p.kind === 'tower' ? 0.45 : 0.3;
       const hw = (p.w * q) / 2, hd = (Math.min(p.d, p.shape === 'L' ? 20 : p.d) * q) / 2, cy = p.y + Math.min(p.d, p.shape === 'L' ? 20 : p.d) / 2;
-      add(rect(p.x - hw, cy - hd, p.x + hw, cy + hd), t, t + 5, 0, 'plant', 'roof', 0, k);
+      add(turned(rect(p.x - hw, cy - hd, p.x + hw, cy + hd), p.turn, midOf(p)), t, t + 5, 0, 'plant', 'roof', 0, k);
     }
   });
   // Floor area, homes by size and the people in them, shops' jobs, parking and cost.
@@ -536,8 +554,8 @@ function customDesign(c, setting, seed) {
   const cars = Math.round(c.car * homes);
   const bikes = Math.round(c.bike * homes);
   cost += cars * EDIT.carSpace + bikes * EDIT.bikeSpace;
-  const lot = { x0: c.lot.x0, x1: c.lot.x1, y0: 0, y1: c.lot.y1 };
-  const lotM2 = Math.max(1, (lot.x1 - lot.x0) * lot.y1);
+  const lot = { x0: c.lot.x0, x1: c.lot.x1, y0: c.lot.y0 ?? 0, y1: c.lot.y1, ...(c.lot.poly ? { poly: c.lot.poly } : {}) };
+  const lotM2 = Math.max(1, lotArea(lot));
   const height = Math.max(0, ...parts.filter((p) => p.floors > 0).map((p) => p.top));
   // Against the site's as-of-right limits.
   const L = EDIT.limits[setting] ?? EDIT.limits.local;
@@ -552,6 +570,30 @@ function customDesign(c, setting, seed) {
     levels: cars ? Math.ceil((cars * EDIT.carM2) / lotM2) : 0, fsi, limit: L,
     approvalDays: Math.min(EDIT.over.maxDays, steps * EDIT.over.days), standing: Math.min(EDIT.over.maxStanding, steps * EDIT.over.standing),
   };
+}
+
+// One building filling a lot (your outline of the block, shapes.js lotOf), round a courtyard where it is big enough, sized to
+// the budget: a design to start from.
+export function fillLot({ lot, budget, setting = 'local', seed }) {
+  const mat = material(rng(seed), LOOKS.midrise, setting);
+  const q = { kind: 'block', storeys: 4, step: 0, retail: false, mat, fill: true };
+  if (!fillPart(q, lot)) return null;
+  sizeTo(q, budget);
+  return { parts: [q], lot, mix: { studio: 20, one: 40, two: 30, three: 10 }, car: EDIT.parking[setting] ?? 1, bike: 1 };
+}
+// A block as tall as a budget pays for.
+export function sizeTo(q, budget) {
+  const area = plates(q).reduce((a, x) => a + areaOf(x), 0);
+  q.storeys = clamp(Math.round(budget / (EDIT.kinds.block.cost * area)), 3, EDIT.kinds.block.storeys[1]);
+  q.step = q.storeys > 5 ? 1 : 0;
+}
+// A part made as big as the lot, 3 m in from its edges.
+export function fillPart(q, lot) {
+  const P = inset(lotPoly(lot), 3);
+  if (!P) return false;
+  setOutline(q, P);
+  q.court = q.kind === 'block' && Math.min(q.w, q.d) >= EDIT.courtMin;
+  return true;
 }
 
 // The design you start from on a site: the form suiting it, sized to the contract's budget, as parts you can

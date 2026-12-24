@@ -12,6 +12,7 @@
 // Vertices are in metres from an anchor in the city (Web Mercator, double precision before the subtraction), so
 // float32 keeps them exact; the map's matrix is moved to the anchor and scaled in double precision each frame.
 
+import { ringOf } from '../game/shapes.js';
 import { program } from './movers.js';
 
 const ANCHOR = [-79.38, 43.7];
@@ -204,13 +205,21 @@ function shapes(m, out) {
     flat(top, [0, 0, 1], roofC, roofMat);
     if (bottom) flat(base, [0, 0, -1], c, mat);
   };
+  // A flat polygon at height z.
+  const flat = (poly, z, c, mat) => {
+    const tris = triangulate(poly);
+    for (let i = 0; i < tris.length; i += 3) {
+      const q = [tris[i], tris[i + 1], tris[i + 2]].map((j) => poly[j]);
+      tri(q.map(([x, y]) => at(x, y, z)), [0, 0, 1], c, mat, q.map(([x, y]) => [x, y, 0, 0]));
+    }
+  };
   const box = (x0, y0, x1, y1, base, top, c, mat, opts) => prism([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], base, top, c, mat, 0, opts);
-  return { at, nrm, tri, quad, prism, box };
+  return { at, nrm, tri, quad, prism, flat, box };
 }
 
 // One development's buildings and construction: its parts (Detailed only), the frame, hoarding and pit.
 function meshOf(m, colourOf, out, parts) {
-  const { at, nrm, tri, quad, prism, box } = shapes(m, out);
+  const { at, nrm, tri, quad, flat, prism, box } = shapes(m, out);
   for (const p of parts ? m.parts : []) {
     const c = rgb(colourOf(p.colour, p.mat));
     const mat = MAT[p.mat] ?? MAT.plain;
@@ -257,51 +266,39 @@ function meshOf(m, colourOf, out, parts) {
 
   // Hoarding round the lot: 2.4 m panels along its edges.
   if (m.hoarding) {
-    const { x0, y0, x1, y1 } = m.hoarding;
     const hc = rgb(HOARDING);
     const t = 0.2;
-    box(x0, y0, x1, y0 + t, 0, 2.4, hc, MAT.hoarding);
-    box(x0, y1 - t, x1, y1, 0, 2.4, hc, MAT.hoarding);
-    box(x0, y0 + t, x0 + t, y1 - t, 0, 2.4, hc, MAT.hoarding);
-    box(x1 - t, y0 + t, x1, y1 - t, 0, 2.4, hc, MAT.hoarding);
+    m.hoarding.forEach(([ax, ay], i) => {
+      const [bx, by] = m.hoarding[(i + 1) % m.hoarding.length];
+      const len = Math.hypot(bx - ax, by - ay);
+      if (len < 0.5) return;
+      const [nx, ny] = [(-(by - ay) / len) * t, ((bx - ax) / len) * t];
+      prism([[ax, ay], [bx, by], [bx + nx, by + ny], [ax + nx, ay + ny]], 0, 2.4, hc, MAT.hoarding, 0);
+    });
   }
 
   // The bare lot, round the pit's mouth if one is being dug (a little over the ground, so it wins against it).
   if (m.ground) {
-    const g = m.ground;
-    const gc = rgb(g.colour);
-    const P = m.pit && m.pit.depth > 0.3 ? m.pit : null;
-    const flat = (x0, y0, x1, y1) => {
-      if (x1 - x0 < 0.01 || y1 - y0 < 0.01) return;
-      quad([at(x0, y0, 0.05), at(x1, y0, 0.05), at(x1, y1, 0.05), at(x0, y1, 0.05)], [0, 0, 1], gc, MAT.plain,
-        [[x0, y0, 0, 0], [x1, y0, 0, 0], [x1, y1, 0, 0], [x0, y1, 0, 0]]);
-    };
-    if (!P) flat(g.x0, g.y0, g.x1, g.y1);
-    else {
-      flat(g.x0, g.y0, g.x1, P.y0);
-      flat(g.x0, P.y1, g.x1, g.y1);
-      flat(g.x0, P.y0, P.x0, P.y1);
-      flat(P.x1, P.y0, g.x1, P.y1);
-    }
+    const gc = rgb(m.ground.colour);
+    const hole = m.pit && m.pit.depth > 0.3 ? m.pit.poly : null;
+    for (const q of hole ? ringOf(m.ground.poly, hole) : [m.ground.poly]) flat(q, 0.05, gc, MAT.plain);
   }
 
-  // The pit: four walls facing in and its floor, below the ground.
+  // The pit: walls facing in and its floor, below the ground.
   if (m.pit && m.pit.depth > 0.3) {
-    const { x0, y0, x1, y1, depth } = m.pit;
+    const { poly: C, depth } = m.pit;
     const [wc, fc] = EARTH.map(rgb);
-    const C = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
     let along = 0;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < C.length; i++) {
       const [ax, ay] = C[i];
-      const [bx, by] = C[(i + 1) % 4];
+      const [bx, by] = C[(i + 1) % C.length];
       const len = Math.hypot(bx - ax, by - ay);
       // (wound so the side facing into the pit is the front: only that side is drawn)
       quad([at(bx, by, -depth), at(ax, ay, -depth), at(ax, ay, 0), at(bx, by, 0)], nrm(-(by - ay) / len, (bx - ax) / len), wc, MAT.pit,
         [[along + len, -depth, -depth, 0], [along, -depth, -depth, 0], [along, 0, -depth, 0], [along + len, 0, -depth, 0]]);
       along += len;
     }
-    quad([at(x0, y0, -depth), at(x1, y0, -depth), at(x1, y1, -depth), at(x0, y1, -depth)], [0, 0, 1], fc, MAT.pit,
-      [[x0, y0, 0, 0], [x1, y0, 0, 0], [x1, y1, 0, 0], [x0, y1, 0, 0]]);
+    flat(C, -depth, fc, MAT.pit);
   }
 }
 

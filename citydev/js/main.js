@@ -11,11 +11,12 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, lotUseText, showArea, showBuilding, showDesign, showParkRide, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, facesAt, fitStreet, frameOf, fromMap, limitsOf, LOT_M, pickDev, setCraneMotion, setDesignHandles, setGhostLot, setGoneStreets, hiddenBuildings, setDemolished, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, blockAround, facesAt, fitStreet, frameOf, fromMap, toMap, limitsOf, LOT_M, setDrawing, pickDev, setCraneMotion, setDesignHandles, setGhostLot, setGoneStreets, hiddenBuildings, setDemolished, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
-import { baseOf, design, EDIT, FORMS, formsFor, starter } from './game/designs.js';
+import { baseOf, design, EDIT, FORMS, formsFor, fillLot, fillPart, onBlock, outline, setOutline, sizeTo, starter } from './game/designs.js';
+import { areaOf, boundsOf, ccw, clipTo, innermost, inset, lotArea, lotOf, lotPoly, simple, snapInto, tidy, turned, within } from './game/shapes.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { ELECTRIC, fleetNeeds, lanesFor, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
 import { ECONOMY, Finance, money } from './game/finance.js';
@@ -704,6 +705,8 @@ async function boot() {
     drawDevelopments(map, developments.list);
     setDesignHandles(map, null);
     setGhostLot(map, null);
+    setDrawing(map, null);
+    map.doubleClickZoom.enable();
     showContractAreas(map);
   };
   const cancelDevPick = () => {
@@ -715,6 +718,7 @@ async function boot() {
     const c = devPick.c;
     devPick.site = null;
     devPick.custom = null;
+    devPick.form = null;
     setGhostLot(map, null);
     drawDevelopments(map, developments.list);
     setDesignHandles(map, null);
@@ -763,11 +767,13 @@ async function boot() {
   // The design to start from: a form for homes suiting the site, sized to the contract's budget.
   const startFrom = (form) => {
     const p = devPick;
-    p.custom = starter({ form, use: 'homes', budget: p.c.budget, room: p.site.frame.room, setting: p.site.setting, seed: p.seed });
+    p.custom = (form === 'fill' && fillLot({ lot: blockLot(), budget: p.c.budget, setting: p.site.setting, seed: p.seed })) || starter({ form: form === 'fill' ? formsFor('homes', p.site.setting)[0] : form, use: 'homes', budget: p.c.budget, room: p.site.frame.room, setting: p.site.setting, seed: p.seed });
     p.sel = null;
     p.form = form;
     p.edited = false;
   };
+  // A name no other development has.
+  const nameOf = (name) => { let s = name; for (let k = 2; developments.list.some((d) => d.name === s); k++) s = `${name} ${k}`; return s; };
   // A site at a spot, with every street it could face (faces, the one chosen first), keeping the street of the frame it
   // had (was) while it can, and off the other developments' lots.
   const siteAt = async (lon, lat, was = null) => {
@@ -782,9 +788,26 @@ async function boot() {
   const noRoom = ({ frame: f }) => f.blocked || (f.room && (f.room.left + f.room.right < 30 || f.room.back < 20));
   // The design on a new site: sized to it again if it is still as it started, else kept, moved onto the block.
   const setSite = (p, lon, lat, site) => {
+    const old = p.lon === lon && p.lat === lat ? p.site : null; // (turned to another street where it is)
+    const was = old?.frame;
     Object.assign(p, { lon, lat, site, under: null, underKey: null });
     if (!p.edited) { const { sel } = p; startFrom(p.form); p.sel = p.custom.parts[sel] ? sel : null; return; }
-    const L = p.custom.lot;
+    const c = p.custom;
+    if (c.lot.poly || c.parts.some(free)) {
+      const B = site.frame;
+      if (was && was !== B) { // everything stays where it stands, only the street it faces changes
+        const to = (q) => fromMap(B, ...toMap(was, ...q));
+        for (const k of ['block', 'inner']) if (old[k]) site[k] = old[k].map(to);
+        const deg = ((Math.atan2(was.uy, was.ux) - Math.atan2(B.uy, B.ux)) * 180) / Math.PI;
+        for (const q of c.parts) { const [x, y] = to([q.x, q.y + q.d / 2]); turnTo(Object.assign(q, { x, y: y - q.d / 2 }), (q.turn ?? 0) + deg); }
+        if (c.lot.poly) c.lot = lotOf(ccw(c.lot.poly.map(to)));
+      } else if (c.lot.poly) c.lot = blockLot();
+      if (!c.lot.poly) { const b = boundsOf(c.parts.map(outline)); c.lot = { x0: Math.floor(b.x0 - 3), x1: Math.ceil(b.x1 + 3), y1: Math.ceil(b.y1 + 3) }; }
+      for (const q of c.parts) if (!q.fill || !fillPart(q, c.lot)) settle(q);
+      fitLot();
+      return;
+    }
+    const L = c.lot;
     const R = site.frame.room ?? { left: 125, right: 125, back: 120 };
     const w = Math.min(L.x1 - L.x0, R.left + R.right);
     const dx = clamp(L.x0, -R.left, R.right - w) - L.x0;
@@ -795,9 +818,65 @@ async function boot() {
   const parkingUnder = (p) => {
     const f = p.frame ?? p.site.frame;
     const L = p.custom.lot;
-    const mid = lotRing({ frame: f, massing: { lot: L } }).slice(0, 4).reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]);
+    const mid = lotRing({ frame: f, massing: { lot: L } }).slice(0, -1).reduce((a, q, i, l) => [a[0] + q[0] / l.length, a[1] + q[1] / l.length], [0, 0]);
     const [x, y] = fromMap(f, p.lon, p.lat);
     return parking?.at(...mid) ?? (x >= L.x0 && x <= L.x1 && y >= 0 && y <= L.y1 ? parking?.at(p.lon, p.lat) : null) ?? null;
+  };
+  // The site's whole block as a polygon in its frame, and what may be built on: 3 m in from its edges.
+  const blockOf = () => {
+    const { site, lon, lat, custom } = devPick;
+    const L = custom?.lot;
+    return site.block ??= blockAround(site.frame, fromMap(site.frame, lon, lat)) ?? (L && blockAround(site.frame, [(L.x0 + L.x1) / 2, L.y1 / 2]))
+      ?? blockAround(site.frame, [0, 12]) ?? lotPoly({ x0: -site.frame.room.left, x1: site.frame.room.right, y1: site.frame.room.back });
+  };
+  const innerOf = () => (devPick.site.inner ??= inset(blockOf(), 3) ?? blockOf());
+  const blockLot = () => lotOf(blockOf());
+  const free = (q) => !!q.turn || q.shape === 'poly';
+  const turnTo = (q, deg) => { const a = ((((deg + 180) % 360) + 360) % 360) - 180; if (Math.abs(a) < 0.5) delete q.turn; else q.turn = Math.round(a * 10) / 10; };
+  const reset = (q, to) => { for (const k of Object.keys(q)) delete q[k]; return Object.assign(q, to); };
+  // A part kept on the block, whatever its shape: it slides along the edge it meets, else goes as far as it can from where
+  // it last was (old); with no such place it shrinks toward the block's middle.
+  const settle = (q, old) => {
+    if (!devPick.custom.lot.poly && !free(q)) { keepIn(q); return; }
+    const R = innerOf();
+    const ok = () => within(R, outline(q));
+    if (ok()) return;
+    if (old) {
+      const to = { ...q };
+      for (const t of [{ x: old.x }, { y: old.y }]) { reset(q, { ...to, ...t }); if (ok()) return; }
+      for (let t = 0.9; t > 0.05; t -= 0.1) {
+        reset(q, to);
+        for (const k of ['x', 'y', 'w', 'd']) q[k] = old[k] + (to[k] - old[k]) * t;
+        if (ok()) return;
+      }
+      if (ok(reset(q, old))) return;
+    }
+    const { p: [mx, my] } = innermost(R);
+    for (let k = 0; k < 30 && !ok(); k++) {
+      const m = k < 3 ? 0.01 : 0.12;
+      const [x, y] = [q.x + (mx - q.x) * m, q.y + q.d / 2 + (my - q.y - q.d / 2) * m];
+      const s = k < 3 ? 0.99 : 0.93;
+      Object.assign(q, { w: q.w * s, d: q.d * s, x });
+      q.y = y - q.d / 2;
+    }
+  };
+  // A size typed for a free shape: moved to the nearest spot it fits, its other side a little shorter if it must be.
+  const roomFor = (q, key) => {
+    if (!devPick.custom.lot.poly && !free(q)) return false;
+    const R = innerOf();
+    const b = boundsOf([R]);
+    const was = { ...q };
+    const at = [q.x, q.y + q.d / 2];
+    const spots = [at];
+    for (let i = 1; i < 16; i++) for (let j = 1; j < 16; j++) spots.push([b.x0 + ((b.x1 - b.x0) * i) / 16, b.y0 + ((b.y1 - b.y0) * j) / 16]);
+    spots.sort((m, n) => Math.hypot(m[0] - at[0], m[1] - at[1]) - Math.hypot(n[0] - at[0], n[1] - at[1]));
+    const other = key === 'w' ? 'd' : 'w';
+    for (const s of [1, 0.96, 0.92, 0.86, 0.8]) {
+      q[other] = was[other] * s;
+      for (const [x, y] of spots) { q.x = x; q.y = y - q.d / 2; if (within(R, outline(q))) return true; }
+    }
+    reset(q, was);
+    return false;
   };
   // A part kept on the block (3 m off its streets), the lot grown round it.
   const keepIn = (q) => {
@@ -814,26 +893,19 @@ async function boot() {
     q.y = clamp(q.y, 0, Math.max(0, back - q.d));
     L.y1 = Math.max(L.y1, Math.ceil(q.y + q.d + 3));
   };
-  // The lot out to the block's edges: along the street first or back first, whichever is bigger.
-  const wholeBlock = () => {
-    const c = devPick.custom;
-    const grow = (order) => {
-      const M = { ...c.lot };
-      for (const k of order) {
-        const R = limitsOf(devPick.site.frame, M);
-        if (k === 'left') M.x0 = Math.min(M.x0, -R.left); else if (k === 'right') M.x1 = Math.max(M.x1, R.right); else M.y1 = Math.max(M.y1, R.back);
-      }
-      return M;
-    };
-    const m2 = (M) => (M.x1 - M.x0) * M.y1;
-    c.lot = [grow(['left', 'right', 'back']), grow(['back', 'left', 'right'])].sort((a, b) => m2(b) - m2(a))[0];
-  };
   // The towers standing on a block.
-  const onTop = (c, q) => (q.kind !== 'block' ? [] : c.parts.filter((t) => t.kind === 'tower' && baseOf(c, t) > 0
-    && Math.abs(t.x - q.x) <= q.w / 2 && t.y + t.d / 2 >= q.y && t.y + t.d / 2 <= q.y + q.d));
+  const onTop = (c, q) => (q.kind !== 'block' ? [] : c.parts.filter((t) => t.kind === 'tower' && onBlock(q, t)));
+  // The lot grown round its parts: a rectangle while the block has room for one, else the whole block.
   const fitLot = () => {
     const c = devPick.custom;
     const L = c.lot;
+    if (L.poly) { if (!c.parts.every((q) => within(L.poly, outline(q), 0.5))) c.lot = blockLot(); return; }
+    if (c.parts.some(free)) {
+      const b = boundsOf(c.parts.map(outline));
+      const N = { x0: Math.min(L.x0, Math.floor(b.x0 - 3)), x1: Math.max(L.x1, Math.ceil(b.x1 + 3)), y1: Math.max(L.y1, Math.ceil(b.y1 + 3)) };
+      if (within(blockOf(), lotPoly(N), 4)) Object.assign(L, N); else c.lot = blockLot();
+      return;
+    }
     for (const q of c.parts) {
       L.x0 = Math.min(L.x0, Math.floor(q.x - q.w / 2 - 3));
       L.x1 = Math.max(L.x1, Math.ceil(q.x + q.w / 2 + 3));
@@ -860,7 +932,8 @@ async function boot() {
     p.faces = [...(p.site.faces ?? [])].sort((a, b) => at(a) - at(b));
     const named = (f) => f.name || 'New street';
     const faces = p.faces.map((f) => ({ on: f === p.site.frame, label: p.faces.some((g) => g !== f && named(g) === named(f)) ? `${named(f)}, ${side(f)}` : named(f) }));
-    return { title: p.c.title, note: SETTING[p.site.setting], faces, most: LOT_M, starts: formsFor('homes', p.site.setting).map((f) => [f, FORMS[f].label]),
+    return { title: p.c.title, note: SETTING[p.site.setting], faces, most: LOT_M, starts: [...formsFor('homes', p.site.setting).map((f) => [f, FORMS[f].label]), ['fill', 'Fill the block']],
+      drawing: !!p.draw, whole: !!c.lot.poly && areaOf(c.lot.poly) > 0.99 * areaOf(blockOf()), canCourt: part?.kind === 'block' && Math.min(part.w, part.d) >= EDIT.courtMin,
       parts, sel: p.sel, part, kinds: EDIT.kinds, shapeLabels: EDIT.shapeLabels, mats: EDIT.mats, adds: ADDS,
       canShop: !!part && part.kind !== 'row' && baseOf(c, part) === 0,
       mix: c.mix, mixPct: Object.fromEntries(Object.entries(c.mix).map(([k, w]) => [k, Math.round((100 * w) / total)])),
@@ -881,7 +954,7 @@ async function boot() {
     devPick.frame = frameOf(d);
     drawDevelopments(map, [...developments.list, d]);
     setGhostLot(map, lotRing(d));
-    setDesignHandles(map, d, devPick.custom, devPick.sel);
+    setDesignHandles(map, devPick.draw ? null : d, devPick.custom, devPick.sel);
   };
   // Who the lot would displace (the worker counts the people in the city's buildings under it), asked a moment after
   // the lot stops changing.
@@ -915,13 +988,21 @@ async function boot() {
       start: (f) => { startFrom(f); renderDesign(); },
       select: (k) => { p.sel = k; renderDesign(); },
       face: (k) => { setSite(p, p.lon, p.lat, { ...developments.siteOn(p.faces[k], p.lon, p.lat), faces: p.site.faces }); renderDesign(); },
-      whole: () => { p.edited = true; wholeBlock(); renderDesign(); },
+      whole: () => { p.edited = true; p.custom.lot = blockLot(); renderDesign(); },
+      draw: () => {
+        if (p.draw) { endDraw(false); return; }
+        p.draw = [];
+        p.sel = null;
+        map.doubleClickZoom.disable();
+        map.getCanvas().style.cursor = 'crosshair';
+        renderDesign();
+      },
       add: (a) => {
         p.edited = true;
         const L = p.custom.lot;
         const q = { ...EDIT.adds[a], x: Math.round((L.x0 + L.x1) / 2), y: 0, retail: false, mat: (part() ?? p.custom.parts.at(-1))?.mat ?? 'brick' };
         q.y = Math.round(Math.max(3, L.y1 / 2 - q.d / 2));
-        keepIn(q);
+        settle(q);
         p.custom.parts.push(q);
         p.sel = p.custom.parts.length - 1;
         fitLot();
@@ -932,12 +1013,16 @@ async function boot() {
         if (!q) return;
         const K = EDIT.kinds[q.kind];
         p.edited = true;
-        if (key === 'storeys') q.storeys = clamp(Math.round(val) || K.storeys[0], K.storeys[0], K.storeys[1]);
+        const old = { ...q };
+        if (key === 'shape' && val === 'poly') { if (q.shape !== 'poly') setOutline(q, outline(q)); }
+        else if (key === 'storeys') q.storeys = clamp(Math.round(val) || K.storeys[0], K.storeys[0], K.storeys[1]);
         else if (key === 'step') q.step = clamp(Math.round(val) || 0, 0, q.storeys - 1);
         else if (key === 'w' || key === 'd') q[key] = clamp(Math.round(val) || EDIT.minSize, EDIT.minSize, LOT_M[key === 'w' ? 0 : 1]);
         else q[key] = val;
+        if (key === 'shape' && val !== 'poly') delete q.pts;
+        if (['shape', 'w', 'd'].includes(key)) delete q.fill;
         q.step = Math.min(q.step, q.storeys - 1);
-        keepIn(q);
+        if (key !== 'w' && key !== 'd') settle(q); else if (!roomFor(q, key)) settle(q, old);
         fitLot();
         renderDesign();
       },
@@ -956,12 +1041,24 @@ async function boot() {
   // Dragging a handle (setDesignHandles): a part's middle or back corner, or one of the lot's edges.
   let drag = null;
   const endDrag = () => { if (drag) { drag = null; map.dragPan.enable(); } };
-  let dragged = null; // as it started: {from: the lngLat, lon, lat, custom, n: the last site asked for}
+  let dragged = null; // as it started: {from: the lngLat, lon, lat, custom, n: the last site asked for, last: the part or
+  // lot as it last fitted}
   map.on('mousedown', 'dz-handle', (e) => {
     if (!devPick?.custom) return;
     e.preventDefault();
     drag = e.features[0].properties.h;
     dragged = { from: e.lngLat, lon: devPick.lon, lat: devPick.lat, custom: structuredClone(devPick.custom), n: 0 };
+    // (a middle becomes a corner, then drags as one)
+    const [, lot, mid, i] = drag.match(/^(l?)(m)(\d+)$/) ?? [];
+    if (mid) {
+      const c = dragged.custom;
+      const q = c.parts[devPick.sel];
+      const Q = lot ? [...c.lot.poly] : outline(q);
+      const [a, b] = [Q[+i], Q[(+i + 1) % Q.length]];
+      Q.splice(+i + 1, 0, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+      if (lot) c.lot.poly = Q; else setOutline(q, Q);
+      drag = `${lot}c${+i + 1}`;
+    }
     map.dragPan.disable();
   });
   // The whole site moves fitted to its block as it goes, keeping its street while it can, and stops at the area's edge.
@@ -986,29 +1083,67 @@ async function boot() {
     const c = p.custom;
     const L = c.lot;
     const R = limitsOf(p.site.frame, L);
+    const box = boundsOf(c.parts.map(outline));
     const [x, y] = fromMap(p.frame, e.lngLat.lng, e.lngLat.lat);
     const q = p.sel != null ? c.parts[p.sel] : null;
-    if (drag === 'move' && q) {
+    const corner = drag.match(/^(l?)c(\d+)$/);
+    const old = dragged.last ?? (q && { ...q });
+    if (corner && !corner[1] && q) { // a corner of a part
+      const Q = outline(q);
+      Q[+corner[2]] = snapInto(innerOf(), [x, y]);
+      if (simple(Q) && areaOf(Q) >= EDIT.minSize ** 2 && within(innerOf(), Q)) { setOutline(q, Q); delete q.fill; } else reset(q, old);
+      dragged.last = { ...q };
+    } else if (corner && L.poly) { // a corner of the lot; what fills it follows
+      const Q = [...L.poly];
+      Q[+corner[2]] = snapInto(blockOf(), [x, y]);
+      if (simple(Q) && within(blockOf(), Q, 0.5) && c.parts.every((r) => (r.fill ? fillPart(r, { poly: Q }) : within(Q, outline(r), 0.5)))) dragged.last = lotOf(Q);
+      if (dragged.last) { c.lot = structuredClone(dragged.last); for (const r of c.parts) if (r.fill) fillPart(r, c.lot); }
+      quick();
+      return;
+    } else if (drag === 'turn' && q) {
+      // Square to the block's edges, within 4° of it.
+      const deg = (Math.atan2(y - q.y - q.d / 2, x - q.x) * 180) / Math.PI - 90;
+      const B = blockOf();
+      const off = [0, ...B.map(([ax, ay], i) => { const [bx, by] = B[(i + 1) % B.length]; return (Math.atan2(by - ay, bx - ax) * 180) / Math.PI; })]
+        .map((e) => ((((deg - e + 45) % 90) + 90) % 90) - 45).reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a));
+      turnTo(q, Math.round(deg - (Math.abs(off) < 4 ? off : 0)));
+      if (Math.abs(off) < 4) turnTo(q, deg - off);
+      delete q.fill;
+      settle(q, old);
+      dragged.last = { ...q };
+    } else if (drag === 'move' && q) {
       const carried = onTop(c, q).map((t) => [t, t.x - q.x, t.y - q.y]);
       q.x = Math.round(x);
       q.y = Math.round(y - q.d / 2);
-      keepIn(q);
-      for (const [t, dx, dy] of carried) { t.x = q.x + dx; t.y = q.y + dy; keepIn(t); }
-    }
-    else if (drag === 'size' && q) {
+      delete q.fill;
+      settle(q, old);
+      dragged.last = { ...q };
+      for (const [t, dx, dy] of carried) { t.x = q.x + dx; t.y = q.y + dy; settle(t); }
+    } else if (drag === 'size' && q && (L.poly || free(q))) { // its opposite corner stays where it is
+      const mid = [q.x, q.y + q.d / 2];
+      const [[fx, fy]] = [turned([[q.x - q.w / 2, q.y]], q.turn, mid)];
+      const [[lx, ly]] = [turned([[x, y]], -(q.turn ?? 0), [fx, fy])];
+      q.w = clamp(Math.round(lx - fx), EDIT.minSize, LOT_M[0]);
+      q.d = clamp(Math.round(ly - fy), EDIT.minSize, LOT_M[1]);
+      const [[cx, cy]] = [turned([[fx + q.w / 2, fy + q.d / 2]], q.turn, [fx, fy])];
+      q.x = cx;
+      q.y = cy - q.d / 2;
+      settle(q, old);
+      dragged.last = { ...q };
+    } else if (drag === 'size' && q) {
       const x0 = q.x - q.w / 2;
       q.w = clamp(Math.round(x - x0), EDIT.minSize, Math.max(EDIT.minSize, R.right - 3 - x0));
       q.d = clamp(Math.round(y - q.y), EDIT.minSize, Math.max(EDIT.minSize, R.back - 3 - q.y));
       q.x = x0 + q.w / 2;
       keepIn(q);
     } else if (drag === 'lot-x0') {
-      const inner = Math.min(...c.parts.map((r) => r.x - r.w / 2 - 3), L.x1 - 20);
+      const inner = Math.min(box.x0 - 3, L.x1 - 20);
       L.x0 = clamp(Math.round(x), Math.min(-R.left, inner), inner);
     } else if (drag === 'lot-x1') {
-      const inner = Math.max(...c.parts.map((r) => r.x + r.w / 2 + 3), L.x0 + 20);
+      const inner = Math.max(box.x1 + 3, L.x0 + 20);
       L.x1 = clamp(Math.round(x), inner, Math.max(R.right, inner));
     } else if (drag === 'lot-y1') {
-      const inner = Math.max(...c.parts.map((r) => r.y + r.d + 3), 20);
+      const inner = Math.max(box.y1 + 3, 20);
       L.y1 = clamp(Math.round(y), inner, Math.max(inner, R.back));
     }
     fitLot();
@@ -1016,10 +1151,53 @@ async function boot() {
   };
   map.on('mouseup', () => {
     if (!drag) return;
+    const corner = drag.match(/^(l?)c\d+$/); // (a corner dropped on its neighbour, or on the line between two, is gone)
+    if (corner && devPick?.custom) {
+      const c = devPick.custom;
+      const q = c.parts[devPick.sel];
+      const Q = tidy(corner[1] ? c.lot.poly : outline(q));
+      if (simple(Q)) { if (corner[1]) c.lot = lotOf(Q); else setOutline(q, Q); fitLot(); }
+    }
     endDrag();
     dragged = null;
     if (devPick?.custom) renderDesign();
   });
+  // Drawing a building: a click a corner, kept on the block; the first again, a double click or Enter closes it. While the
+  // design is as it started, the drawn one takes its place, as tall as the budget pays for.
+  const drawAt = (e) => snapInto(innerOf(), fromMap(devPick.frame, e.lngLat.lng, e.lngLat.lat));
+  const drawLine = (more = []) => setDrawing(map, [...devPick.draw, ...more].map(([x, y]) => toMap(devPick.frame, x, y)));
+  const endDraw = (done) => {
+    const p = devPick;
+    let Q = tidy(ccw(p.draw));
+    p.draw = null;
+    setDrawing(map, null);
+    map.doubleClickZoom.enable();
+    map.getCanvas().style.cursor = '';
+    if (done) {
+      if (simple(Q) && !within(innerOf(), Q)) Q = clipTo(innerOf(), Q) ?? [];
+      if (!simple(Q) || areaOf(Q) < EDIT.minSize ** 2) toasts.show({ text: Q.length > 2 && areaOf(Q) >= EDIT.minSize ** 2 ? 'The outline crosses itself: draw it again.' : 'Too small: draw it bigger.', tone: 'warn' });
+      else {
+        const c = p.custom;
+        const q = { kind: 'block', storeys: 6, step: 0, retail: false, mat: c.parts.at(-1)?.mat ?? 'brick' };
+        setOutline(q, Q);
+        q.court = Math.min(q.w, q.d) >= EDIT.courtMin;
+        if (!p.edited) { sizeTo(q, p.c.budget); c.parts = []; c.lot = { x0: Infinity, x1: -Infinity, y1: 0 }; }
+        p.edited = true;
+        c.parts.push(q);
+        p.sel = c.parts.length - 1;
+        fitLot();
+      }
+    }
+    renderDesign();
+  };
+  const drawClick = (e) => {
+    const p = devPick;
+    const first = p.draw[0] && map.project(toMap(p.frame, ...p.draw[0]));
+    if (p.draw.length > 2 && (e.originalEvent.detail > 1 || Math.hypot(first.x - e.point.x, first.y - e.point.y) < 14)) { endDraw(true); return; }
+    if (e.originalEvent.detail > 1) return;
+    p.draw.push(drawAt(e));
+    drawLine();
+  };
   // The lot a click would give, as the cursor moves over the area.
   let ghostReq = 0;
   const hoverSite = async (e) => {
@@ -1047,6 +1225,7 @@ async function boot() {
   };
   const pickClick = async (e) => {
     const p = devPick;
+    if (p.draw) { drawClick(e); return; }
     const { lng, lat } = e.lngLat;
     if (p.custom && (designClick(e) || !inArea(p, lng, lat))) return;
     if (!inArea(p, lng, lat)) {
@@ -1058,7 +1237,8 @@ async function boot() {
     if (noRoom(site)) { toasts.show({ text: 'No room for a lot there.', tone: 'warn' }); return; }
     setGhostLot(map, null);
     map.getCanvas().style.cursor = '';
-    p.form = formsFor('homes', site.setting)[0];
+    const forms = formsFor('homes', site.setting);
+    if (p.form !== 'fill' && !forms.includes(p.form)) p.form = forms[0];
     p.edited = false;
     p.sel = null;
     setSite(p, lng, lat, site);
@@ -1084,7 +1264,7 @@ async function boot() {
     }, [0, Infinity])[0]]; // named for the station nearest it
     const m = v.m;
     if (c.own) {
-      const d = await developments.add({ name: `${near} Commons`, lon, lat, site, use: m.use, custom: structuredClone(p.custom),
+      const d = await developments.add({ name: nameOf(`${near} Commons`), lon, lat, site, use: m.use, custom: structuredClone(p.custom),
         seed: p.seed, announceDays: m.approvalDays, approval: m.approvalDays > 0, source: 'Public housing', lot,
         partner: { share: 1, yield: DEVS.public.rentYield, public: true } });
       const paid = `${money(v.stats.share)}, ${v.payPct}% of the cost`;
@@ -1144,7 +1324,7 @@ async function boot() {
   const HEX_M2 = (Math.sqrt(3) / 2) * zones.hex.acrossM ** 2;
   const LAND_SHARE = 0.35; // of what a zone is worth, its land's part
   const landPrice = (z, m2) => Math.round((((landValue.v?.[z] ?? landValue.worth?.[z] ?? 2e8) * LAND_SHARE * m2) / HEX_M2) / 1e5) * 1e5;
-  const lotM2 = (d) => (d.massing.lot.x1 - d.massing.lot.x0) * (d.massing.lot.y1 - d.massing.lot.y0);
+  const lotM2 = (d) => lotArea(d.massing.lot);
   // The levy a zone's drivers pay, dollars a day.
   const levyIn = (z) => Math.max(0, ...pricing.list.filter((a) => a.type === 'levy' && inRing([zones.lon[z], zones.lat[z]], a.ring)).map((a) => a.price));
   // The spaces left in each zone, after a lot is built on, a street changed or jobs moved in: sent to the worker, and drawn.
@@ -1237,7 +1417,7 @@ async function boot() {
     ask();
   });
   // A development as the tool takes it; blocked: why it can't go.
-  const demoDev = (d, taken = demolitions.taken()) => ({ id: d.id, name: d.name, rings: [lotRing(d).slice(0, 4)], m2: Math.round(lotM2(d)), cost: Math.round((d.cost || buildingPrice(0)) / 1e5) * 1e5,
+  const demoDev = (d, taken = demolitions.taken()) => ({ id: d.id, name: d.name, rings: [lotRing(d).slice(0, -1)], m2: Math.round(lotM2(d)), cost: Math.round((d.cost || buildingPrice(0)) / 1e5) * 1e5,
     blocked: taken.devs.has(d.id) ? `${d.name} is already going` : d.state !== 'open' ? `${d.name} isn't finished yet`
       : contracts?.held.some((c) => c.dev === d.id || c.id === d.contract) ? `A contract you hold needs ${d.name}` : null });
   const freeBuilding = (id) => !demolitions.taken().bld.has(id) && !hiddenBuildings().has(id);
@@ -1246,7 +1426,7 @@ async function boot() {
     const d = demolitions.add(x);
     for (const id of x.devs) {
       const dev = developments.get(id);
-      if (dev) buildingsAt({ ring: lotRing(dev).slice(0, 4) }).then((list) => { d.bld.push(...list.map((b) => b.id)); demolitions.save(); drawDemolitions(); });
+      if (dev) buildingsAt({ ring: lotRing(dev).slice(0, -1) }).then((list) => { d.bld.push(...list.map((b) => b.id)); demolitions.save(); drawDemolitions(); });
     }
     return d;
   };
@@ -1272,7 +1452,7 @@ async function boot() {
     },
     free: freeBuilding,
     dev: (id) => demoDev(developments.get(id)),
-    devsIn: (ring) => { const t = demolitions.taken(); return developments.list.filter((d) => { const q = lotRing(d).slice(0, 4); return inRing(q.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]), ring); }).map((d) => demoDev(d, t)); },
+    devsIn: (ring) => { const t = demolitions.taken(); return developments.list.filter((d) => { const q = lotRing(d).slice(0, -1); return inRing(q.reduce((a, p) => [a[0] + p[0] / q.length, a[1] + p[1] / q.length], [0, 0]), ring); }).map((d) => demoDev(d, t)); },
     count: countPeople,
     available: () => finance.available,
     onSave: ({ n, name, ...x }) => {
@@ -1301,7 +1481,7 @@ async function boot() {
     const look = async () => {
       const taken = demolitions.taken();
       const list = (await buildingsAt({ line: ll, half })).filter((b) => freeBuilding(b.id));
-      const devs = developments.list.filter((d) => nearLine(lotRing(d).slice(0, 4), ll, half - 3)).map((d) => demoDev(d, taken));
+      const devs = developments.list.filter((d) => nearLine(lotRing(d).slice(0, -1), ll, half - 3)).map((d) => demoDev(d, taken));
       const v = !list.length && !devs.length ? null : { n: list.length + devs.length, bld: list.map((b) => b.id), sim: list.flatMap((b) => b.sim), devs: devs.map((d) => d.id),
         rings: [], shapes: [...list, ...devs].flatMap((b) => b.rings), cost: [...list.map((b) => buildingPrice(b.floor)), ...devs.map((d) => d.cost)].reduce((a, c) => a + c, 0),
         ...(devs.some((d) => d.blocked) ? { blocked: devs.find((d) => d.blocked).blocked } : {}) };
@@ -3911,6 +4091,7 @@ async function boot() {
     if (devPick) {
       if (drag) return dragTo(e);
       if (!devPick.custom) return e.originalEvent.buttons || map.isMoving() ? undefined : hoverSite(e);
+      if (devPick.draw) { drawLine([drawAt(e)]); return undefined; }
       const onHandle = devPick.custom && map.queryRenderedFeatures(e.point, { layers: ['dz-handle'] }).length;
       map.getCanvas().style.cursor = onHandle ? 'grab' : '';
       return;
@@ -3928,6 +4109,10 @@ async function boot() {
   });
   document.addEventListener('keydown', (e) => {
     if (e.target.closest?.('input, select, textarea')) return;
+    if (devPick?.draw) {
+      if (e.key === 'Escape') endDraw(false); else if (e.key === 'Enter' && devPick.draw.length > 2) endDraw(true);
+      return;
+    }
     if (building()) {
       if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); (editor.active ? editor : railEditor.active ? railEditor : streetEditor.active ? streetEditor : bikeTool.active ? bikeTool : areaTool.active ? areaTool : parkTool.active ? parkTool : demolishTool.active ? demolishTool : changeEditor).undo(); }
       return;

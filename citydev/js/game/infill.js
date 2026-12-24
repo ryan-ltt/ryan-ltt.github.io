@@ -20,7 +20,7 @@ export async function buildOnCleared(D, site, nameOf, rng = Math.random, avoid =
     const brief = { use: 'homes', homes, seed: `D${D.next}`, lon, lat };
     const p = await D.plan(brief);
     if (D.clash(p, avoid)) continue;
-    const lot = D.hooks.ring(p).slice(0, 4).reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]);
+    const lot = D.hooks.ring(p).slice(0, -1).reduce((a, q, i, l) => [a[0] + q[0] / l.length, a[1] + q[1] / l.length], [0, 0]);
     if (!rings.some((g) => near(lot, g, kx, ky))) continue;
     return D.add({ ...brief, name: `New homes, ${nameOf(site.zone)}`, announceDays: INFILL.announceDays, source: 'Infill', infill: true });
   }

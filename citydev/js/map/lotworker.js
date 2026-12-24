@@ -146,7 +146,7 @@ async function under(url, l) {
           const x = ex * l.ux + ey * l.uy;
           const y = ex * l.vx + ey * l.vy;
           all++;
-          if (x >= l.x0 && x <= l.x1 && y >= l.y0 && y <= l.y1) on++;
+          if (x >= l.x0 && x <= l.x1 && y >= l.y0 && y <= l.y1 && (!l.poly || inRing(x, y, l.poly))) on++;
         }
         if (on / all > 0.5) ids.add(id);
       }

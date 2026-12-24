@@ -1,12 +1,14 @@
 // Surface parking lots (data/toronto/parking.json, pipeline/parking.py): development sites, and the car parking a
 // development takes away (recorded on it for M7's drivers). Player's ask 2026-12-19.
+import { lotArea } from './shapes.js';
+
 const CELL = 0.01; // degrees: the lookup grid
 const M_LAT = 110540;
 const M2_PER_SPACE = 25; // a space and its share of the aisles (pipeline/parking.py)
 
 // The spaces a development on a parking lot takes: those under its own lot (a design's lot, metres), at most the lot's.
 export function spacesLost(spaces, lot) {
-  return Math.min(spaces, Math.round(((lot.x1 - lot.x0) * (lot.y1 - (lot.y0 ?? 0))) / M2_PER_SPACE));
+  return Math.min(spaces, Math.round(lotArea(lot) / M2_PER_SPACE));
 }
 
 export class Parking {

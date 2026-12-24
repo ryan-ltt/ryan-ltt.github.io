@@ -302,10 +302,11 @@ export function showDesign(panel, v, on) {
       ${v.kinds[p.kind].shapes.length > 1 ? `<div class="dz-opts">${v.kinds[p.kind].shapes.map((sh) => opt('shape', sh, v.shapeLabels[sh], sh === p.shape)).join('')}</div>` : ''}
       <div class="dz-opts">${Object.entries(v.mats).map(([m, l]) => opt('mat', m, l, m === p.mat)).join('')}</div>
       <div class="dz-opts">
+        ${v.canCourt ? opt('court', p.court ? 0 : 1, 'Courtyard', !!p.court) : ''}
         ${v.canShop ? opt('retail', p.retail ? 0 : 1, 'Shops on the ground floor', !!p.retail) : ''}
         <button data-remove>Remove this part</button>
       </div>
-    </div>` : '<p class="note">Pick a part to change it, or click it on the map. On the map, drag the gold dot to move the whole site, a part\'s middle dot to move it, its corner dot to size it, and the lot\'s edge dots to move the lot\'s edges.</p>';
+    </div>` : '<p class="note">Click a part to shape it. Drag the gold dot to move the site, the white ones to shape the lot.</p>';
   panel.innerHTML = `
     <button class="close back">Back</button>
     <h2>${esc(v.title)}</h2>
@@ -317,7 +318,9 @@ export function showDesign(panel, v, on) {
     <div class="section">Parts</div>
     <div class="dz-parts">${v.parts.map((x, k) => `<button data-sel="${k}" aria-pressed="${k === v.sel}"><b>${esc(x.label)}</b> ${esc(x.line)}</button>`).join('')}</div>
     <div class="dz-opts">${v.adds.map(([a, l]) => `<button data-add="${a}">+ ${esc(l)}</button>`).join('')}
-      <button data-whole title="Grow the lot to the block's edges">Whole block</button></div>
+      <button data-draw aria-pressed="${v.drawing}">${v.drawing ? 'Click the corners, then the first again' : 'Draw a building'}</button></div>
+    <div class="section">Lot</div>
+    <div class="dz-opts"><button data-whole aria-pressed="${v.whole}">Whole block</button></div>
     ${partEditor}
     <div class="section">Homes</div>
     <div class="dz-mix">${Object.entries(v.mix).map(([k, w]) => `<span>${esc(v.unitLabels[k])}</span>
@@ -343,6 +346,8 @@ export function showDesign(panel, v, on) {
   q('[data-set]').forEach((el) => { el.onchange = () => on.set(el.dataset.set, +el.value); });
   q('[data-shape]').forEach((b) => { b.onclick = () => on.set('shape', b.dataset.shape); });
   q('[data-mat]').forEach((b) => { b.onclick = () => on.set('mat', b.dataset.mat); });
+  q('[data-court]').forEach((b) => { b.onclick = () => on.set('court', b.dataset.court === '1'); });
+  q('[data-draw]').forEach((b) => { b.onclick = on.draw; });
   q('[data-retail]').forEach((b) => { b.onclick = () => on.set('retail', b.dataset.retail === '1'); });
   q('[data-remove]').forEach((b) => { b.onclick = () => on.remove(); });
   q('[data-mix]').forEach((b) => { b.onclick = () => on.mix(b.dataset.mix, +b.dataset.d); });
