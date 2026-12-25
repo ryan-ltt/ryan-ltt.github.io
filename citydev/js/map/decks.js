@@ -5,7 +5,7 @@
 
 import { setRailUp } from './layers.js';
 import { setWorksUp } from './railplans.js';
-import { FLAT_DECKS, LANE_COLOURS, setTrackDecks } from './lanes.js';
+import { FLAT_DECKS, LANE_COLOURS, setLanesUp, setTrackDecks } from './lanes.js';
 
 const KX = 111320 * Math.cos((43.7 * Math.PI) / 180); // metres per degree here
 const KY = 111132;
@@ -16,12 +16,20 @@ const SLOPE = 0.08;
 const MEET_M = 12; // two lines' middles nearer than this can't be at one height
 const FLAT_M = 40; // level this far either side of where they meet
 const STATION_M = 50; // and of a station's middle
+const DIP_M = 240; // it stays up between a short bridge and more elevated track this near (most of it would be ramps)
+const MOUTH_M = 40; // a city subway's ramp starts this far inside the tunnel, clear of the streets on both sides of its mouth
 const OFF_LINE_M = 40;
 export const TRACK_M = 2.1; // each track from its line's middle, where the city's track isn't known (worker.js too)
 const DECK_M = 1.2; // thick
 const HALF_M = 3; // half its width, a track
 const PIER_M = 30; // apart
 const BAND_TINT = 0.45; // how much of the line's colour its track has, so trains stand out on it
+
+// The stretches of a line's track on its street's own bridge: left on the street (the flat land has the street there too), unless
+// you raised the track beside them.
+function roadBridges(p) {
+  return (p.onRoad ?? []).filter(([a, b]) => p.grades.every(([m0, m1, g]) => g !== 'elevated' || m1 < a - 1 || m0 > b + 1 || (m0 >= a - 1 && m1 <= b + 1)));
+}
 
 // The decks as they are now, worked out when something first needs them (up close, or 3D).
 let key = '[]';
@@ -46,6 +54,7 @@ export async function setDecks3D(map, on) {
   for (const l of FLAT_DECKS) map.setLayoutProperty(l, 'visibility', on ? 'none' : 'visible');
   setRailUp(map, on);
   setWorksUp(map, on);
+  setLanesUp(map, on);
   if (key === '[]') return;
   const D = decksNow();
   if (split !== D) {
@@ -70,15 +79,18 @@ export async function setDecks3D(map, on) {
 
 /**
  * lines: [{id, colour, changed (re-graded by you), trainM, path, cum, stops: [[id, m]], pieces: [{path, cum, grades: [[m0, m1,
- * grade]], street (its track is in streettrack.json)}]}], in the order they were built.
+ * grade]], bridges ([[m0, m1]]: short ones on its surface track; the city's lines only), onRoad ([[m0, m1]]: elevated, but on
+ * its street's bridge), street (its track is in streettrack.json)}]}], in the order they
+ * were built.
  * Returns {lines: [{…, x, y (metres), h, grade, street: by sample}], changed: Set of ids, at(id, lon, lat) → {grade, h, street} or null off the line}.
  */
 export function buildDecks(lines) {
   const out = [];
   for (const l of lines) {
     const n = Math.max(2, Math.round(l.cum.at(-1) / STEP_M) + 1);
-    const S = { ...l, n, stepM: l.cum.at(-1) / (n - 1), x: new Float64Array(n), y: new Float64Array(n), h: new Float32Array(n), grade: new Array(n), street: new Uint8Array(n) };
+    const S = { ...l, n, stepM: l.cum.at(-1) / (n - 1), x: new Float64Array(n), y: new Float64Array(n), h: new Float32Array(n), grade: new Array(n), street: new Uint8Array(n), city: new Uint8Array(n) };
     const segs = new Map(); // the pieces' segments, by the cells they are within OFF_LINE_M of
+    const flat = new Map(l.pieces.map((p) => [p, roadBridges(p)]));
     for (const p of l.pieces) {
       const pts = p.path.map(([a, b]) => [a * KX, b * KY]);
       for (let j = 0; j + 1 < pts.length; j++) {
@@ -94,8 +106,10 @@ export function buildDecks(lines) {
       }
     }
     let i = 0;
+    let up = null; // the last elevated sample: [its number, on a short bridge]
     for (let k = 0; k < n; k++) {
       const m = k * S.stepM;
+      let short = false;
       while (i < l.path.length - 2 && l.cum[i + 1] < m) i++;
       const f = Math.min(1, Math.max(0, (m - l.cum[i]) / (l.cum[i + 1] - l.cum[i] || 1)));
       S.x[k] = (l.path[i][0] + (l.path[i + 1][0] - l.path[i][0]) * f) * KX;
@@ -110,9 +124,16 @@ export function buildDecks(lines) {
         best = d;
         const at = p.cum[j] + (p.cum[j + 1] - p.cum[j]) * g;
         S.grade[k] = (p.grades.find(([, m]) => at <= m) ?? p.grades.at(-1))?.[2];
+        if (S.grade[k] === 'surface' && p.bridges?.some(([a, b]) => at >= a && at <= b)) { S.grade[k] = 'elevated'; short = true; }
+        if (S.grade[k] === 'elevated' && flat.get(p).some(([a, b]) => at >= a && at <= b)) S.grade[k] = 'surface';
         S.street[k] = p.street ? 1 : 0;
+        S.city[k] = p.bridges && !p.street ? 1 : 0;
       }
       S.grade[k] ??= S.grade[k - 1] ?? 'surface';
+      if (S.grade[k] === 'tunnel') up = null;
+      if (S.grade[k] !== 'elevated') continue;
+      if (up && (short || up[1]) && (k - up[0]) * S.stepM <= DIP_M) S.grade.fill('elevated', up[0], k);
+      up = [k, short];
     }
     raise(S, out);
     S.grid = gridOf(S);
@@ -171,8 +192,16 @@ function raise(S, before) {
       if (j >= 0 && o.h[j] > 1) over(k, o.h[j] + LOW_M, FLAT_M);
     }
   }
-  // (into a tunnel: down to the ground by its mouth)
+  // (into a tunnel: down to the ground by its mouth; the city's subway, whose bridges cross streets right there, a little further in,
+  // but not through a station)
   const cap = Float32Array.from(grade, (g) => (g === 'tunnel' ? 0 : Infinity));
+  for (let k = 0; k < n; k++) {
+    if (grade[k] !== 'elevated' || !S.city[k]) continue;
+    for (const d of [-1, 1]) for (let j = k + d, i = 1; i <= wide(MOUTH_M) && S.city[j] && grade[j] === 'tunnel'; j += d, i++) cap[j] = Infinity;
+  }
+  for (const [, m] of S.stops) {
+    for (let k = Math.max(0, Math.round((m - STATION_M) / S.stepM)); k <= Math.min(n - 1, Math.round((m + STATION_M) / S.stepM)); k++) if (grade[k] === 'tunnel') cap[k] = 0;
+  }
   for (let k = 1; k < n; k++) cap[k] = Math.min(cap[k], cap[k - 1] + dh);
   for (let k = n - 2; k >= 0; k--) cap[k] = Math.min(cap[k], cap[k + 1] + dh);
   const slopes = () => {
@@ -191,6 +220,9 @@ function raise(S, before) {
     if (top > LOW_M + 0.1) over(k, top, STATION_M);
   }
   slopes();
+  // Level to its ends, where it would start down just before one.
+  if (grade[0] === 'elevated') { let k = 0; while (k + 1 < n && h[k + 1] > h[k]) k++; h.fill(h[k], 0, k); }
+  if (grade[n - 1] === 'elevated') { let k = n - 1; while (k > 0 && h[k - 1] > h[k]) k--; h.fill(h[k], k); }
 }
 
 /** The tracks of lines the city's track data doesn't have, where elevated or on a ramp: [{line, colour, pts: [[lon, lat]]}]. */
@@ -309,21 +341,24 @@ export function drawDecks(map, D, tracks, platforms) {
     { type: 'Feature', properties: JSON.parse(k), geometry: { type: 'MultiPolygon', coordinates } })) });
 }
 
-// A line's track in parts on the ground and up on its deck: [[coords, up]].
+// A line's track in parts: [[coords, up: 0 on the ground, 1 on a ramp (the flat map draws the line there), 2 on its deck]].
 function splitUp(D, id, coords) {
   const S = D.lines.find((l) => l.id === id);
-  if (!S || !S.h.some((h) => h > 0.3)) return [[coords, false]];
+  if (!S || !S.h.some((h) => h > 0.3)) return [[coords, 0]];
   const out = [];
+  let was = null; // the point before
   const put = (p, vertex) => {
-    const up = (D.at(id, ...p)?.h ?? 0) > 0.3;
+    const a = D.at(id, ...p);
+    const up = !(a?.h > 0.3) ? 0 : a.grade === 'elevated' ? 2 : 1;
     const last = out.at(-1);
     if (last && (vertex || last[1] !== up)) last[0].push(p);
-    if (last?.[1] !== up) out.push([[p], up]);
+    if (last?.[1] !== up) out.push([was && up < last[1] ? [was, p] : [p], up]); // (the lower part starts under the higher's end, so no gap)
+    was = p;
   };
   put(coords[0], true);
   for (let i = 1; i < coords.length; i++) {
     const [a, b] = [coords[i - 1], coords[i]];
-    const n = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) / 10));
+    const n = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) / STEP_M));
     for (let j = 1; j <= n; j++) put([a[0] + ((b[0] - a[0]) * j) / n, a[1] + ((b[1] - a[1]) * j) / n], j === n);
   }
   return out.filter(([c]) => c.length > 1);

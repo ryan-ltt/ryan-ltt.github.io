@@ -4,9 +4,11 @@ Each line's service path is cut into stretches between its stations. Along a str
 subway / light_rail ways within MATCH_M running the same way as the line give the grade there (tunnel: tunnel=yes
 or building_passage, or a layer below 0 with no bridge; elevated: bridge=yes or viaduct; else surface, which
 includes open cuts) and the number of tracks (those ways, counted once each). Grade runs shorter than MIN_RUN_M
-join their neighbours; a stretch's track count is its most common one.
+join their neighbours; a stretch's track count is its most common one. A subway line's bridges too short for that
+(over a street, say) are kept apart, for the 3D view: they don't split the stretch. So are an LRT line's elevated runs
+that are on the bridge of the street it runs in: the 3D view leaves those on the street.
 
-Output (`track.json`): {lines: {lineId: [{from, to, m0, m1, grades: [[m0, m1, grade]], tracks}]}} with metres
+Output (`track.json`): {lines: {lineId: [{from, to, m0, m1, grades: [[m0, m1, grade]], tracks}]}, bridges: {lineId: [[m0, m1]]}, onRoad: {lineId: [[m0, m1]]}} with metres
 along the line's first service path, stretches in path order, `from` and `to` station ids.
 """
 
@@ -17,6 +19,9 @@ STEP_M = 20
 MATCH_M = 15  # an OSM track this close to the line's path is under it
 ALIGN = math.cos(math.radians(30))  # and runs within 30° of it
 MIN_RUN_M = 60
+BRIDGE_STEP_M = 5  # short bridges are looked for this often
+MIN_BRIDGE_M = 15
+ROADS = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
 GRID_M = 100
 MODES = {"subway": "subway", "lrt": "light_rail"}
 
@@ -35,7 +40,7 @@ def grade_of(tags):
     return "surface"
 
 
-def build_track(raw, rail, to_xy):
+def build_track(raw, rail, to_xy, streets_raw):
     # Every OSM subway and light-rail way's segments, in a grid.
     grid = defaultdict(list)
     ways = []
@@ -68,7 +73,11 @@ def build_track(raw, rail, to_xy):
             found[k] = (dist, ways[k][1])
         return found
 
+    road_bridges = [[to_xy(p["lon"], p["lat"]) for p in el["geometry"]] for el in streets_raw["elements"]
+                    if el.get("geometry") and el.get("tags", {}).get("highway") in ROADS and grade_of(el["tags"]) == "elevated"]
     out = {}
+    bridges = {}
+    on_road = {}
     unmatched = 0
     samples = 0
     counts = Counter()
@@ -143,7 +152,62 @@ def build_track(raw, rail, to_xy):
             for x, y, g in gr:
                 counts[g] += y - x
         out[line["id"]] = stretches
+        if line["mode"] == "subway":
+            # (an LRT's are the street's own bridges)
+            found = short_bridges(pts, cum, runs, lambda p, d: under(p, d, railway))
+            if found:
+                bridges[line["id"]] = found
+        else:
+            found = [r[:2] for r in runs if r[2] == "elevated" and on_road_bridge(pts, cum, r, road_bridges)]
+            if found:
+                on_road[line["id"]] = found
     km = {g: round(v / 1000, 1) for g, v in counts.items()}
     summary = f"{len(out)} lines, {sum(len(v) for v in out.values())} stretches; km by grade {km}; " \
               f"{unmatched}/{samples} samples with no OSM track under them"
-    return {"lines": out}, summary
+    summary += f"; {sum(len(v) for v in bridges.values())} short bridges, " \
+               f"{sum(len(v) for v in on_road.values())} on a street's bridge"
+    return {"lines": out, "bridges": bridges, "onRoad": on_road}, summary
+
+
+def on_road_bridge(pts, cum, run, road_bridges):
+    """Whether most of an elevated run has a road's bridge right beside it, going the same way."""
+    hits = 0
+    samples = [run[0] + (k + 0.5) * (run[1] - run[0]) / 10 for k in range(10)]
+    for m in samples:
+        i = next((i for i in range(len(pts) - 2) if cum[i + 1] >= m), len(pts) - 2)
+        seg = cum[i + 1] - cum[i] or 1
+        d = ((pts[i + 1][0] - pts[i][0]) / seg, (pts[i + 1][1] - pts[i][1]) / seg)
+        p = (pts[i][0] + d[0] * (m - cum[i]), pts[i][1] + d[1] * (m - cum[i]))
+        hits += any(beside(p, d, a, b) for way in road_bridges for a, b in zip(way, way[1:]))
+    return hits >= len(samples) / 2
+
+
+def beside(p, d, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    l2 = dx * dx + dy * dy
+    if l2 == 0 or abs(dx * d[0] + dy * d[1]) < ALIGN * math.sqrt(l2):
+        return False
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2))
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy) <= MATCH_M
+
+
+def short_bridges(pts, cum, runs, under):
+    """Bridges on a line's surface track that its grade runs leave out: [[m0, m1]]."""
+    out = []
+    i = 0
+    for k in range(int(cum[-1] // BRIDGE_STEP_M) + 1):
+        m = k * BRIDGE_STEP_M
+        while i < len(pts) - 2 and cum[i + 1] < m:
+            i += 1
+        if next(g for _, m1, g in runs if m <= m1) != "surface":
+            continue
+        seg = cum[i + 1] - cum[i] or 1
+        d = ((pts[i + 1][0] - pts[i][0]) / seg, (pts[i + 1][1] - pts[i][1]) / seg)
+        found = under((pts[i][0] + d[0] * (m - cum[i]), pts[i][1] + d[1] * (m - cum[i])), d)
+        if not found or min(found.values())[1] != "elevated":
+            continue
+        if out and m - out[-1][1] <= 2 * BRIDGE_STEP_M:
+            out[-1][1] = m
+        else:
+            out.append([m, m])
+    return [b for b in out if b[1] - b[0] >= MIN_BRIDGE_M]

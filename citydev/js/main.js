@@ -142,7 +142,7 @@ async function boot() {
     loadJSON('data/toronto/rail.json'),
     loadJSON('data/toronto/boundary.geojson'),
     loadJSON('data/toronto/zones.json'),
-    loadJSON('data/toronto/track.json'), // the track under the subway and LRT lines (SPEC §12.3 stage 1b)
+    loadJSON('data/toronto/track.json?v=3'), // the track under the subway and LRT lines (SPEC §12.3 stage 1b)
   ]);
   const cityRing = boundary.geometry.coordinates[0][0];
   const inCity = (lon, lat) => {
@@ -2480,7 +2480,7 @@ async function boot() {
     });
     if (track.lines[l.id]) {
       const { path } = l.services[0];
-      pieces.unshift({ path, cum: cumOf(path), grades: asBuiltTrack(track.lines[l.id], railService.lines[l.id]).flatMap((x) => x.grades), street: l.mode === 'lrt' });
+      pieces.unshift({ path, cum: cumOf(path), grades: asBuiltTrack(track.lines[l.id], railService.lines[l.id]).flatMap((x) => x.grades), bridges: track.bridges?.[l.id] ?? [], onRoad: track.onRoad?.[l.id] ?? [], street: l.mode === 'lrt' });
     }
     return [{ id: l.id, colour: s.colour, changed: !!railService.lines[l.id]?.regrades.length, trainM: MODELS[s.code].lengthM, path: s.run.path, cum: cumOf(s.run.path), stops: s.run.stops, pieces }];
   });

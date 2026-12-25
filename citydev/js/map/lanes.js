@@ -549,22 +549,22 @@ function sub(pts, s0, s1) {
 }
 
 // How a line's track runs at a point (D: decks.js): whether in a tunnel, and the storey it is up on (1, 2; 0: at the
-// street). city: whether it is in a tunnel in the city's data, kept for a line you never re-graded.
+// street; ramp: on its way up to it). city: whether it is in a tunnel in the city's data, kept for a line you never re-graded.
 function runsAt(D, line, [lon, lat], city) {
   const a = D.at(line, lon, lat);
   const under = a && D.changed.has(line) ? a.grade === 'tunnel' : !!city;
-  return { under, up: under || a?.grade !== 'elevated' ? 0 : a.h > UPPER_M ? 2 : 1 };
+  return { under, up: under || a?.grade !== 'elevated' ? 0 : a.h > UPPER_M ? 2 : 1, ramp: !under && a?.grade === 'surface' && a.h > 0.3 };
 }
 
-// A track cut where its line goes into a tunnel or up or down a storey: [{pts, under, up}].
+// A track cut where its line goes into a tunnel or up or down a storey: [{pts, under, up, ramp}].
 function byGrade(pts, city, D, line) {
   const out = [];
   const put = (p, vertex) => {
-    const { under, up } = runsAt(D, line, p, city);
+    const { under, up, ramp } = runsAt(D, line, p, city);
     const last = out.at(-1);
-    const same = last?.under === under && last.up === up;
+    const same = last?.under === under && last.up === up && last.ramp === ramp;
     if (last && (vertex || !same)) last.pts.push(p); // (at a cut the two meet)
-    if (!same) out.push({ pts: [p], under, up });
+    if (!same) out.push({ pts: [p], under, up, ramp });
   };
   put(pts[0], true);
   for (let i = 1; i < pts.length; i++) {
@@ -779,8 +779,8 @@ export async function drawLanes(map) {
   const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, T, strips, motorway } = D;
   if (handed !== map) { setTrackLines(map, T.covered); handed = map; }
   if (map.getZoom() < LANES_MIN_Z) return; // (moved out while they loaded)
-  if (drawn?.map === map && drawn.data === data && drawn.own === own && drawn.T === T && cellsInView(map, 0).every((c) => drawn.cells.has(c))) return;
-  const mine = drawn = { map, data, own, T, cells: new Set(cellsInView(map, AHEAD_M)) };
+  if (drawn?.map === map && drawn.data === data && drawn.own === own && drawn.T === T && drawn.three === three && cellsInView(map, 0).every((c) => drawn.cells.has(c))) return;
+  const mine = drawn = { map, data, own, T, three, cells: new Set(cellsInView(map, AHEAD_M)) };
   const ks = new Set();
   const shapes = new Set();
   const tracks = new Set();
@@ -888,6 +888,7 @@ export async function drawLanes(map) {
   all.push(features);
   for (const i of tracks) {
     const it = T.items[i];
+    if (it.ramp && three) continue; // (drawn by decks.js)
     const band = (t, w) => line(t, it.pts, 0, w, it.colour);
     const up = it.up ? 'up' : '';
     const n = it.up === 2 ? '2' : ''; // (its storey's layers)
@@ -926,6 +927,14 @@ export function setStreetChanges(map, list) {
 let trackDecks = { get: () => ({ lines: [], changed: new Set(), at: () => null }) };
 export function setTrackDecks(map, decks) {
   trackDecks = decks;
+  drawLanes(map);
+}
+
+// 3D on or off.
+let three = false;
+export function setLanesUp(map, on) {
+  if (three === on) return;
+  three = on;
   drawLanes(map);
 }
 

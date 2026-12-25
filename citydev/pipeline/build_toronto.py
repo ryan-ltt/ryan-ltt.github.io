@@ -717,7 +717,8 @@ def main():
         build_rail(args.refresh, rings)
     if "track" in only:
         print("track under the lines...")
-        track, summary = build_track(load_track_raw(args.refresh), json.loads((OUT / "rail.json").read_text(encoding="utf-8")), to_xy)
+        track, summary = build_track(load_track_raw(args.refresh), json.loads((OUT / "rail.json").read_text(encoding="utf-8")), to_xy,
+                                     overpass(STREETS_QUERY.format(rel=TORONTO_RELATION), "streets-bike.json", args.refresh))
         write_json("track.json", track)
         print(f"  {summary}")
     if "streets" in only:

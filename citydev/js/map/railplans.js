@@ -260,12 +260,12 @@ function hatch() {
 export const WORKS_STATIONS = 'works-stations';
 let works = [];
 let planned = null; // setPlans' last
-const inParts = (line, coords) => (upOf && line ? upOf(line, coords) : [[coords, false]]);
-let upOf = null; // decks.js: [[coords, whether up on its deck]] of a line's track
+const inParts = (line, coords) => (upOf && line ? upOf(line, coords) : [[coords, 0]]);
+let upOf = null; // decks.js: splitUp's parts of a line's track
 /** 3D on or off: up close, opened track up on its deck is drawn there (3D: decks.js, from further out; flat: lanes.js). */
 export function setWorksUp(map, on, f = null) {
   for (const [layer, flat] of [['works-built', 1], ['rail-plans-casing', CASING_OPACITY], [PLAN_LAYER, PLAN_OPACITY]]) {
-    map.setPaintProperty(layer, 'line-opacity', ['interpolate', ['linear'], ['zoom'], on ? 13.5 : 16, flat, on ? 14.5 : 17, ['case', ['boolean', ['get', 'up'], false], 0, flat]]);
+    map.setPaintProperty(layer, 'line-opacity', ['interpolate', ['linear'], ['zoom'], on ? 13.5 : 16, flat, on ? 14.5 : 17, ['case', ['>=', ['number', ['get', 'up'], 0], on ? 1 : 2], 0, flat]]);
   }
   if (f) { upOf = f; setWorks(map, works); if (planned) setPlans(map, ...planned); }
 }

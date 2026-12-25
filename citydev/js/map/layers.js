@@ -20,11 +20,11 @@ const lineOpacity = (layer, picked = null) => {
   const base = picked ? ['case', ['==', ['get', 'line'], picked], 1, 0.18] : layer === 'rail-streetcar' ? 0.85 : 1;
   const near = picked || !trackLines.length || (layer !== 'rail-streetcar' && layer !== 'rail-lrt') ? base
     : ['case', ['in', ['get', 'line'], ['literal', trackLines]], 0, base];
-  const off = (x) => ['case', ['boolean', ['get', 'up'], false], 0, x];
+  const off = (x) => ['case', ['>=', ['number', ['get', 'up'], 0], raised ? 1 : 2], 0, x];
   if (!raised) return ['interpolate', ['linear'], ['zoom'], 16, base, 17, off(near)];
   return ['interpolate', ['linear'], ['zoom'], 13.5, base, 14.5, off(base), 16, off(base), 17, off(near)];
 };
-/** 3D on or off. upOf(line, coords) → [[coords, whether it is up on its deck]], when that has changed. */
+/** 3D on or off. upOf(line, coords) → [[coords, up (decks.js splitUp)]], when that has changed. */
 export function setRailUp(map, on, upOf = null) {
   raised = on;
   if (upOf) map.getSource('rail').setData({ type: 'FeatureCollection', features: railLines.flatMap((f) => upOf(f.properties.line, f.geometry.coordinates).map(([coordinates, up]) => (

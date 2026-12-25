@@ -595,7 +595,7 @@ export class Movers {
         const o = 2 * (row * this.pathWidth + k);
         const y = ay + this.pathData[o + 1];
         const a = D.at(id, (ax + this.pathData[o]) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180) / Math.PI);
-        if (a) { off = 0; last = a.grade === 'tunnel' ? -1 : a.h; } else off++; // (past its end: as at its end)
+        if (a) { off = 0; last = a.grade === 'tunnel' && a.h < 0.3 ? -1 : a.h; } else off++; // (past its end: as at its end)
         this.heights[row * this.pathWidth + k] = last;
         if (last) more = true;
       }
