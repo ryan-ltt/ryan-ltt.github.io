@@ -8,6 +8,7 @@
 // The worker moves people in (sim/growth.js) from the running totals sent here: residents and workers as
 // agents. Saved in the browser (`citydev.developments.v1`).
 
+import { store } from './store.js';
 import { K } from '../sim/population.js';
 import { design, FORMS, formsFor, pickForm } from './designs.js';
 import { spacesLost } from './parking.js';
@@ -86,7 +87,7 @@ export class Developments {
     this.gone = []; // those demolished (game/demolish.js): their people moved in, then out again, after a reload too
     this.next = 1;
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s?.version === 1) { this.list = s.list; this.gone = s.gone ?? []; this.next = s.next; }
     } catch (e) {
       console.warn('Could not read the saved developments', e);
@@ -102,7 +103,7 @@ export class Developments {
 
   save() {
     const bare = (l) => l.map(({ massing, ...d }) => d);
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, list: bare(this.list), gone: bare(this.gone), next: this.next }));
+    store.setItem(KEY, JSON.stringify({ version: 1, list: bare(this.list), gone: bare(this.gone), next: this.next }));
   }
 
   get(id) { return this.list.find((d) => d.id === id); }

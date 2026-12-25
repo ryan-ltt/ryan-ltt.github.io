@@ -6,6 +6,8 @@
 // devs: [developments], rings: [their land, [lon, lat] rings], area?: the ring you drew, land: 'green' | 'clear' | 'street', lon,
 // lat, zone, m2, res, jobs (real people), cost, days, worked, done, day (when it began), full? (no room left to build on it)}.
 
+import { store } from './store.js';
+
 const KEY = 'citydev.demolish.v1';
 export const DEMOLISH = {
   perM2: 5000, min: 2e5, // what a building costs to buy and tear down: a square metre of floor, and at least
@@ -31,14 +33,14 @@ export class Demolitions {
     this.list = [];
     this.next = 1;
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s?.version === 1) { this.list = s.list; this.next = s.next; }
     } catch (e) {
       console.warn('Could not read the saved demolitions', e);
     }
   }
 
-  save() { localStorage.setItem(KEY, JSON.stringify({ version: 1, list: this.list, next: this.next })); }
+  save() { store.setItem(KEY, JSON.stringify({ version: 1, list: this.list, next: this.next })); }
 
   get(id) { return this.list.find((x) => x.id === id); }
 

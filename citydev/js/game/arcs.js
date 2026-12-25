@@ -13,6 +13,7 @@
 // A step whose commutes are already as good as it could ask (the player built the line first) is met at once.
 // `next[grade]` null is the finale. Saved in the browser (`citydev.arcs.v1`).
 
+import { store } from './store.js';
 import { dateOf } from '../sim/calendar.js';
 import { speaker } from './characters.js';
 import { ARCS, DEVS, FAMILIES, holdOf, LINK, RAIL, TUNING } from './contractdata.js';
@@ -230,7 +231,7 @@ export class Arcs {
     this.read = 0; // messages read (the Arcs tab's badge counts the rest)
     this.lastStart = null; // the weekly check the last arc started (pacing: ARCS.spacing)
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s?.version === 1) Object.assign(this, { state: s.state, districts: s.districts, inbox: s.inbox, read: s.read, lastStart: s.lastStart, made: s.made ?? [] });
     } catch (e) {
       console.warn('Could not read the saved arcs', e);
@@ -256,7 +257,7 @@ export class Arcs {
   }
 
   save() {
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, state: this.state, districts: this.districts,
+    store.setItem(KEY, JSON.stringify({ version: 1, state: this.state, districts: this.districts,
       inbox: this.inbox.slice(0, ARCS.inbox), read: Math.min(this.read, ARCS.inbox), lastStart: this.lastStart, made: this.made }));
   }
 

@@ -2,6 +2,8 @@
 // first day, with those you add, resize and remove. The worker rides them (travel.js setBikeShare); the books take their
 // rides and running costs (finance.js). Saved in the browser (`citydev.bikeshare.v1`): only what differs from the city's.
 
+import { store } from './store.js';
+
 const KEY = 'citydev.bikeshare.v1';
 
 export const SHARE = {
@@ -23,7 +25,7 @@ export class BikeShare {
     this.next = 1;
     this.use = new Map(); // id → {rides, missed} on the last whole day (or today, on the first)
     try {
-      const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const saved = JSON.parse(store.getItem(KEY) || 'null');
       if (saved) Object.assign(this, { added: saved.added, docksOf: saved.docksOf, next: saved.next });
     } catch (e) {
       console.warn('Could not read the saved bike share stations', e);
@@ -35,7 +37,7 @@ export class BikeShare {
 
   save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ version: 1, added: this.added, docksOf: this.docksOf, next: this.next }));
+      store.setItem(KEY, JSON.stringify({ version: 1, added: this.added, docksOf: this.docksOf, next: this.next }));
     } catch (e) {
       console.warn('Could not save the bike share stations', e);
     }

@@ -283,7 +283,7 @@ export function showDesign(panel, v, on) {
       <dt>Displaces</dt><dd${v.under?.standing ? ' class="neg"' : ''}>${!v.under ? 'counting…' : v.under.lost ? 'not known<small>the simulation did not answer: reload the page with Ctrl+Shift+R</small>' : !(v.under.res || v.under.jobs) ? 'nobody: no homes or jobs here'
         : `${[v.under.res && `${fmt(v.under.res)} residents`, v.under.jobs && `${fmt(v.under.jobs)} jobs`].filter(Boolean).join(', ')}<small>${v.under.standing ? `Community standing −${v.under.standing}; ` : ''}they move nearby${v.offices ? '' : ', residents first in line for its homes'}</small>`}</dd>
       <dt>Cost</dt><dd>${v.money(t.cost)}${v.own ? '' : `<small>suggested: ${v.money(t.budget)}</small>`}</dd>
-      <dt>${v.own ? 'You pay' : 'Your share'}</dt><dd><b>${v.money(t.share)}</b> as work starts${v.own ? `<small>${v.payPct}% of the cost: no developer pays in</small>` : ''}</dd>
+      <dt>${v.own ? 'You pay' : 'Your share'}</dt><dd><b>${v.money(t.share)}</b> now${v.own ? `<small>${v.payPct}% of the cost: no developer pays in</small>` : ''}</dd>
       <dt>Approval</dt><dd${t.approvalDays ? ' class="neg"' : ''}>${t.approvalDays ? `${t.approvalDays} days before work starts<small>Community standing −${t.standing}</small>` : 'None needed'}</dd>
       <dt>Build</dt><dd>${t.buildDays} days</dd>
       <dt>Your rent when full</dt><dd>${v.money(t.rentYear)} a year${v.own ? `<small>${v.offices ? '' : 'public housing: lower rents, '}all yours</small>` : ''}</dd>

@@ -10,6 +10,7 @@
 // track's grade changed by how long a kilometre takes at each grade (railplan.js speeds, signals on the street).
 // A new line or extension's legs come from its plan's speed profile.
 
+import { store } from './store.js';
 import { RAIL_MODES } from './railplan.js';
 import { LAYOVER_MIN, MODE, PADDING, SERVICE_PERIODS } from '../sim/transit.js';
 
@@ -406,7 +407,7 @@ export class RailService {
     this.high = {}; // station id → true: it has light metro platforms
     this.joined = {}; // station id → the station it was joined to as one interchange (main.js join)
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s) Object.assign(this, { lines: s.lines ?? {}, timetables: s.timetables ?? {}, bought: s.bought ?? {}, orders: s.orders ?? [], joined: s.joined ?? {}, model: s.model ?? {},
         switching: s.switching ?? {}, stored: s.stored ?? {}, high: s.high ?? {} });
     } catch (e) {
@@ -415,7 +416,7 @@ export class RailService {
   }
 
   save() {
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders, joined: this.joined, model: this.model,
+    store.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders, joined: this.joined, model: this.model,
       switching: this.switching, stored: this.stored, high: this.high }));
   }
 

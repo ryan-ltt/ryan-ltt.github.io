@@ -5,6 +5,8 @@
 // (tunnelling: on tunnelled work), filling in about two years; new hires join with none. A discipline idle for
 // more than a season loses a step each season. Saved in the browser (`citydev.team.v1`).
 
+import { store } from './store.js';
+
 const KEY = 'citydev.team.v1';
 
 export const DISCIPLINES = [
@@ -39,7 +41,7 @@ export class Team {
     this.staff = Object.fromEntries(DISCIPLINES.map((d) => [d.id, { steps: 0, exp: 0, idle: 0 }]));
     this.saved = 0; // construction money saved so far
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s) {
         for (const d of DISCIPLINES) Object.assign(this.staff[d.id], s.staff?.[d.id]);
         this.saved = s.saved ?? 0;
@@ -50,7 +52,7 @@ export class Team {
   }
 
   save() {
-    localStorage.setItem(KEY, JSON.stringify({ staff: this.staff, saved: this.saved }));
+    store.setItem(KEY, JSON.stringify({ staff: this.staff, saved: this.saved }));
   }
 
   // Each discipline's effect now (0–1 of its share).

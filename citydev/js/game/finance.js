@@ -7,6 +7,7 @@
 // Cash and the fleet are saved in the browser with the bus network. The day-by-day books are not (the game clock
 // is not saved until M9's save/load, so a reload starts a new set of books with the same cash).
 
+import { store } from './store.js';
 import { dateOf, DAYS, SEASONS } from '../sim/calendar.js';
 import { VEHICLES } from './network.js';
 
@@ -60,7 +61,7 @@ export class Finance {
     this.winterClearing = false; // protected bike lanes and trails cleared of snow (M7 stage 3)…
     this.clearKm = 0; // …this many km of them (set by main)
     try {
-      const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const saved = JSON.parse(store.getItem(KEY) || 'null');
       if (saved) {
         this.cash = saved.cash;
         Object.assign(this.fleet, saved.fleet);
@@ -84,7 +85,7 @@ export class Finance {
 
   save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ version: 1, cash: this.cash, fleet: this.fleet, fares: this.fares,
+      store.setItem(KEY, JSON.stringify({ version: 1, cash: this.cash, fleet: this.fleet, fares: this.fares,
         pendingFares: this.pendingFares, winterClearing: this.winterClearing }));
     } catch (e) {
       console.warn('Could not save the finances', e);

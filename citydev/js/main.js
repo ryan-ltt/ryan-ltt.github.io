@@ -4,6 +4,7 @@ import { loadBasemapStyle, firstSymbolLayer } from './map/basemap.js';
 import { setTheme, themed, themeMap, themeStyle } from './map/theme.js';
 import { addBoundary, addBuildings3D, addRail, highlightLine, LINE_LAYERS, railGeoJSON, STATION_LAYERS } from './map/layers.js';
 import { addZones, DENSITY_MODES, densityInfo, refreshZones, selectZone, setDensity, setLandValue, setParkingPrice, setPresence, setStranded, zoneAt } from './map/zones.js';
+import { openStore, store } from './game/store.js';
 import { DEV, Developments, stageText, USES } from './game/developments.js';
 import { LAND, LandValue } from './game/landvalue.js';
 import { Movers } from './map/movers.js';
@@ -88,11 +89,6 @@ async function loadJSON(url) {
   return res.json();
 }
 
-// The saved game's keys: every citydev.* key but the settings and the map key's state (kept through a hard reset,
-// and not part of a saved copy).
-const KEEP = new Set(['citydev.settings.v1', 'citydev.legend.open']);
-const gameKeys = () => Object.keys(localStorage).filter((k) => k.startsWith('citydev.') && !KEEP.has(k));
-
 // Saved copies (player's ask, 2026-12-19, after a test save was found reset to a new game): the save as the game
 // last started cleanly ('start') and as it was when a hard reset erased it ('reset'), in their own IndexedDB
 // database, which a hard reset leaves alone. {at: when copied, minute: its game clock, keys: {key: value}}. A game
@@ -112,17 +108,18 @@ const backupDo = (mode, fn) => new Promise((res) => {
 });
 const getBackup = (slot) => backupDo('readonly', (s) => s.get(slot));
 const putBackup = (slot) => {
-  const keys = Object.fromEntries(gameKeys().map((k) => [k, localStorage.getItem(k)]));
+  const keys = Object.fromEntries(store.keys().map((k) => [k, store.getItem(k)]));
   const minute = Number(keys['citydev.clock.v1']) || 0;
   if (minute < DAY_MIN) return Promise.resolve(null);
   return backupDo('readwrite', (s) => s.put({ at: Date.now(), minute, keys }, slot));
 };
 
+await openStore();
 // Hard reset and restore (Settings): asked for before the reload, done here before anything reads the save, so
 // nothing the old page saved on its way out survives. The settings and the map key's state stay.
 if (sessionStorage.getItem('citydev.reset')) {
   sessionStorage.removeItem('citydev.reset');
-  for (const k of gameKeys()) localStorage.removeItem(k);
+  for (const k of store.keys()) store.removeItem(k);
   indexedDB.deleteDatabase('citydev'); // the day so far (below, saveDay)
 }
 const restoreSlot = sessionStorage.getItem('citydev.restore');
@@ -130,8 +127,8 @@ if (restoreSlot) {
   sessionStorage.removeItem('citydev.restore');
   const b = await getBackup(restoreSlot);
   if (b) {
-    for (const k of gameKeys()) localStorage.removeItem(k);
-    for (const [k, v] of Object.entries(b.keys)) localStorage.setItem(k, v);
+    for (const k of store.keys()) store.removeItem(k);
+    for (const [k, v] of Object.entries(b.keys)) store.setItem(k, v);
     indexedDB.deleteDatabase('citydev');
   }
 }
@@ -3653,6 +3650,8 @@ async function boot() {
   };
   // Contract news as toasts (stage 6); a click opens the contract, or the board.
   const toasts = new Toasts(document.getElementById('toasts'));
+  let saveFailed = false;
+  store.onFail = () => { if (!saveFailed) toasts.show({ text: 'The game could not be saved: this browser is out of space.', tone: 'warn' }); saveFailed = true; };
   contracts.onNews = (e) => {
     const extra = e.issuer && e.delta ? `${ISSUERS[e.issuer].short} ${e.delta > 0 ? '+' : '−'}${Math.abs(Math.round(e.delta * 10) / 10)}` : '';
     if (e.speaker) { // a character's message (an arc): who said it; a click opens the story
@@ -4209,17 +4208,17 @@ async function boot() {
   // 05:00 on day one in a new game. Saved every few seconds and as the page closes; a hard reset clears it.
   const CLOCK_KEY = 'citydev.clock.v1';
   let clockMinute = null;
-  const savedMinute = Number(localStorage.getItem(CLOCK_KEY)) || null;
+  const savedMinute = Number(store.getItem(CLOCK_KEY)) || null;
   sim.postMessage({ type: 'clock', minute: savedMinute });
   sendStreets(); // (the worker waits for your streets before it builds the street graph)
   watchTraffic(true); // (the stretches traffic relief is measured on)
   // Opened partway through a day, its trips count only from now: contracts don't judge it.
   if (savedMinute && savedMinute % DAY_MIN > START_MINUTE) contracts.cutShort = Math.floor(savedMinute / DAY_MIN);
-  const saveClock = () => { if (clockMinute !== null) localStorage.setItem(CLOCK_KEY, String(Math.floor(clockMinute))); };
+  const saveClock = () => { if (clockMinute !== null) store.setItem(CLOCK_KEY, String(Math.floor(clockMinute))); };
   setInterval(saveClock, 5000);
   addEventListener('pagehide', saveClock);
   // The day so far (the worker's trips and ledger: worker.js daySnapshot), saved with the clock in IndexedDB (a few MB,
-  // too much for localStorage): reopened the same day, the worker takes it back and contracts judge the day whole
+  // apart from the save: store.js): reopened the same day, the worker takes it back and contracts judge the day whole
   // (player's report, 2026-12-17). Saving starts once it is back, so an empty day never overwrites it.
   const dayDB = new Promise((res) => {
     try {

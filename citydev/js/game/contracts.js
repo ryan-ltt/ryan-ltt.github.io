@@ -36,6 +36,7 @@
 // the grant and what was paid, at a cost in standing. The Province also hands down orders now and then: the same
 // with the whole typical cost as a grant, but non-refusable and taking no slot (§7.6).
 
+import { store } from './store.js';
 import { BONUS, holdOf, onMedian, CONFLICT, DEVS, EVENTS, FAMILIES, ISSUERS, MOTION, NEGOTIATE, RAIL, STANDING, TUNING } from './contractdata.js';
 import { design, pickForm } from './designs.js';
 import { money } from './finance.js';
@@ -164,7 +165,7 @@ export class Contracts {
     this.baseline = null;
     this.rng = Math.random;
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s) {
         Object.assign(this, { nextId: s.nextId, board: s.board, held: s.held, done: s.done, checks: s.checks });
         for (const k of ['cooldown', 'neglect', 'motionCooldown', 'orderCooldown', 'completed', 'log', 'seenDay', 'day', 'eventCooldown', 'leftDays']) if (s[k] !== undefined) this[k] = s[k];
@@ -179,7 +180,7 @@ export class Contracts {
 
   save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ version: 1, nextId: this.nextId, board: this.board, held: this.held,
+      store.setItem(KEY, JSON.stringify({ version: 1, nextId: this.nextId, board: this.board, held: this.held,
         done: this.done.filter((c, i) => i < 30 || c.attached), checks: this.checks, standing: this.standing, cooldown: this.cooldown,
         neglect: this.neglect, motionCooldown: this.motionCooldown, completed: this.completed, log: this.log.slice(0, 40),
         seenDay: this.seenDay, tutorial: this.tutorial, day: this.day, eventCooldown: this.eventCooldown,

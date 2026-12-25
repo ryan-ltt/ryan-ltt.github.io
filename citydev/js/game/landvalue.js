@@ -10,6 +10,8 @@
 // built, a yearly share booked daily. Tuned so a busy new line's stations earn back roughly a quarter of its cost
 // over ten game years. Saved in the browser (`citydev.landvalue.v1`): the value on the day you took over, and now.
 
+import { store } from './store.js';
+
 const KEY = 'citydev.landvalue.v1';
 
 export const LAND = {
@@ -42,7 +44,7 @@ export class LandValue {
     this.v0 = null; // the day you took over
     this.v = null; // now
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s?.v0?.length === this.nz) { this.v0 = Float64Array.from(s.v0, (x) => x * 1e5); this.v = Float64Array.from(s.v, (x) => x * 1e5); }
     } catch (e) {
       console.warn('Could not read the saved land values', e);
@@ -51,7 +53,7 @@ export class LandValue {
 
   save() {
     const pack = (a) => Array.from(a, (x) => Math.round(x / 1e5)); // in $100k
-    localStorage.setItem(KEY, JSON.stringify({ v0: pack(this.v0), v: pack(this.v) }));
+    store.setItem(KEY, JSON.stringify({ v0: pack(this.v0), v: pack(this.v) }));
   }
 
   // Each zone's access score parts and total, with stations under construction (planned: [[lon, lat]]) counted

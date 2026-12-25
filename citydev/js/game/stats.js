@@ -2,6 +2,7 @@
 // day's finished trips (the worker's 'trips'), its ledger (boardings and crowding by line) and its books (finance).
 // Day 1 is the city as inherited: the same record made from the seeded first Monday (pipeline/seed_monday.mjs →
 // monday.json stats), so every save compares against the same day.
+import { store } from './store.js';
 import { MODES } from '../sim/travel.js';
 import { PURPOSES } from '../sim/trips.js';
 import { ECONOMY } from './finance.js';
@@ -66,7 +67,7 @@ export function dayMoney(b) {
 
 export class StatsLog {
   constructor() {
-    const s = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+    const s = JSON.parse(store.getItem(KEY) ?? 'null');
     this.days = s?.days ?? [];
   }
 
@@ -76,7 +77,7 @@ export class StatsLog {
     this.save();
   }
 
-  save() { localStorage.setItem(KEY, JSON.stringify({ days: this.days })); }
+  save() { store.setItem(KEY, JSON.stringify({ days: this.days })); }
 
   latest(kind = null) { return [...this.days].reverse().find((d) => !kind || (kind === 'weekday' ? d.kind === 'weekday' : d.kind !== 'weekday')) ?? null; }
 }

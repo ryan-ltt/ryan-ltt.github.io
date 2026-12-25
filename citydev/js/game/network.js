@@ -1,11 +1,12 @@
 // The player's bus network (SPEC §6.2, §6.3, §12.1): routes as drawn, turned into lines for the simulation, and
-// autosaved to localStorage. Owned buses limit how often routes run (shortage()).
+// autosaved to store. Owned buses limit how often routes run (shortage()).
 //
 // A route: {id, ref, name, colour, vehicle, headways, padding (PADDING key), waypoints, removed, added (the player's stop changes, see
 // busroutes.js), dirs: [{path, lengthM, stops: [{id, key, name, lon, lat, m}], edges, ends}] (outbound,
 // inbound; the street edges driven, for road times, found again by its path when the streets change: busroutes.js refit), count, runMin (weekday minutes end to end, [out, back] per
 // service period, estimated when drawn)}.
 
+import { store } from './store.js';
 import { LAYOVER_MIN, MODE, PADDING, SERVICE_PERIODS } from '../sim/transit.js';
 
 const KEY = 'citydev.network.v1';
@@ -31,7 +32,7 @@ export class Network {
   constructor() {
     this.routes = [];
     try {
-      const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const saved = JSON.parse(store.getItem(KEY) || 'null');
       if (saved?.routes) this.routes = saved.routes;
     } catch (e) {
       console.warn('Could not read the saved bus network', e);
@@ -40,7 +41,7 @@ export class Network {
 
   save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ version: 1, routes: this.routes }));
+      store.setItem(KEY, JSON.stringify({ version: 1, routes: this.routes }));
     } catch (e) {
       console.warn('Could not save the bus network', e);
     }

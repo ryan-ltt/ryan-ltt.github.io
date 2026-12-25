@@ -14,6 +14,8 @@
 // each stretch, all of an end stretch) up to the mode's design radius. A curve tighter than the mode's minimum is
 // a problem, shown red.
 
+import { store } from './store.js';
+
 export const GRADES = ['surface', 'elevated', 'tunnel'];
 export const GRADE_LABEL = { surface: 'Surface', elevated: 'Elevated', tunnel: 'Tunnel' };
 
@@ -403,11 +405,11 @@ const RAIL_PALETTE = ['#1c7ed6', '#d6336c', '#0c8599', '#7048e8', '#8d6e63', '#2
 export class RailPlans {
   constructor() {
     this.plans = [];
-    try { this.plans = JSON.parse(localStorage.getItem(KEY))?.plans ?? []; } catch { this.plans = []; }
+    try { this.plans = JSON.parse(store.getItem(KEY))?.plans ?? []; } catch { this.plans = []; }
   }
 
   save() {
-    localStorage.setItem(KEY, JSON.stringify({ plans: this.plans }));
+    store.setItem(KEY, JSON.stringify({ plans: this.plans }));
   }
 
   get(id) {

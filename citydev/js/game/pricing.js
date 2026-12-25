@@ -2,6 +2,7 @@
 // drivers pay (roads.js tollArcs, travel.js), the books take the income (finance.js), and standing follows the price and how
 // many it reaches (STANDING.pricing). Saved in the browser (`citydev.pricing.v1`).
 
+import { store } from './store.js';
 import { STANDING } from './contractdata.js';
 
 const KEY = 'citydev.pricing.v1';
@@ -42,7 +43,7 @@ export class Pricing {
     this.list = []; // [{id, type, name, ring, price, hours, roads, reach, before: areaCount's, day}]
     this.next = 1;
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s) Object.assign(this, { list: s.list, next: s.next });
     } catch (e) {
       console.warn('Could not read the saved pricing areas', e);
@@ -51,7 +52,7 @@ export class Pricing {
 
   save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ version: 1, list: this.list, next: this.next }));
+      store.setItem(KEY, JSON.stringify({ version: 1, list: this.list, next: this.next }));
     } catch (e) {
       console.warn('Could not save the pricing areas', e);
     }
