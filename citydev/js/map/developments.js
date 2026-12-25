@@ -3,7 +3,7 @@
 // buildings go and the lot turns to bare ground), excavation (a pit), rising (floor by floor, bare frame over the
 // cladding, a crane on tall ones), complete (gold for a couple of days), then its normal colour while people move in.
 
-import { firstSymbolLayer, PICKED } from './basemap.js';
+import { firstSymbolLayer, landLayer, PICKED } from './basemap.js';
 import { stageOf } from '../game/developments.js';
 import { outline } from '../game/designs.js';
 import { boundsOf, inset, landAround, lotPoly, turned } from '../game/shapes.js';
@@ -452,6 +452,7 @@ const STAGE_WORD = { announced: 'Announced', demolition: 'Clearing the site', ex
 
 export function devGeoJSON(list) {
   const lots = [];
+  const land = []; // finished ones' lots, over the driveways that were there
   const parts = [];
   const signs = [];
   const cranes = []; // the flat view's crane icons
@@ -471,7 +472,7 @@ export function devGeoJSON(list) {
       const word = stage === 'announced' && d.approval ? 'In approval' : STAGE_WORD[stage];
       const label = working ? `${d.name}\n${word} · ${Math.round((100 * d.built) / d.buildDays)}%` : `${d.name}\n${word}`;
       signs.push({ type: 'Feature', properties: { dev: d.id, label }, geometry: { type: 'Point', coordinates: centre } });
-    }
+    } else land.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: polyRing(f, edge) } });
     if (stage === 'announced') continue;
     const mesh = { dev: d.id, frame: f, place: (x, y) => toMap(f, x, y), parts: [], frames: [], crane: null,
       hoarding: working ? edge : null,
@@ -515,7 +516,7 @@ export function devGeoJSON(list) {
     }
   }
   const fc = (features) => ({ type: 'FeatureCollection', features });
-  return { lots: fc(lots), parts: fc(parts), signs: fc(signs), cranes: fc(cranes), meshes };
+  return { lots: fc(lots), land: fc(land), parts: fc(parts), signs: fc(signs), cranes: fc(cranes), meshes };
 }
 
 // The flat view's crane: a tower crane side on, in the crane's colour with a dark edge.
@@ -553,13 +554,14 @@ function craneIcon() {
 
 export function addDevelopments(map) {
   const empty = { type: 'FeatureCollection', features: [] };
-  for (const id of ['dev-lots', 'dev-signs', 'dev-cranes']) map.addSource(id, { type: 'geojson', data: empty });
+  for (const id of ['dev-lots', 'dev-land', 'dev-signs', 'dev-cranes']) map.addSource(id, { type: 'geojson', data: empty });
   map.addSource('dev-parts', { type: 'geojson', data: empty, promoteId: 'dev' }); // (by development, for pickDev)
   map.addImage('dev-crane', craneIcon().image, { pixelRatio: 2 });
   // A development whose panel is open: gold like a city building's.
   const picked = (normal) => ['case', ['boolean', ['feature-state', 'pick'], false], PICKED, normal];
   const before = firstSymbolLayer(map);
   const lotOnly = ['!', ['has', 'pit']];
+  landLayer(map, { id: 'dev-land', type: 'fill', source: 'dev-land', paint: { 'fill-color': '#f7f2e8' } }); // (basemap.js residential)
   map.addLayer({ id: 'dev-ground', type: 'fill', source: 'dev-lots', filter: ['all', lotOnly, ['get', 'bare']],
     paint: { 'fill-color': COLOUR.ground } }, before);
   map.addLayer({ id: 'dev-pit', type: 'fill', source: 'dev-lots', filter: ['has', 'pit'],
@@ -749,6 +751,7 @@ export function drawDevelopments(map, all) {
   const list = [...(hidden.ids.size ? all.filter((d) => !hidden.ids.has(d.id)) : all), ...(offer ? [offer] : [])];
   const g = devGeoJSON(list);
   map.getSource('dev-lots')?.setData(g.lots);
+  map.getSource('dev-land')?.setData(g.land);
   map.getSource('dev-parts')?.setData(g.parts);
   map.getSource('dev-signs')?.setData(g.signs);
   map.getSource('dev-cranes')?.setData(g.cranes);

@@ -3,7 +3,7 @@
 
 import { buildingPrice, DEMOLISH, demolishDays, demolishStanding, inTheWay } from '../game/demolish.js';
 import { money } from '../game/finance.js';
-import { drawAreas, POINT_LAYER } from '../map/areas.js';
+import { cornerAt, drawAreas } from '../map/areas.js';
 import { buildingsAt, drawPicks } from '../map/demolish.js';
 
 const LANDS = [['green', 'Green space', 'People like it, and spend time there'], ['clear', 'Cleared land', 'Developers can build on it']];
@@ -59,7 +59,7 @@ export class DemolishTool {
   click(e) {
     const d = this.draft;
     if (d.mode === 'click') { const h = this.hooks.pick(e.point); if (h) this.toggle(h); return; }
-    if (d.ring.length >= 3 && this.map.queryRenderedFeatures([[e.point.x - 7, e.point.y - 7], [e.point.x + 7, e.point.y + 7]], { layers: [POINT_LAYER] })[0]?.properties.i === 0) { this.take(); return; }
+    if (d.ring.length >= 3 && cornerAt(this.map, d.ring, e.point) === 0) { this.take(); return; }
     this.set({ ring: [...d.ring, [e.lngLat.lng, e.lngLat.lat]] });
   }
 

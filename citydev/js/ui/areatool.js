@@ -3,7 +3,7 @@
 
 import { money } from '../game/finance.js';
 import { entering, mostYear, PRICING, Pricing, standingOf } from '../game/pricing.js';
-import { drawAreas, POINT_LAYER } from '../map/areas.js';
+import { cornerAt, drawAreas, POINT_LAYER } from '../map/areas.js';
 import { CHARGE_HOURS } from '../sim/roads.js';
 
 const n0 = (x) => Math.round(x).toLocaleString('en-CA');
@@ -65,7 +65,7 @@ export class AreaTool {
   }
 
   pointAt(point) {
-    return this.map.queryRenderedFeatures([[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]], { layers: [POINT_LAYER] })[0]?.properties.i ?? -1;
+    return cornerAt(this.map, this.draft.ring, point);
   }
 
   click(e) {

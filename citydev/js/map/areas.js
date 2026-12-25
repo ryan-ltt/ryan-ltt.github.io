@@ -4,6 +4,8 @@
 const EMPTY = { type: 'FeatureCollection', features: [] };
 export const AREA_LAYER = 'price-area-line';
 export const POINT_LAYER = 'price-points';
+/** The corner of a ring at a point on the screen, the first of them if several; -1 for none. (Not from what is drawn: a quick click comes before that.) */
+export const cornerAt = (map, ring, point) => ring.findIndex((p) => { const q = map.project(p); return Math.hypot(q.x - point.x, q.y - point.y) <= 9; });
 export const AREA_COLOURS = { charge: '#b5483a', levy: '#2f6fa8' };
 const COLOUR = ['match', ['get', 'type'], 'levy', AREA_COLOURS.levy, AREA_COLOURS.charge];
 

@@ -97,6 +97,16 @@ export async function loadBasemapStyle() {
   style.layers = style.layers.filter((l) => l.source !== 'ne2_shaded');
   delete style.sources.ne2_shaded;
   style.layers.forEach(restyleLayer);
+  // Driveways and other service roads (the simulation has none) in a layer of their own under the streets, so land that is
+  // demolished or built on can cover them (landLayer).
+  const minor = style.layers.find((l) => l.id === 'highway_minor');
+  if (minor) {
+    const drives = structuredClone(minor);
+    const kinds = ['match', ['get', 'class'], ['service', 'track'], true, false];
+    Object.assign(drives, { id: 'highway_service', filter: ['all', minor.filter, kinds] });
+    minor.filter = ['all', minor.filter, ['!', kinds]];
+    style.layers.splice(style.layers.findIndex((l) => l['source-layer'] === 'transportation'), 0, drives);
+  }
   // Toronto's buildings are our own (City of Toronto 3D Massing, pipeline/massing.py), drawn where the basemap
   // drew its own; none past the city's edge, where the map is greyed anyway.
   style.sources.city = { type: 'vector', tiles: [`${new URL('data/toronto/buildings/', location.href).href}{z}/{x}/{y}.pbf`],
@@ -106,6 +116,11 @@ export async function loadBasemapStyle() {
   // map's: at 13 a tilted view's far tiles are zoom 12, and they'd draw nothing. Below map zoom 13 none are asked for.)
   if (b) { b.source = 'city'; b['source-layer'] = 'buildings'; delete b.filter; b.minzoom = 12; }
   return style;
+}
+
+/** Adds a layer of land: over the driveways, under the streets. */
+export function landLayer(map, layer) {
+  map.addLayer(layer, map.getStyle().layers.find((l) => l['source-layer'] === 'transportation' && l.id !== 'highway_service')?.id);
 }
 
 /** The first label layer, so our own layers can sit under the basemap labels. */

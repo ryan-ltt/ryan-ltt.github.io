@@ -1,15 +1,16 @@
 // Demolished buildings on the map (M7 stage 7): the land left (a green space or bare ground, under the roads), the ones being
 // torn down, and those picked in the tool. The buildings themselves are hidden with those under lots (developments.js).
 
+import { landLayer } from './basemap.js';
+
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const poly = (ring, properties) => ({ type: 'Feature', properties, geometry: { type: 'Polygon', coordinates: [[...ring, ring[0]]] } });
 
 export function addDemolishLayers(map, before) {
   map.addSource('demolished', { type: 'geojson', data: EMPTY });
   map.addSource('demolish-picks', { type: 'geojson', data: EMPTY });
-  const road = map.getStyle().layers.find((l) => l['source-layer'] === 'transportation')?.id;
-  map.addLayer({ id: 'demolished-land', type: 'fill', source: 'demolished', filter: ['!=', ['get', 'land'], 'works'],
-    paint: { 'fill-color': ['match', ['get', 'land'], 'green', '#dfe8d0', '#f7f2e8'] } }, road); // (basemap.js park, residential)
+  landLayer(map, { id: 'demolished-land', type: 'fill', source: 'demolished', filter: ['!=', ['get', 'land'], 'works'],
+    paint: { 'fill-color': ['match', ['get', 'land'], 'green', '#dfe8d0', '#f7f2e8'] } }); // (basemap.js park, residential)
   map.addLayer({ id: 'demolish-works', type: 'line', source: 'demolished', filter: ['==', ['get', 'land'], 'works'],
     paint: { 'line-color': '#e3a92b', 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1.5, 17, 4], 'line-dasharray': [2, 1.2] } }, before);
   map.addLayer({ id: 'demolish-picks', type: 'fill', source: 'demolish-picks', paint: { 'fill-color': '#b5483a', 'fill-opacity': 0.45, 'fill-outline-color': '#b5483a' } }, before);
