@@ -11,7 +11,7 @@ import { Traffic, TRAFFIC_BANDS } from './map/traffic.js';
 import { DAY_MIN, formatClock, MAX_SPEED, START_MINUTE } from './sim/calendar.js';
 import { chip, showLine, showStation, showStop, showZone, hidePanel, updateLineLive,
   updateStopLive, esc, lotUseText, showArea, showBuilding, showDesign, showParkRide, showDevelopment, showNewStation, showVehicle, updateVehicle, whereLeftHtml } from './ui/panels.js';
-import { addDevelopments, DEV_LAYERS, drawDevelopments, blockAround, facesAt, fitStreet, frameOf, fromMap, toMap, limitsOf, LOT_M, setDrawing, pickDev, setCraneMotion, setDesignHandles, setGhostLot, setGoneStreets, hiddenBuildings, setDemolished, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, lotRing, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
+import { addDevelopments, DEV_LAYERS, drawDevelopments, blockAround, facesAt, fitStreet, frameOf, fromMap, toMap, limitsOf, LOT_M, setDrawing, pickDev, setCraneMotion, setDesignHandles, setGhostLot, setGoneStreets, hiddenBuildings, setDemolished, setDevGrowth, setDevLook, setDevView, setHiddenDevs, setOfferPreview, showParking, landNear, lotRing, lotWet, onWater, railNear, setRailTrack, setWater, setPlayerStreets } from './map/developments.js';
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
@@ -189,7 +189,7 @@ async function boot() {
     return polys;
   };
   setRailTrack(cityRail());
-  loadJSON('data/toronto/water.json').then(setWater).catch((e) => console.warn('No water edges', e)); // lots keep off water too
+  loadJSON('data/toronto/water.json?v=2').then(setWater).catch((e) => console.warn('No water edges', e)); // lots keep off water too
   // Where a line can be extended from: its end station, or a streetcar line's end stop.
   const endStations = [...rail.stations, ...rail.stops];
   // Each zone's residents and jobs as the game began, before any development's people move in (the growth overlay).
@@ -261,6 +261,8 @@ async function boot() {
   const developments = new Developments(zones, {
     fit: fitStreet,
     ring: lotRing,
+    land: landNear,
+    wet: lotWet,
     rapidM: (z) => landValue.access?.rapidM[z] ?? Infinity,
     today: () => today,
     kept: () => demolitions.kept(),
@@ -809,11 +811,11 @@ async function boot() {
       .map(lotRing).filter((ring) => !inRing([lon, lat], ring));
     const [faces, near] = await Promise.all([facesAt(lon, lat, was, undefined, lots), nearSite(lon, lat)]);
     const frame = faces[0] && !faces[0].blocked ? faces[0] : await fitStreet(lon, lat);
-    return { ...developments.siteOn(frame, lon, lat), near, faces: faces.filter((f) => f === frame || !noRoom({ frame: f })).slice(0, 4) };
+    return { ...developments.siteOn(frame, lon, lat), near, wet: onWater(lon, lat), faces: faces.filter((f) => f === frame || !noRoom({ frame: f })).slice(0, 4) };
   };
   const inArea = (p, lon, lat) => (p.c.within ? p.c.within(lon, lat) : p.c.zones.includes(developments.zoneOf(lon, lat)));
-  // (a sliver between streets, or up against track)
-  const noRoom = ({ frame: f }) => f.blocked || (f.room && (f.room.left + f.room.right < 30 || f.room.back < 20));
+  // (a sliver between streets, up against track, or in water)
+  const noRoom = ({ frame: f, wet }) => wet || f.blocked || (f.room && (f.room.left + f.room.right < 30 || f.room.back < 20));
   // The design on a new site: sized to it again if it is still as it started, else kept, moved onto the block.
   const setSite = (p, lon, lat, site) => {
     const old = p.lon === lon && p.lat === lat ? p.site : null; // (turned to another street where it is)

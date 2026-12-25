@@ -77,7 +77,7 @@ export function stageText(d) {
 }
 
 export class Developments {
-  // hooks: {fit(lon, lat) → the street frame (map/developments.js), rapidM(zone) → metres to a rapid station,
+  // hooks: {fit(lon, lat) → the street frame, land(lon, lat) → the nearest land, wet(ring) → is it in water (map/developments.js), rapidM(zone) → metres to a rapid station,
   // today() → the game day (kept as `day`: the before/after view hides what began after a day)}.
   constructor(zones, hooks) {
     this.zones = zones;
@@ -178,7 +178,7 @@ export class Developments {
     const A = box(this.hooks.ring(d));
     const overlaps = (B) => overlap(A, B);
     return this.list.find((o) => o.id !== d.id && Math.hypot((o.frame.lon - d.frame.lon) * kx, (o.frame.lat - d.frame.lat) * ky) < 700 && overlaps(box(this.hooks.ring(o))))
-      ?? avoid.find((ring) => overlaps(box(ring))) ?? (this.onKept(this.hooks.ring(d)) ? { name: 'a green space or a demolition' } : null);
+      ?? avoid.find((ring) => overlaps(box(ring))) ?? (this.onKept(this.hooks.ring(d)) ? { name: 'a green space or a demolition' } : this.hooks.wet?.(this.hooks.ring(d)) ? { name: 'water' } : null);
   }
 
   // Does a lot reach onto land kept free (hooks.kept: green spaces, and demolitions going on)?
@@ -190,18 +190,22 @@ export class Developments {
     return (this.hooks.kept?.() ?? []).some((ring) => Math.abs(ring[0][0] - L[0][0]) < 0.02 && (pts.some((p) => inside(p, ring)) || ring.some((p) => inside(p, L))));
   }
 
-  // A site for a brief (plan's) as near its own as its lot is clear of the others, up to 240 m away; its own if none is.
-  async clearSite(brief) {
+  // A site for a brief (plan's) as near its own as its lot is clear of the others, up to 240 m away; its own if none is. One in
+  // water goes to the nearest land first.
+  async clearSite(at) {
     const { kx, ky } = this.zones.hex;
+    const [x, y] = this.hooks.land?.(at.lon, at.lat) ?? [at.lon, at.lat];
+    const brief = { ...at, lon: x, lat: y };
+    const ashore = x !== at.lon || y !== at.lat;
     for (const r of [0, 60, 120, 180, 240]) {
       for (let k = 0; k < (r ? 8 : 1); k++) {
         const lon = brief.lon + (r * Math.cos((k * Math.PI) / 4)) / kx;
         const lat = brief.lat + (r * Math.sin((k * Math.PI) / 4)) / ky;
         const p = await this.plan({ ...brief, lon, lat });
-        if (!this.clash(p) && (!r || !(p.frame.railM < DEV.railM))) return { lon, lat, moved: r > 0 };
+        if (!this.clash(p) && (!r || !(p.frame.railM < DEV.railM))) return { lon, lat, moved: ashore || r > 0 };
       }
     }
-    return { lon: brief.lon, lat: brief.lat, moved: false };
+    return { lon: brief.lon, lat: brief.lat, moved: ashore };
   }
 
   // lot: the surface parking lot it is built on ({id, spaces}: the spaces lost, for M7's drivers).

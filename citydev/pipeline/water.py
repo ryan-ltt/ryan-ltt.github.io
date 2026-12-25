@@ -1,14 +1,18 @@
 """Water's edge: development lots keep off it (player's ask 2026-12-19: lots in parks, water, roads).
 
 OSM water inside the city: lakes and ponds (natural=water), river areas (waterway=riverbank), the lake shore
-(Lake Ontario's multipolygon, or coastline) and river centre lines (waterway=river, for rivers with no area). Only
-the edges are kept (the lake is far bigger than the city): each way's geometry clipped to BBOX, split where it
-leaves it, simplified. Ponds under MIN_M2 are left out.
+(Lake Ontario's multipolygon, or coastline) and river centre lines (waterway=river, for rivers with no area). The
+lake is far bigger than the city: each way's geometry is clipped to BBOX, and the lake closed along its edge.
+Simplified; ponds under MIN_M2 are left out.
 
-Output (`water.json`): lines as rings or runs: the first point in 1e-5 degrees, then deltas.
+Output (`water.json`): {lines: river centre lines, areas: the rings round all the water and the islands in it (a point is
+in water inside an odd number of them)}, each the first point in 1e-5 degrees, then deltas.
 """
 
 import math
+
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import linemerge, polygonize, unary_union
 
 BBOX = (43.55, -79.70, 43.90, -79.10)  # south, west, north, east: the city and a margin
 
@@ -28,6 +32,9 @@ out geom({s},{w},{n},{e});
 
 MIN_M2 = 400  # a pond smaller than a house lot is no obstacle
 SIMPLIFY_M = 3
+LAKE_ID = 1206310  # Lake Ontario's relation
+LAKE = (-79.30, 43.60)  # a point well out in it
+EDGE = 0.003  # degrees in from BBOX that the lake is closed: its shore is clipped a little short of BBOX in places
 
 
 def ring_area(xy):
@@ -48,28 +55,52 @@ def runs(geom):
     return [r for r in out if len(r) >= 2]
 
 
+def element_area(el):
+    """An element's water as one shape: its closed rings, the ones inside others cut out."""
+    geoms = [el.get("geometry")] if el["type"] == "way" else [m.get("geometry") for m in el.get("members", [])]
+    lines = [LineString(r) for g in geoms for r in runs(g)]
+    if not lines:
+        return Polygon()
+    merged = linemerge(lines) if len(lines) > 1 else lines[0]
+    parts = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+    area = Polygon()
+    cut = [p for p in parts if not p.is_ring]
+    if cut and el["id"] == LAKE_ID:  # cut by BBOX: the piece with LAKE in it
+        s, w, n, e = BBOX
+        frame = box(w + EDGE, s + EDGE, e - EDGE, n - EDGE).exterior
+        area = next((f for f in polygonize(unary_union([*cut, frame])) if f.contains(Point(LAKE))), area)
+    for p in parts:
+        if p.is_ring:
+            area = area.symmetric_difference(Polygon(p).buffer(0))
+    return area
+
+
+def encode(pts, simplify):
+    q = [(round(x * 1e5), round(y * 1e5)) for x, y in simplify(pts, SIMPLIFY_M)]
+    flat = [q[0][0], q[0][1]]
+    for i in range(1, len(q)):
+        flat += [q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1]]
+    return flat
+
+
 def build_water(raw, to_xy, simplify):
-    lines, small = [], 0
+    lines, shapes = [], []
     for el in raw["elements"]:
-        geoms = [el.get("geometry")] if el["type"] == "way" else [m.get("geometry") for m in el.get("members", [])]
-        for geom in geoms:
-            for pts in runs(geom):
-                closed = len(pts) >= 4 and pts[0] == pts[-1]
-                if closed and el.get("tags", {}).get("waterway") != "river" and ring_area([to_xy(*p) for p in pts]) < MIN_M2:
-                    small += 1
-                    continue
-                line = simplify(pts, SIMPLIFY_M)
-                q = [(round(x * 1e5), round(y * 1e5)) for x, y in line]
-                flat = [q[0][0], q[0][1]]
-                for i in range(1, len(q)):
-                    flat += [q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1]]
-                lines.append(flat)
-    km = 0.0
-    for flat in lines:
-        x, y = flat[0], flat[1]
-        for i in range(2, len(flat), 2):
-            a = to_xy(x / 1e5, y / 1e5)
-            x, y = x + flat[i], y + flat[i + 1]
-            b = to_xy(x / 1e5, y / 1e5)
-            km += math.dist(a, b) / 1000
-    return {"lines": lines}, f"{len(lines):,} edges, {km:,.0f} km (left out {small} ponds under {MIN_M2} m2)"
+        if el.get("tags", {}).get("waterway") == "river" and el["type"] == "way":
+            lines += [encode(r, simplify) for r in runs(el.get("geometry"))]
+        elif el.get("tags", {}).get("natural") != "coastline":
+            shapes.append(element_area(el))
+    water = unary_union(shapes)
+    areas, small, m2 = [], 0, 0.0
+    for poly in getattr(water, "geoms", [water]):
+        size = ring_area([to_xy(*p) for p in poly.exterior.coords])
+        if size < MIN_M2:
+            small += 1
+            continue
+        for k, ring in enumerate([poly.exterior, *poly.interiors]):
+            a = ring_area([to_xy(*p) for p in ring.coords])
+            if a >= MIN_M2:
+                areas.append(encode(list(ring.coords), simplify))
+                m2 += -a if k else a
+    return {"lines": lines, "areas": areas}, f"{len(lines):,} river lines, {len(areas):,} rings round {m2 / 1e6:,.0f} km2 of water " \
+        f"(left out {small} ponds under {MIN_M2} m2)"

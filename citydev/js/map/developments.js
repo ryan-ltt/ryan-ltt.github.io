@@ -6,7 +6,7 @@
 import { firstSymbolLayer, landLayer, PICKED } from './basemap.js';
 import { stageOf } from '../game/developments.js';
 import { outline } from '../game/designs.js';
-import { boundsOf, inset, landAround, lotPoly, turned } from '../game/shapes.js';
+import { boundsOf, inset, inside, landAround, lotPoly, turned } from '../game/shapes.js';
 import { detailLayer, setDetailGrowth, setDetailMeshes, setDetailOn, setDetailPicked } from './devdetail.js';
 
 export { setCraneMotion } from './devdetail.js';
@@ -105,15 +105,52 @@ function gridOf(polylines) {
   return grid;
 }
 export function setRailTrack(polylines) { barrierGrids.rail = gridOf(polylines); }
-// water.json's lines (delta-encoded, 1e-5 degrees).
+// water.json (delta-encoded, 1e-5 degrees): its lines, and the edges of its areas.
 export function setWater(data) {
-  barrierGrids.water = gridOf(data.lines.map((flat) => {
+  const read = (list) => list.map((flat) => {
     const pts = [];
     let x = 0;
     let y = 0;
     for (let i = 0; i < flat.length; i += 2) { x += flat[i]; y += flat[i + 1]; pts.push([x / 1e5, y / 1e5]); }
     return pts;
-  }));
+  });
+  const areas = read(data.areas);
+  barrierGrids.water = gridOf([...read(data.lines), ...areas]);
+  shores.clear();
+  for (const pts of areas) {
+    for (let j = 1; j < pts.length; j++) {
+      const [a, b] = [pts[j - 1], pts[j]];
+      for (let k = Math.floor(Math.min(a[1], b[1]) / CELL); k <= Math.floor(Math.max(a[1], b[1]) / CELL); k++) {
+        if (!shores.has(k)) shores.set(k, []);
+        shores.get(k).push([a[0], a[1], b[0], b[1]]);
+      }
+    }
+  }
+}
+const shores = new Map(); // the areas' edges, by rows of cells
+/** Is a point in the lake, a pond, a channel or a wide river? */
+export function onWater(lon, lat) {
+  let wet = false;
+  for (const [x0, y0, x1, y1] of shores.get(Math.floor(lat / CELL)) ?? []) if ((y0 > lat) !== (y1 > lat) && lon < x0 + ((lat - y0) * (x1 - x0)) / (y1 - y0)) wet = !wet;
+  return wet;
+}
+/** A lot (its ring, [lon, lat]) with any of it in water. */
+export function lotWet(ring) {
+  const b = boundsOf([ring]);
+  for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) { const p = [b.x0 + ((b.x1 - b.x0) * i) / 8, b.y0 + ((b.y1 - b.y0) * j) / 8]; if (inside(p, ring) && onWater(...p)) return true; }
+  return ring.some((p) => onWater(...p));
+}
+/** The nearest land to a point in water, 40 m in from its shore: [lon, lat]; the point itself on land. */
+export function landNear(lon, lat) {
+  if (!onWater(lon, lat)) return [lon, lat];
+  const at = (m, a) => [lon + (m * Math.cos(a)) / mLon(lat), lat + (m * Math.sin(a)) / M_LAT];
+  for (let m = 10; m <= 3000; m += 10) {
+    for (let k = 0; k < 32; k++) {
+      const a = (k * Math.PI) / 16;
+      if ([0, 20, 40, 60].every((d) => !onWater(...at(m + d, a)))) return at(m + 40, a);
+    }
+  }
+  return [lon, lat];
 }
 // The barriers around a point, in metres from it (east, north): [[ax, ay, bx, by, clear, kind]].
 function barriersAround(lon, lat, kinds = ['rail', 'water']) {
