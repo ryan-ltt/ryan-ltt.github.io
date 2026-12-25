@@ -423,7 +423,7 @@ function parkRide(form, spaces, room) {
 // storeys, shape, step (top storeys stepped back), retail (shops on the ground floor), mat, turn? (degrees, about its
 // middle), court? (a courtyard in the middle), pts? (shape 'poly': its corners, 0–1 across its box and back), fill? (as
 // big as the lot)}], lot: {x0, x1, y1, y0?, poly? (its outline: shapes.js)},
-// mix: {studio, one, two, three} (percent), car, bike (parking spaces per home)}.
+// mix: {studio, one, two, three} (percent), car, bike (parking spaces per home), use? ('offices': workplaces instead of homes)}.
 export const EDIT = {
   kinds: {
     block: { label: 'Block', storeys: [1, 12], cost: 4000, shapes: ['rect', 'chamfer', 'L', 'poly'] }, // a podium, street wall or wing
@@ -437,6 +437,7 @@ export const EDIT = {
     tower: { kind: 'tower', w: 27, d: 27, storeys: 20, shape: 'chamfer', step: 0 },
     row: { kind: 'row', w: 48, d: 12, storeys: 3, shape: 'rect', step: 0 },
   },
+  officeTower: { w: 32, d: 44 }, // broader plates
   shapeLabels: { rect: 'Rectangle', chamfer: 'Cut corners', L: 'L', round: 'Round', poly: 'Free' },
   mats: { brick: 'Brick', precast: 'Precast', glass: 'Glass', metal: 'Metal panel' },
   // Homes: floor area (m², before corridors and walls: × gross) and people in each.
@@ -471,7 +472,8 @@ export function limitsNear(setting, near = []) {
   return { heightM: Math.max(L.heightM, h), fsi: Math.max(L.fsi, f), nearH: h > L.heightM, nearFsi: f > L.fsi };
 }
 
-const hOf = (base, s) => (s <= 0 ? base : base > 0 ? base + s * STOREY.homes : STOREY.ground + (s - 1) * STOREY.homes);
+const storeyOf = (c) => (c.use === 'offices' ? STOREY.jobs : STOREY.homes);
+const hOf = (base, s, h = STOREY.homes) => (s <= 0 ? base : base > 0 ? base + s * h : STOREY.ground + (s - 1) * h);
 
 // A part's footprint, inset metres all round and front metres more from the street.
 function footprint(p, inset = 0, front = 0) {
@@ -505,7 +507,7 @@ function plates(p, back = 0, front = 0) {
 export function baseOf(c, p) {
   if (p.kind !== 'tower') return 0;
   let base = 0;
-  for (const b of c.parts) if (b.kind === 'block' && onBlock(b, p)) base = Math.max(base, hOf(0, b.storeys));
+  for (const b of c.parts) if (b.kind === 'block' && onBlock(b, p)) base = Math.max(base, hOf(0, b.storeys, storeyOf(c)));
   return base;
 }
 export const onBlock = (b, p) => plates(b).some((q) => inside(midOf(p), q));
@@ -515,6 +517,7 @@ function customDesign(c, setting, seed, limits) {
   const parts = [];
   const add = (poly, base, top, floors, role, mat, shade, src) => parts.push({ poly, base, top, floors, role, mat, shade, src });
   let units = 0; // townhouses
+  const H = storeyOf(c);
   c.parts.forEach((p, k) => {
     const sh = k % SHADES;
     if (p.kind === 'row') {
@@ -534,10 +537,10 @@ function customDesign(c, setting, seed, limits) {
     const role = p.kind === 'tower' ? 'tower' : 'body';
     const all = plates(p);
     if (shops) for (const q of all) add(q, 0, STOREY.ground, 1, 'retail', 'retail', 0, k);
-    if (low > (shops ? 1 : 0)) for (const q of all) add(q, shops ? STOREY.ground : base, hOf(base, low), shops ? low - 1 : low, role, p.mat, sh, k);
-    if (step) for (const q of p.kind === 'tower' ? plates(p, 2) : plates(p, 0, 3)) add(q, hOf(base, low), hOf(base, p.storeys), step, p.kind === 'tower' ? 'crown' : 'body', p.mat, sh, k);
+    if (low > (shops ? 1 : 0)) for (const q of all) add(q, shops ? STOREY.ground : base, hOf(base, low, H), shops ? low - 1 : low, role, p.mat, sh, k);
+    if (step) for (const q of p.kind === 'tower' ? plates(p, 2) : plates(p, 0, 3)) add(q, hOf(base, low, H), hOf(base, p.storeys, H), step, p.kind === 'tower' ? 'crown' : 'body', p.mat, sh, k);
     if (p.kind === 'tower' || p.storeys >= 6) {
-      const t = hOf(base, p.storeys);
+      const t = hOf(base, p.storeys, H);
       if (p.shape === 'poly' || p.court) { // (on the widest part of its roof)
         const { p: [x, y], d } = plates(p, 0, step ? 3 : 0).map(innermost).reduce((a, b) => (b.d > a.d ? b : a));
         const h = Math.min(p.kind === 'tower' ? 7 : 9, d * 0.55);
@@ -560,7 +563,8 @@ function customDesign(c, setting, seed, limits) {
   }
   const mixSum = Object.values(c.mix).reduce((a, b) => a + b, 0) || 1;
   const avg = Object.entries(c.mix).reduce((a, [t, v]) => a + (v / mixSum) * EDIT.units[t].m2, 0) * EDIT.gross;
-  const flats = Math.round(Math.max(0, floorM2 - retailM2 - rowM2) / avg);
+  const offices = c.use === 'offices';
+  const flats = offices ? 0 : Math.round(Math.max(0, floorM2 - retailM2 - rowM2) / avg);
   const byType = Object.fromEntries(Object.entries(c.mix).map(([t, v]) => [t, Math.round((flats * v) / mixSum)]));
   const homes = Object.values(byType).reduce((a, b) => a + b, 0) + units;
   const people = Object.entries(byType).reduce((a, [t, n]) => a + n * EDIT.units[t].people, 0) + units * EDIT.rowPeople;
@@ -578,8 +582,8 @@ function customDesign(c, setting, seed, limits) {
   const steps = over > 0 ? Math.ceil(over / EDIT.over.step - 1e-9) : 0;
   return {
     form: 'custom', towers: c.parts.filter((p) => p.kind === 'tower').length, parts, lot, height, seats: 0,
-    floorM2: Math.round(floorM2), homes, jobs: Math.round(retailM2 / JOB_M2.shops), cost: Math.round(cost / 1e6) * 1e6,
-    use: retailM2 > 0 ? 'mixed' : 'homes',
+    floorM2: Math.round(floorM2), homes, jobs: Math.round(retailM2 / JOB_M2.shops + (offices ? (floorM2 - retailM2) / JOB_M2.offices : 0)), cost: Math.round(cost / 1e6) * 1e6,
+    use: offices ? 'offices' : retailM2 > 0 ? 'mixed' : 'homes', shopJobs: Math.round(retailM2 / JOB_M2.shops),
     perHome: homes ? people / homes : 2.2, people: Math.round(people), byType, units, family, cars, bikes,
     levels: cars ? Math.ceil((cars * EDIT.carM2) / lotM2) : 0, fsi, limit: L,
     approvalDays: Math.min(EDIT.over.maxDays, steps * EDIT.over.days), standing: Math.min(EDIT.over.maxStanding, steps * EDIT.over.standing),
@@ -588,12 +592,12 @@ function customDesign(c, setting, seed, limits) {
 
 // One building filling a lot (your outline of the block, shapes.js lotOf), round a courtyard where it is big enough, sized to
 // the budget: a design to start from.
-export function fillLot({ lot, budget, setting = 'local', seed }) {
-  const mat = material(rng(seed), LOOKS.midrise, setting);
+export function fillLot({ lot, use, budget, setting = 'local', seed }) {
+  const mat = material(rng(seed), use === 'offices' ? LOOKS.slab : LOOKS.midrise, setting);
   const q = { kind: 'block', storeys: 4, step: 0, retail: false, mat, fill: true };
   if (!fillPart(q, lot)) return null;
   sizeTo(q, budget);
-  return { parts: [q], lot, mix: { studio: 20, one: 40, two: 30, three: 10 }, car: EDIT.parking[setting] ?? 1, bike: 1 };
+  return { ...(use === 'offices' ? { use } : {}), parts: [q], lot, mix: { studio: 20, one: 40, two: 30, three: 10 }, car: EDIT.parking[setting] ?? 1, bike: 1 };
 }
 // A block as tall as a budget pays for.
 export function sizeTo(q, budget) {
@@ -611,41 +615,44 @@ export function fillPart(q, lot) {
 }
 
 // The design you start from on a site: the form suiting it, sized to the contract's budget, as parts you can
-// change. {form ('towers', 'midrise' or 'lowrise'), use, budget, room, setting, seed} → custom.
+// change. {form ('towers', 'midrise', 'lowrise', or 'slab' for offices), use, budget, room, setting, seed} → custom.
 export function starter({ form, use, budget, room, setting = 'local', seed }) {
   const r = rng(seed);
   const W = room ? Math.max(30, room.left + room.right - 6) : 200;
   const D = room ? Math.max(20, room.back - 3) : 120;
   const shops = use === 'mixed';
+  const offices = use === 'offices';
+  const H = offices ? STOREY.jobs : STOREY.homes;
   const L = EDIT.limits[setting] ?? EDIT.limits.local;
   const parts = [];
   if (form === 'towers') {
     const F = budget / EDIT.kinds.tower.cost;
-    const [pw, gap] = [27, 25];
+    const [pw, pd, gap] = offices ? [Math.min(EDIT.officeTower.w, W - 6), Math.min(EDIT.officeTower.d, D - 10), 25] : [27, 27, 25];
+    const plate = offices ? pw * pd : 700;
     const fitRow = Math.max(1, Math.floor((W - 10 + gap) / (pw + gap)));
     // Towers no taller than the limit where enough of them fit.
-    const sMax = Math.max(8, Math.floor((L.heightM - hOf(0, 4)) / STOREY.homes));
-    const most = Math.min(MAX_TOWERS, fitRow * (D >= 2 * pw + gap + 15 ? 2 : 1));
+    const sMax = Math.max(8, Math.floor((L.heightM - hOf(0, 4, H)) / H));
+    const most = Math.min(MAX_TOWERS, fitRow * (D >= 2 * pd + gap + 15 ? 2 : 1));
     // The fewest towers (from one for about 30,000 m²) whose height stays under the limit, as far as they fit.
     const size = (n) => {
-      const rows = (n > 2 || n > fitRow) && D >= 2 * pw + gap + 15 ? 2 : 1;
+      const rows = (n > 2 || n > fitRow) && D >= 2 * pd + gap + 15 ? 2 : 1;
       const perRow = Math.ceil(n / rows);
       const w = Math.min(W, perRow * pw + (perRow - 1) * gap + 10);
-      const d = Math.min(D - 3, rows * pw + (rows - 1) * gap + 10);
-      return { n, rows, perRow, w, d, s: (F - w * d * 4) / (n * 700) };
+      const d = Math.min(D - 3, rows * pd + (rows - 1) * gap + 10);
+      return { n, rows, perRow, w, d, s: (F - w * d * 4) / (n * plate) };
     };
     let t = size(clamp(Math.round(F / 30000), 1, most));
     while (t.s > sMax && t.n < most) t = size(t.n + 1);
     const { n, perRow, w, d } = t;
     const podMat = material(r, LOOKS.podium, setting);
-    const towerMat = material(r, LOOKS.tower.homes, setting);
+    const towerMat = material(r, LOOKS.tower[offices ? 'jobs' : 'homes'], setting);
     parts.push({ kind: 'block', x: 0, y: 3, w, d, storeys: 4, shape: 'rect', step: 1, retail: shops, mat: podMat });
-    const s = clamp(Math.round((F - w * d * 4) / (n * 700)), 8, 76);
+    const s = clamp(Math.round((F - w * d * 4) / (n * plate)), 8, 76);
     const top = s <= sMax ? sMax : 76; // staggered, under the limit when they can be
     for (let k = 0; k < n; k++) {
       const row = Math.floor(k / perRow), col = k % perRow, inRow = Math.min(perRow, n - row * perRow);
       const x = -(inRow * pw + (inRow - 1) * gap) / 2 + col * (pw + gap) + pw / 2;
-      parts.push({ kind: 'tower', x, y: 8 + row * (pw + gap), w: pw, d: pw, storeys: clamp(Math.round(s * (0.85 + r() * 0.3)), 8, top), shape: 'chamfer', step: 0, retail: false, mat: towerMat });
+      parts.push({ kind: 'tower', x, y: 8 + row * (pd + gap), w: pw, d: pd, storeys: clamp(Math.round(s * (0.85 + r() * 0.3)), 8, top), shape: 'chamfer', step: 0, retail: false, mat: towerMat });
     }
   } else if (form === 'midrise') {
     const F = budget / EDIT.kinds.block.cost;
@@ -654,6 +661,18 @@ export function starter({ form, use, budget, room, setting = 'local', seed }) {
     const w = clamp(Math.round(F / (20 * s * rows)), 30, Math.min(200, W));
     const mat = material(r, LOOKS.midrise, setting);
     for (let k = 0; k < rows; k++) parts.push({ kind: 'block', x: 0, y: 3 + k * 40, w, d: 20, storeys: s, shape: 'rect', step: 2, retail: shops && k === 0, mat });
+  } else if (form === 'slab') { // (a second row behind where the block is deep)
+    const F = budget / EDIT.kinds.block.cost;
+    const w = Math.min(60, W);
+    const across = Math.max(1, Math.floor((Math.min(W, 200) + 20) / (w + 20)));
+    const n = clamp(Math.round(F / (w * 20 * 10)), 1, across * (D >= 70 ? 2 : 1));
+    const perRow = Math.min(n, across);
+    const s = clamp(Math.round(F / (n * w * 20)), 4, EDIT.kinds.block.storeys[1]);
+    const mat = material(r, LOOKS.slab, setting);
+    for (let k = 0; k < n; k++) {
+      const row = Math.floor(k / perRow), inRow = Math.min(perRow, n - row * perRow);
+      parts.push({ kind: 'block', x: (k % perRow - (inRow - 1) / 2) * (w + 20), y: 6 + row * 42, w, d: Math.min(20, D - 6), storeys: s, shape: 'rect', step: 0, retail: false, mat });
+    }
   } else {
     const F = budget / EDIT.kinds.row.cost;
     const deep = Math.max(1, Math.floor((D - 18) / 24) + 1);
@@ -670,7 +689,7 @@ export function starter({ form, use, budget, room, setting = 'local', seed }) {
   const lot = { x0: Math.floor(b.x0 - 3), x1: Math.ceil(b.x1 + 3), y1: Math.ceil(b.y1 + 3) };
   // The lot large enough for the floor area allowed as of right (open space round the building), deeper first,
   // then wider, as far as the block and a city block's size (LOT_FITS) allow.
-  const out = { parts, lot, mix: { studio: 20, one: 40, two: 30, three: 10 }, car: EDIT.parking[setting] ?? 1, bike: 1 };
+  const out = { ...(offices ? { use } : {}), parts, lot, mix: { studio: 20, one: 40, two: 30, three: 10 }, car: EDIT.parking[setting] ?? 1, bike: 1 };
   const need = customDesign(out, setting, seed).floorM2 / L.fsi;
   lot.y1 = Math.max(lot.y1, Math.min(LOT_FITS[1], D + 3, Math.ceil(need / (lot.x1 - lot.x0))));
   const wide = Math.min(LOT_FITS[0], W + 6, Math.ceil(need / lot.y1));

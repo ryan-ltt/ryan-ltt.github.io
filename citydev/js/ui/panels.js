@@ -147,9 +147,9 @@ const residentsText = (d) => {
 // A development (M6 stage 3): what it is, where it is in its construction, and what it holds.
 export function showDevelopment(panel, d, { useLabel, formLabel, stage, contract, money, partner, onContract }, onGo, onClose, onDemolish = null) {
   const moved = d.displaced && (d.displaced.res || d.displaced.jobs)
-    ? `<dt>Displaced</dt><dd>${[d.displaced.res && `${fmt(d.displaced.res)} residents`, d.displaced.jobs && `${fmt(d.displaced.jobs)} jobs`].filter(Boolean).join(', ')}<small>moved nearby; residents first in line for its homes</small></dd>` : '';
+    ? `<dt>Displaced</dt><dd>${[d.displaced.res && `${fmt(d.displaced.res)} residents`, d.displaced.jobs && `${fmt(d.displaced.jobs)} jobs`].filter(Boolean).join(', ')}<small>moved nearby${d.homes ? '; residents first in line for its homes' : ''}</small></dd>` : '';
   const fmtLot = d.lot ? `<dt>Built on</dt><dd>a parking lot<small>${fmt(d.lot.spaces)} parking spaces gone</small></dd>` : '';
-  const storeys = Math.round(d.massing.height / 3.3);
+  const storeys = Math.round(d.massing.height / (d.use === 'offices' ? 4 : 3.3));
   panel.innerHTML = `
     <button class="close back">Back</button>
     <h2>${esc(d.name)}</h2>
@@ -275,18 +275,18 @@ export function showDesign(panel, v, on) {
     return `<dl>
       <dt>Height</dt><dd${over(t.height, t.limitH)}>${t.storeys} storey${t.storeys > 1 ? 's' : ''} (${t.height} m)${allowed(t.nearH, `${t.limitH} m`)}</dd>
       <dt>Floor area</dt><dd${over(t.fsi, t.limitFsi)}>${fmt(t.floorM2)} m², ${t.fsi.toFixed(1)}× the lot${allowed(t.nearFsi, `${t.limitFsi}×`)}</dd>
-      <dt>Homes</dt><dd>${fmt(t.homes)}${kinds.length ? `<small>${kinds.join(', ')}</small>` : ''}</dd>
+      ${v.offices ? `<dt>Jobs</dt><dd>${fmt(t.jobs)}${t.shopJobs ? `<small>${fmt(t.shopJobs)} in shops</small>` : ''}</dd>` : `<dt>Homes</dt><dd>${fmt(t.homes)}${kinds.length ? `<small>${kinds.join(', ')}</small>` : ''}</dd>
       <dt>Residents</dt><dd>about ${fmt(Math.round(t.people / 10) * 10)}</dd>
       ${t.jobs ? `<dt>Jobs</dt><dd>${fmt(t.jobs)} in shops</dd>` : ''}
-      <dt>Parking</dt><dd>${fmt(t.cars)} car${t.cars === 1 ? '' : 's'}${t.levels ? ` (${t.levels} level${t.levels > 1 ? 's' : ''} underground)` : ''}, ${fmt(t.bikes)} bike${t.bikes === 1 ? '' : 's'}</dd>
+      <dt>Parking</dt><dd>${fmt(t.cars)} car${t.cars === 1 ? '' : 's'}${t.levels ? ` (${t.levels} level${t.levels > 1 ? 's' : ''} underground)` : ''}, ${fmt(t.bikes)} bike${t.bikes === 1 ? '' : 's'}</dd>`}
       ${v.lot ? `<dt>Site</dt><dd>a parking lot<small>${fmt(v.lot.spaces)} parking spaces gone</small></dd>` : ''}
       <dt>Displaces</dt><dd${v.under?.standing ? ' class="neg"' : ''}>${!v.under ? 'counting…' : v.under.lost ? 'not known<small>the simulation did not answer: reload the page with Ctrl+Shift+R</small>' : !(v.under.res || v.under.jobs) ? 'nobody: no homes or jobs here'
-        : `${[v.under.res && `${fmt(v.under.res)} residents`, v.under.jobs && `${fmt(v.under.jobs)} jobs`].filter(Boolean).join(', ')}<small>${v.under.standing ? `Community standing −${v.under.standing}; ` : ''}they move nearby, residents first in line for its homes</small>`}</dd>
+        : `${[v.under.res && `${fmt(v.under.res)} residents`, v.under.jobs && `${fmt(v.under.jobs)} jobs`].filter(Boolean).join(', ')}<small>${v.under.standing ? `Community standing −${v.under.standing}; ` : ''}they move nearby${v.offices ? '' : ', residents first in line for its homes'}</small>`}</dd>
       <dt>Cost</dt><dd>${v.money(t.cost)}${v.own ? '' : `<small>suggested: ${v.money(t.budget)}</small>`}</dd>
       <dt>${v.own ? 'You pay' : 'Your share'}</dt><dd><b>${v.money(t.share)}</b> as work starts${v.own ? `<small>${v.payPct}% of the cost: no developer pays in</small>` : ''}</dd>
       <dt>Approval</dt><dd${t.approvalDays ? ' class="neg"' : ''}>${t.approvalDays ? `${t.approvalDays} days before work starts<small>Community standing −${t.standing}</small>` : 'None needed'}</dd>
       <dt>Build</dt><dd>${t.buildDays} days</dd>
-      <dt>Your rent when full</dt><dd>${v.money(t.rentYear)} a year${v.own ? '<small>public housing: lower rents, all yours</small>' : ''}</dd>
+      <dt>Your rent when full</dt><dd>${v.money(t.rentYear)} a year${v.own ? `<small>${v.offices ? '' : 'public housing: lower rents, '}all yours</small>` : ''}</dd>
     </dl>${v.clash ? `<p class="note neg">Its lot overlaps ${esc(v.clash)}: move or shrink it.</p>` : ''}${v.canAfford ? '' : `<p class="note neg">Not enough money (with credit) for ${v.own ? 'it' : 'your share'}.</p>`}`;
   };
   const opt = (key, val, label, on2) => `<button data-${key}="${val}" aria-pressed="${on2}">${esc(label)}</button>`;
@@ -323,14 +323,14 @@ export function showDesign(panel, v, on) {
     <div class="section">Lot</div>
     <div class="dz-opts"><button data-whole aria-pressed="${v.whole}">Whole block</button></div>
     ${partEditor}
-    <div class="section">Homes</div>
+    ${v.offices ? '' : `<div class="section">Homes</div>
     <div class="dz-mix">${Object.entries(v.mix).map(([k, w]) => `<span>${esc(v.unitLabels[k])}</span>
       <button data-mix="${k}" data-d="-10" aria-label="Fewer">−</button><b>${v.mixPct[k]}%</b><button data-mix="${k}" data-d="10" aria-label="More">+</button>`).join('')}</div>
     <div class="section">Parking <small>spaces a home</small></div>
     <label class="dz-num wide"><span>Cars</span><b class="dz-car">${v.car.toFixed(1)}</b></label>
     <input type="range" class="dz-range" data-park="car" min="0" max="1.5" step="0.1" value="${v.car}" aria-label="Car spaces a home">
     <label class="dz-num wide"><span>Bikes</span><b class="dz-bike">${v.bike.toFixed(1)}</b></label>
-    <input type="range" class="dz-range" data-park="bike" min="0" max="2" step="0.1" value="${v.bike}" aria-label="Bike spaces a home">
+    <input type="range" class="dz-range" data-park="bike" min="0" max="2" step="0.1" value="${v.bike}" aria-label="Bike spaces a home">`}
     <div class="dz-stats">${stats(v)}</div>
     <div class="actions">
       <button data-act="place" class="primary"${v.canAfford && !v.clash && v.parts.length ? '' : ' disabled'}>Build it</button>

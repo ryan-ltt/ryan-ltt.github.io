@@ -209,7 +209,7 @@ export class Developments {
     buildDays, source = null, contract = null, partner = null, seed, infill = false, custom, approval = false, lot = null, spaces, fee, cost, site }) {
     const id = `D${this.next++}`;
     const { frame, zone, setting, brief, massing } = await this.plan({ lon, lat, use, form, towers, budget, homes, jobs, seats, spaces, seed: seed ?? id, custom, site });
-    if (custom) use = massing.use; // homes, or homes over shops if any part has them
+    if (custom) use = massing.use; // homes, homes over shops if any part has them, or offices
     const u = USES[use];
     // People per home: the zone's own ratio (Toronto's is about 2.2), or the design's mix of homes.
     const z = this.zones;
@@ -231,7 +231,7 @@ export class Developments {
     return d;
   }
 
-  // A day's rent from your partnership shares (DEVS.partner) and public housing (DEVS.public, its own yield):
+  // A day's rent from your partnership shares (DEVS.partner) and your own buildings (DEVS.public and DEVS.offices, their own yields):
   // share × yield × cost × occupancy, a 28th of a year.
   rentDay(yieldPerYear) {
     let total = 0;
