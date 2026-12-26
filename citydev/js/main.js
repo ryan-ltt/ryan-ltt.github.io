@@ -67,7 +67,7 @@ import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, DISPLACE, RAIL } from './game/contractdata.js';
 import { buildOnCleared, infillWeek } from './game/infill.js';
 import { asBuiltTrack, atM, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, DEFAULT_MODEL, MODELS, newLine, pathTo, railDefs, shortPlatforms, withExts, withModel, withInfill, RailService, tphOf, trackLimit, TRAINS,
-  SURFACE_LIMIT, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
+  SURFACE_LIMIT, openAdded, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
 import { SERVICE_PERIODS } from './sim/transit.js';
 import { K as PER_AGENT } from './sim/population.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
@@ -488,6 +488,8 @@ async function boot() {
     const line = r.p.kind === 'change' ? r.p.line : r.p.extend ? r.p.extend.line : r.p.id;
     return { id, name: (r.s ?? r.add).name, lon: at.lon, lat: at.lat, lines: [line], p: r.p };
   };
+  // A station you built, closed by a finished change: off the map (a city one stays, crossed out), until one reopens it.
+  const removed = (id) => !stationsById[id] && Object.values(railService.lines).some((st) => st.closed.includes(id));
   // The stations a plan adds (built or not).
   const stationIdsOf = (p) => (p.kind === 'street' ? [] : p.kind === 'change' ? (partOf(p, 'stations')?.add ?? []).map((_, i) => `${p.id}s${i}`)
     : evalOf(p).stations.map((s, k) => (s.terminal ? null : `${p.id}:${k}`)).filter(Boolean));
@@ -501,7 +503,7 @@ async function boot() {
     const cityKept = !!stationsById[canonOf(id)];
     const near = (b) => Math.hypot((b.lon - a.lon) * 80470, (b.lat - a.lat) * 111130) <= JOIN_M;
     const all = [...rail.stations.map((s) => s.id), ...plans.plans.flatMap(stationIdsOf)];
-    return all.map(stationInfo).filter((b) => b && !group.includes(b.id) && !b.lines.some((l) => lines.has(l))
+    return all.map(stationInfo).filter((b) => b && !removed(b.id) && !group.includes(b.id) && !b.lines.some((l) => lines.has(l))
       && !(cityKept && stationsById[canonOf(b.id)]) && near(b))
       .filter((b, i, xs) => xs.findIndex((x) => canonOf(x.id) === canonOf(b.id)) === i);
   };
@@ -1892,7 +1894,10 @@ async function boot() {
   setWatchedStreets(() => (contracts?.held ?? []).flatMap((c) => (c.ways ?? []).map((w) => w >> 1)));
   setGoneStreets(isCleared);
   const drawPlans = (opts = {}) => {
-    setPlans(map, railPlans().map((plan) => ({ plan, ev: evalOf(plan) })), opts);
+    setPlans(map, railPlans().map((plan) => {
+      const ev = evalOf(plan);
+      return { plan, ev: railService.lines[plan.id]?.closed.length ? { ...ev, stations: ev.stations.filter((_, k) => !removed(`${plan.id}:${k}`)) } : ev };
+    }), opts);
     drawStreets(opts.selected ?? null);
   };
   const placeReplies = new Map();
@@ -2551,7 +2556,7 @@ async function boot() {
         const [a, b] = [stations[i], stations[i + 1]];
         return a.t + (b.t - a.t) * Math.max(0, Math.min(1, (m - a.m) / (b.m - a.m || 1)));
       };
-      const added = st.added.map((a) => ({ id: a.id, name: a.name, lon: a.lon, lat: a.lat, m: a.m / k }))
+      const added = openAdded(st).map((a) => ({ id: a.id, name: a.name, lon: a.lon, lat: a.lat, m: a.m / k }))
         .filter((a) => a.m > stations[0].m && a.m < stations.at(-1).m).map((a) => ({ ...a, t: tAt(a.m) }));
       stations = [...stations.filter((s) => s.id === p.extend.station || !st.closed.includes(s.id)), ...added].sort((a, b) => a.m - b.m);
     }
@@ -2611,8 +2616,8 @@ async function boot() {
     const st = railService.lines[id];
     const built = asBuiltTrack(track.lines[id], st);
     const stops = line.services[0].stops.filter(([s]) => !st?.closed.includes(s)).map(([s, m]) => [s, m]);
-    const stopDefs = (st?.added ?? []).map((a) => ({ id: a.id, name: a.name, lon: a.lon, lat: a.lat }));
-    for (const a of st?.added ?? []) stops.push([a.id, Math.round(a.m)]);
+    const stopDefs = openAdded(st).map((a) => ({ id: a.id, name: a.name, lon: a.lon, lat: a.lat }));
+    for (const a of openAdded(st)) stops.push([a.id, Math.round(a.m)]);
     stops.sort((x, y) => x[1] - y[1]);
     const run = { mode: 'regional', vehicle: line.vehicle, path: line.services[0].path, stops, stopDefs, offset: 0, built };
     const cap = trackLimit('regional', built);
@@ -3081,6 +3086,8 @@ async function boot() {
           for (const pe of ev.parts ?? []) for (const sid of pe.raised ?? []) railService.high[sid] = true;
           railService.save();
           trackChanged();
+          for (const sid of partOf(p, 'stations')?.close ?? []) if (removed(sid) && groupOf(sid).length > 1) separate(sid); // (its interchange goes on without it)
+          if (!building()) drawPlans(selected ? { selected } : {});
           contracts.note(`${titleOf(p)} is finished and in service${ev.closedRuns?.length ? ': the line runs through again' : ''}.${was?.owned ? ` Its ${was.owned} old trains are in storage.` : ''}`);
         } else if (p.kind === 'street') {
           // The street joins the graph with the joins it has today (worked out afresh, with the city's streets

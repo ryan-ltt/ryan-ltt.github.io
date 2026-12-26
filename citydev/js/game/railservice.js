@@ -151,6 +151,9 @@ export function asBuiltTrack(arr, st) {
   return out;
 }
 
+// The stations finished changes added to a line that are open (a later change can close one).
+export const openAdded = (st) => (st?.added ?? []).filter((a) => !st.closed.includes(a.id));
+
 // Trains an hour the track allows: the tightest stretch.
 export function trackLimit(mode, stretches, driverless = false) {
   let cap = Infinity;
@@ -179,7 +182,7 @@ export function cityLine(line, arr, st, exts = []) {
   const cruise = MODE[line.mode].cruiseKmh;
   let stops = sv.stops.filter(([id]) => !st?.closed.includes(id)).map(([id, m]) => [id, m]);
   const stopDefs = [];
-  for (const a of st?.added ?? []) {
+  for (const a of openAdded(st)) {
     stops.push([a.id, Math.round(a.m)]);
     stopDefs.push({ id: a.id, name: a.name, lon: a.lon, lat: a.lat });
   }
@@ -268,7 +271,7 @@ export function withInfill(run, st) {
     while (k < M.length - 2 && M[k + 1] < m) k++;
     return T[k] + (T[k + 1] - T[k]) * Math.max(0, Math.min(1, (m - M[k]) / (M[k + 1] - M[k] || 1)));
   };
-  const added = st.added.filter((a) => a.m > M[0] && a.m < M.at(-1)); // within the part open
+  const added = openAdded(st).filter((a) => a.m > M[0] && a.m < M.at(-1)); // within the part open
   const stops = [...run.stops.filter(([id]) => !st.closed.includes(id)), ...added.map((a) => [a.id, Math.round(a.m)])]
     .sort((a, b) => a[1] - b[1]);
   return { ...run, stops, legMin: stops.slice(1).map(([, m], k) => tAt(m) - tAt(stops[k][1])),
