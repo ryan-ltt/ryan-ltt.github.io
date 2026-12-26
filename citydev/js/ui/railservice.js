@@ -32,11 +32,13 @@ export function timetableSection(panel, info, on) {
       ${SERVICE_PERIODS.map((P, p) => `<tr><th>${P.label}</th>${KINDS.map((k) => `<td><select data-kind="${k}" data-p="${p}"
         aria-label="${KIND_LABEL[k]} ${P.label}">${opts(info.headways[k][p], k, p)}</select></td>`).join('')}</tr>`).join('')}
     </tbody></table>
-    ${info.go ? `<div class="note">The fewest minutes between trains you want; “${info.go}” is Metrolinx's own timetable, at its busiest
-      in that period (“No ${info.go}”: none run then). Where Metrolinx's runs more often it stays; Metrolinx track, shared with freight, takes ${info.cap} trains an hour (every ${+minH.toFixed(1)} min).</div>
-    <div class="note">Metrolinx supplies the trains; you pay for each train-hour inside the city, like the line's others (a run is
-      about ${Math.round(info.cityMin)} min of it).${info.extraTrips ? ` Yours: ${Math.round(info.extraTrips)} more trips a weekday, about ${money(info.weekdayCost)} a weekday in the books.` : ''}</div>
-    <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Metrolinx’s timetable</button>' : ''}</div>`
+    ${info.go ? `<div class="note" title="Its busiest in that period (“No ${info.go}”: none run then). The track is shared with freight">“${info.go}” is Metrolinx's own timetable; where it runs more often than yours, it stays. The track takes ${info.cap} trains an hour (every ${+minH.toFixed(1)} min).</div>
+    ${info.own ? `<div class="note${short ? ' warn' : ''}">Trains: needs ${info.need.max} at the busiest time, owns ${info.owned}${info.onOrder ? `, ${info.onOrder} on order` : ''}.
+      ${short ? 'Short of trains, it runs less often.' : ''}</div>` : ''}
+    <div class="note">${info.own ? 'You' : 'Metrolinx supplies the trains; you'} pay for each train-hour inside the city (a run is about ${Math.round(info.cityMin)} min of it).${info.extraTrips ? ` Yours: ${Math.round(info.extraTrips)} more trips a weekday, about ${money(info.weekdayCost)} a weekday in the books.` : ''}</div>
+    <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Metrolinx’s timetable</button>' : ''}
+      ${info.own ? `<button data-act="trains"${short ? ' class="primary"' : ''}>Order trains</button>` : ''}</div>
+    ${modelsHtml(info, on)}`
     : `<div class="note">Minutes between ${info.surface ? 'vehicles' : 'trains'}. ${info.surface ? `On the street it can run ${info.cap} an hour (every ${+minH.toFixed(1)} min)`
       : `The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.street ? `, held by ${info.street.km.toFixed(1)} km at street level${info.street.at ? ` (${info.street.at})` : ''}` : info.cap < 40 ? '; four tracks the whole way allow twice as many' : ''}`}.
       ${info.custom ? '' : 'This is today’s service.'} End to end about ${Math.round(info.need.runMin)} min.</div>
@@ -70,9 +72,9 @@ function modelsHtml({ switching: w, cap, surface }, on) {
   if (w) return `${head}<div class="note">${M.name} arrive in ${w.days} day${w.days > 1 ? 's' : ''}: ${M.capacity.toLocaleString('en-CA')} riders each.</div>`;
   if (!on.choices?.length) return '';
   return `${head}${on.choices.map((c) => `<div class="fleet-row">
-    <div><b>${c.m.name}</b><span class="soft">${c.m.capacity.toLocaleString('en-CA')} riders${c.cap !== cap ? ` · up to ${every(c.cap)}` : ''} · $${c.m.hourly.toLocaleString('en-CA')}/h each</span></div>
+    <div><b>${c.m.name}</b><span class="soft">${c.m.capacity.toLocaleString('en-CA')} riders${c.cap !== cap ? ` · up to ${every(c.cap)}` : ''}${c.m.quick ? ` · ${Math.round((1 - c.m.quick) * 100)}% quicker` : ''} · $${c.m.hourly.toLocaleString('en-CA')}/h each</span></div>
     <div class="fleet-buy"><button data-switch="${c.code}"${c.wait || c.cost > on.available() ? ' disabled' : ''}
-      title="${c.title ?? (c.up ? `More cars for all ${c.n} trains` : `${c.n} trains${c.stored ? `, ${c.stored} from storage` : ''}; the old ones go into storage`)}. ${c.days} days">${c.cost ? money(c.cost) : 'Move here'}</button></div>
+      title="${c.title ?? (c.up ? `More cars for all ${c.n} trains` : `${c.n} trains${c.stored ? `, ${c.stored} from storage` : ''}; the old ones go into storage`)}. ${c.days} days">${c.cost ? money(c.cost) : c.back ? 'Switch back' : 'Move here'}</button></div>
     ${c.wait ? `<div class="soft wait">${c.wait}</div>` : ''}</div>`).join('')}`;
 }
 

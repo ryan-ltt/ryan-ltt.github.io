@@ -67,7 +67,7 @@ export function showLine(panel, line, stationCount, onClose) {
       <dt>Vehicle</dt><dd>${esc(line.vehicle.label)}</dd>
       <dt>Capacity</dt><dd>${line.vehicle.capacity ? fmt(line.vehicle.capacity) + ' riders' : '—'}</dd>
       <dt>AM peak</dt><dd>${amPeak ? `${amPeak} trips/h · every ${headway < 10 ? headway.toFixed(1) : Math.round(headway)} min` : 'no service'}</dd>
-      <dt>Peak capacity</dt><dd>${fmt(peakCap)} riders/h</dd>
+      <dt>Peak capacity</dt><dd>${fmt(Math.round(peakCap))} riders/h</dd>
       ${stationCount ? `<dt>Stations in service</dt><dd>${stationCount}</dd>` : ''}
     </dl>
     <div class="chart-label">Weekday trips per hour, one direction</div>

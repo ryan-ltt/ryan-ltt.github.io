@@ -67,8 +67,8 @@ import { constructionSection, progressOf, projectItem } from './ui/projects.js';
 import { ARCS, DEVS, DISPLACE, RAIL } from './game/contractdata.js';
 import { buildOnCleared, infillWeek } from './game/infill.js';
 import { asBuiltTrack, atM, cityLine, cumOf, goTph, headwaysOf, NEW_LINE_HEADWAYS, DEFAULT_MODEL, MODELS, newLine, pathTo, railDefs, shortPlatforms, withExts, withModel, withInfill, RailService, tphOf, trackLimit, TRAINS,
-  SURFACE_LIMIT, openAdded, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
-import { SERVICE_PERIODS } from './sim/transit.js';
+  SURFACE_LIMIT, UP_PLATFORM, openAdded, trainScale, trainsNeeded, KINDS, sliceM } from './game/railservice.js';
+import { MODE, SERVICE_PERIODS } from './sim/transit.js';
 import { K as PER_AGENT } from './sim/population.js';
 import { timetableSection, trainsHtml } from './ui/railservice.js';
 import { Team } from './game/team.js';
@@ -368,12 +368,12 @@ async function boot() {
     highlightLine(map, id);
     lineTable.select(id);
     const now = track.lines[id] ? serviceOf(id) : null; // (its trains and timetable as they are, not as it came)
-    const trips = now && !now.go ? tphOf(now.native, now.custom, now.cap, now.scale).weekday : null;
+    const trips = now && (now.go ? goTph : tphOf)(now.native, now.custom, now.cap, now.scale).weekday;
     const car = line.mode === 'streetcar' ? serviceOf(id) : null; // (a streetcar line's cars and timetable as they are)
     const carTrips = car && (car.managed || car.vehicle !== line.vehicle) 
       ? (car.managed ? tphOf(car.native, car.custom, car.cap, car.scale).weekday : line.weekdayTripsPerHour) : null;
     showLine(panel, carTrips ? { ...line, vehicle: car.vehicle, weekdayTripsPerHour: carTrips, weekdayCapacityPerHour: carTrips.map((t) => t * car.vehicle.capacity) } : trips ? { ...line, vehicle: now.run.vehicle, weekdayTripsPerHour: trips, weekdayCapacityPerHour: trips.map((t) => t * now.run.vehicle.capacity) } : line,
-      trips ? now.run.stops.length : stationCount[id], clear);
+      trips ? now.run.stops.filter(([sid]) => !String(sid).includes(':out')).length : stationCount[id], clear);
     addWhereLeft(id);
     // A subway or LRT line: the track it runs on, and Extend (Build → Extend, this line picked).
     const stretches = track.lines[id] && stretchesFor(id);
@@ -750,7 +750,7 @@ async function boot() {
   // area is the zones round them; the distance is what counts.
   const goFrequent = (ids) => {
     const P = DEVS.public;
-    const byLine = ids.map((id) => { const s = serviceOf(id); return s?.go ? goTph(s.native, s.custom, s.cap).weekday : linesById[id]?.tripsPerHour?.weekday ?? []; });
+    const byLine = ids.map((id) => { const s = serviceOf(id); return s?.go ? goTph(s.native, s.custom, s.cap, s.scale).weekday : linesById[id]?.tripsPerHour?.weekday ?? []; });
     for (let h = P.goHours[0]; h < P.goHours[1]; h++) if (byLine.reduce((t, w) => t + (w[h] ?? 0), 0) < P.goTph) return false;
     return true;
   };
@@ -2619,17 +2619,26 @@ async function boot() {
     const stopDefs = openAdded(st).map((a) => ({ id: a.id, name: a.name, lon: a.lon, lat: a.lat }));
     for (const a of openAdded(st)) stops.push([a.id, Math.round(a.m)]);
     stops.sort((x, y) => x[1] - y[1]);
-    const run = { mode: 'regional', vehicle: line.vehicle, path: line.services[0].path, stops, stopDefs, offset: 0, built };
+    const run = { mode: 'regional', path: line.services[0].path, stops, stopDefs, offset: 0, built,
+      legMin: stops.slice(1).map(([, m], k) => ((m - stops[k][1]) / 1000 / MODE.regional.cruiseKmh) * 60) };
     const cap = trackLimit('regional', built);
     const custom = railService.timetables[id] ?? null;
+    // On trains of yours it needs enough of them for the whole timetable, like any line; Metrolinx's come with it.
+    const code = railService.codeOf(id, line.vehicle, 'regional');
+    const own = code !== line.vehicle.code;
+    const needFor = (c) => trainsNeeded(withModel(run, c), goTph(line.tripsPerHour, custom, cap));
+    const owned = railService.owned(id, 'regional');
+    const need = own ? needFor(code) : { max: 0 };
+    const scale = own ? trainScale(need, owned) : null;
     const zero = Object.fromEntries(KINDS.map((k) => [k, SERVICE_PERIODS.map(() => 0)]));
-    const t = goTph(line.tripsPerHour, custom, cap);
-    const extraTrips = custom ? t.weekday.reduce((a, x, h) => a + x - (line.tripsPerHour.weekday[h] ?? 0), 0) * 2 : 0;
+    const t = goTph(line.tripsPerHour, custom, cap, scale);
+    const extraTrips = custom && !scale ? t.weekday.reduce((a, x, h) => a + x - (line.tripsPerHour.weekday[h] ?? 0), 0) * 2 : 0;
     const cityMin = cityMinOf(line);
-    return { id, run, cap, custom, headways: custom ?? zero, native: line.tripsPerHour, need: { max: 0, runMin: cityMin }, owned: 0, onOrder: 0,
-      scale: null, mode: 'regional', name: line.name, colour: line.colour, chip: chip(line), go: line.id === 'UP' ? 'UP' : 'GO', cityMin, extraTrips,
-      weekdayCost: extraTrips * (cityMin / 60) * (line.id === 'UP' ? ECONOMY.hourly.UP : ECONOMY.hourly.regional) * ECONOMY.bookScale,
-      managed: !!custom || stopDefs.length > 0 || !!st?.closed.length };
+    return { id, run: withModel(run, code), code, own, train: MODELS[railService.switching[id]?.code ?? code], switching: railService.switching[id], needFor,
+      cap, custom, headways: custom ?? zero, native: line.tripsPerHour, need, owned, onOrder: railService.onOrder(id, 'regional'),
+      scale, mode: 'regional', name: line.name, colour: line.colour, chip: chip(line), go: line.id === 'UP' ? 'UP' : 'GO', cityMin, extraTrips,
+      weekdayCost: extraTrips * (cityMin / 60) * MODELS[code].hourly * ECONOMY.bookScale,
+      managed: own || !!custom || stopDefs.length > 0 || !!st?.closed.length };
   };
   // Everything about how a subway or LRT line runs now (a city line's id, or a new line's plan id), or null.
   // Where a line runs at street level, which holds it to fewer trains an hour: {km, at: the stretch, if it is only one}.
@@ -2696,6 +2705,26 @@ async function boot() {
     return [{ code, m, n, cost: n * m.price, days: n ? TRAINS.leadDays : TRAINS.moveDays, cap: s.cap, wait: '',
       title: `${n ? `${n} streetcars` : 'From the fleet you have'}; the other lines can use its ${TRAINS[s.mode].name}` }];
   };
+  // The trains a GO line or UP Express could change to: new ones, yours in storage, or back to Metrolinx's (free; yours go into
+  // storage). UP Express's platforms fit 3 cars: the first longer trains pay for longer ones (platforms: the stations).
+  const goChoices = (s) => {
+    if (s.switching) return [];
+    const line = linesById[s.id];
+    const came = line.vehicle.code;
+    return Object.entries(MODELS).filter(([code, m]) => m.fits === s.go && code !== s.code
+      && (code === came || railService.stored[code] || (m.sold && (m.quick || m.capacity > MODELS[s.code].capacity)))).map(([code, m]) => {
+      const back = code === came;
+      const n = back ? 0 : Math.max(1, s.needFor(code).max);
+      const q = railService.quote(code, n);
+      const st = railService.lines[s.id];
+      const platforms = s.go === 'UP' && m.lengthM > MODELS[came].lengthM
+        ? line.services[0].stops.map(([sid]) => sid).filter((sid) => !st?.platforms.includes(sid) && !st?.closed.includes(sid)) : [];
+      return { code, m, back, n, platforms, cost: q.cost + platforms.length * UP_PLATFORM, days: q.days, cap: s.cap, wait: '',
+        title: back ? 'Metrolinx’s own trains; yours go into storage'
+          : `${n} trains${q.stored ? `, ${q.stored} from storage` : ''}${platforms.length ? `, and longer platforms at ${platforms.length} stations` : ''}; ${s.own ? 'the old ones go into storage' : 'Metrolinx takes its own back'}` };
+    });
+  };
+  const choicesOf = (s) => (s.go ? goChoices : s.surface ? surfaceChoices : modelChoices)(s);
   // The models a line could change to: [{code, m, up (its own trains with more cars), n, stored, cost, days, wait: what it needs first}].
   const modelChoices = (s) => {
     if (s.switching) return [];
@@ -2751,14 +2780,14 @@ async function boot() {
         continue;
       }
       finance.modeOf[id] = s.mode;
-      finance.runOf[id] = s.go ? 1 : MODELS[s.code].hourly / ECONOMY.hourly[s.mode];
+      finance.runOf[id] = MODELS[s.code].hourly / ECONOMY.hourly[s.go === 'UP' ? 'UP' : s.mode];
       const ks = shut.get(id) ?? [];
       for (const d of s.run.stopDefs) { upkeep += ECONOMY.stationYear[s.mode]; extra.push({ ...d, lines: [id], mode: s.mode }); }
       if (!s.managed && !ks.length) continue;
       if (linesById[id]) suspend.push(id);
       const st = linesById[id] && ks.length ? stretchesFor(id) : null;
       const ranges = st ? ks.map((k) => [st[k].m0 + s.run.offset, st[k].m1 + s.run.offset]) : [];
-      const tph_ = s.go ? goTph(s.native, s.custom, s.cap) : tphOf(s.native, s.custom ?? (s.native ? null : s.headways), s.cap, s.scale);
+      const tph_ = s.go ? goTph(s.native, s.custom, s.cap, s.scale) : tphOf(s.native, s.custom ?? (s.native ? null : s.headways), s.cap, s.scale);
       lines.push(...railDefs(id, s.name, s.colour, s.run, tph_, ranges));
     }
     // Joined stations: one stop, the interchange's (its id, name and place).
@@ -2801,10 +2830,11 @@ async function boot() {
       set: (h) => { railService.timetables[id] = h; railService.save(); applyNetwork(); redraw(); },
       reset: linesById[id] ? () => { delete railService.timetables[id]; railService.save(); applyNetwork(); redraw(); } : null,
       finance: () => { setTab('finance'); setFinanceSub('fleet'); },
-      choices: s.go ? [] : s.surface ? surfaceChoices(s) : modelChoices(s),
+      choices: choicesOf(s),
       switchTo: (code) => {
-        const L = (s.surface ? surfaceChoices : modelChoices)(serviceOf(id)).find((x) => x.code === code);
+        const L = choicesOf(serviceOf(id)).find((x) => x.code === code);
         if (!L || L.wait || (L.cost > 0 && !finance.buyTrains(L.cost))) return;
+        if (L.platforms?.length) railService.st(id).platforms.push(...L.platforms);
         if (s.surface) railService.switchSurface(id, code, L.n);
         else railService.switchTo(id, code, L.n, L.up);
         contracts.note(`${L.m.name} ${L.cost ? 'ordered for' : 'are moving to'} ${s.name}: they arrive in ${L.days} days.`);
@@ -2820,7 +2850,7 @@ async function boot() {
     const rows = [];
     const pools = new Set();
     for (const s of railIds().map(serviceOf)) {
-      if (!s || s.go) continue;
+      if (!s || (s.go && (!s.own || MODELS[s.switching?.code ?? s.code].price === 0))) continue; // (Metrolinx's trains)
       if (!s.surface) { rows.push({ id: s.id, chip: s.chip, name: s.name, mode: s.mode, train: s.train, cost: (n) => railService.quote(s.switching?.code ?? s.code, n).cost, owned: s.owned, onOrder: s.onOrder, need: s.need.max }); continue; }
       if (pools.has(s.mode)) continue;
       pools.add(s.mode);
@@ -2859,7 +2889,7 @@ async function boot() {
   const trainsWord = (t, n) => (n > 1 ? t.label.replace(' (older fleet)', '').replace(/(train|vehicle|streetcar|bus)$/, (w) => (w === 'bus' ? 'buses' : `${w}s`)) : t.label.replace(' (older fleet)', ''));
   const orderTrains = (id, mode, n) => {
     let code = null;
-    if (mode === 'subway' || mode === 'lrt') {
+    if (mode === 'subway' || mode === 'lrt' || mode === 'regional') {
       const s = serviceOf(id);
       code = s?.mode === mode ? s.switching?.code ?? s.code : railService.codeOf(id, null, mode); // (not open, or being converted)
     }

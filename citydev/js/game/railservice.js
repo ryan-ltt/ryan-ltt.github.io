@@ -39,7 +39,16 @@ export const MODELS = {
   LRV48: { mode: 'lrt', name: '48 m trains', label: '48 m LRT vehicle', capacity: 174, price: 10e6, hourly: 700, lengthM: 48, longer: 'LRV96', extra: 10e6 },
   LRV96: { mode: 'lrt', name: 'Coupled pairs', label: '96 m LRT train', capacity: 348, price: 20e6, hourly: 1050, lengthM: 96 },
   LMT: { mode: 'lrt', name: 'Driverless light metro trains', label: 'light metro train', capacity: 672, price: 20e6, hourly: 800, lengthM: 85, sold: true, driverless: true, high: true },
+  // GO lines' and UP Express's trains (fits). The first of each are Metrolinx's own, which cost nothing; quick: × the time between stations.
+  GO_T8: { mode: 'regional', fits: 'GO', name: '8-car trains', label: '8-car bilevel train', capacity: 1296, price: 0, hourly: 3000, lengthM: 226 },
+  GO_T10: { mode: 'regional', fits: 'GO', name: '10-car trains', label: '10-car bilevel train', capacity: 1620, price: 0, hourly: 3000, lengthM: 278 },
+  GO_T12: { mode: 'regional', fits: 'GO', name: '12-car trains', label: '12-car bilevel train', capacity: 1944, price: 55e6, hourly: 3000, lengthM: 330, sold: true },
+  GO_BE: { mode: 'regional', fits: 'GO', name: 'Battery-electric trains', label: '12-car battery-electric train', capacity: 1700, price: 85e6, hourly: 2200, lengthM: 300, sold: true, quick: 0.9 },
+  UP_TRAIN: { mode: 'regional', fits: 'UP', name: '3-car trains', label: '3-car airport train', capacity: 173, price: 0, hourly: 1500, lengthM: 78 },
+  UP6: { mode: 'regional', fits: 'UP', name: '6-car trains', label: '6-car airport train', capacity: 346, price: 36e6, hourly: 2000, lengthM: 156, sold: true },
+  UP_BE: { mode: 'regional', fits: 'UP', name: 'Battery-electric trains', label: '6-car battery-electric train', capacity: 600, price: 60e6, hourly: 1600, lengthM: 156, sold: true, quick: 0.9 },
 };
+export const UP_PLATFORM = 18e6; // a UP Express station's platforms made long enough for 6 cars, with the first such trains
 export const DEFAULT_MODEL = { subway: 'TR6', lrt: 'LFLRV' }; // a new line's, and a converted one's
 const DRIVERLESS_TIME = 0.95; // × the time between stations
 const PLATFORM = { TR4: 100, LRV48: 50 }; // metres, by the train a city line came with; every other takes the longest
@@ -47,7 +56,8 @@ const vehicleOf = (code) => ({ code, label: MODELS[code].label, capacity: MODELS
 // A line's run with the trains it has.
 export function withModel(run, code) {
   const m = MODELS[code];
-  return { ...run, vehicle: vehicleOf(code), ...(m.driverless ? { legMin: run.legMin.map((x) => x * DRIVERLESS_TIME) } : {}), ...(m.high ? { street: null } : {}) };
+  const quick = m.driverless ? DRIVERLESS_TIME : m.quick;
+  return { ...run, vehicle: vehicleOf(code), ...(quick ? { legMin: run.legMin.map((x) => x * quick) } : {}), ...(m.high ? { street: null } : {}) };
 }
 // The stations of a city line whose platforms are too short for a train of lengthM: not lengthened, and not rebuilt since at another
 // grade (new and rebuilt stations are made long enough).
@@ -309,11 +319,15 @@ export function tphOf(native, headways, cap, scale = null) {
 }
 
 // A GO line's trips an hour (feedback after M6): Metrolinx's own, or yours where your timetable runs more often
-// (headways: the fewest minutes between trains you pay for, per period; 0: Metrolinx's only), up to `cap`.
-export function goTph(native, headways, cap) {
+// (headways: the fewest minutes between trains you pay for, per period; 0: Metrolinx's only), up to `cap`; times
+// the share of trains it has, on trains of yours (scale, as tphOf's).
+export function goTph(native, headways, cap, scale = null) {
   const own = tphOf(null, headways, cap);
   const out = {};
-  for (const kind of KINDS) out[kind] = own[kind].map((t, h) => Math.max(native?.[kind]?.[h] ?? 0, t));
+  for (const kind of KINDS) {
+    out[kind] = own[kind].map((t, h) => Math.max(native?.[kind]?.[h] ?? 0, t)
+      * (scale?.[kind]?.[SERVICE_PERIODS.findIndex((P) => h >= P.from && h < P.to)] ?? 1));
+  }
   return out;
 }
 
