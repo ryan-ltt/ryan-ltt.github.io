@@ -80,6 +80,36 @@ export function runsOf(sel) {
 const uniq = (xs) => [...new Set(xs)];
 const outside = (id) => String(id).includes(':out'); // a GO line's stop past the city limits: its stretch ends at the limits
 
+// A change plan's selections and added stations, moved from the line's stretches as they were to those it has now
+// (another change finished, or an extension opened: pieces merge, split and renumber, and metres shift). Stations on
+// both are the fixed points. Each piece selected becomes the piece most of it is on, and every piece at least half
+// covered by the selection is in it.
+export function moveSelection(plan, was, now) {
+  if (was === now) return;
+  const metres = (st) => new Map(st.flatMap((s) => [[s.from, s.m0], [s.to, s.m1]]));
+  const to = metres(now);
+  const pins = [...metres(was)].filter(([id]) => to.has(id)).map(([id, m]) => [m, to.get(id)]).sort((a, b) => a[0] - b[0]);
+  if (pins.length < 2) return;
+  const move = (m) => {
+    let i = 0;
+    while (i < pins.length - 2 && pins[i + 1][0] < m) i++;
+    const [[a, x], [b, y]] = [pins[i], pins[i + 1]];
+    return x + ((m - a) / ((b - a) || 1)) * (y - x);
+  };
+  const units = now.units;
+  for (const c of plan.parts) {
+    const spans = c.sel.filter((u) => was.units[u]).map((u) => [move(was.units[u].m0), move(was.units[u].m1)].sort((a, b) => a - b));
+    const over = (x, [a, b]) => Math.max(0, Math.min(b, x.m1) - Math.max(a, x.m0));
+    const sel = units.filter((x) => spans.reduce((t, s) => t + over(x, s), 0) >= (x.m1 - x.m0) / 2).map((x) => x.u);
+    for (const s of spans) {
+      const most = units.reduce((best, x) => (over(x, s) > over(best, s) ? x : best), units[0]);
+      if (over(most, s) > 0) sel.push(most.u);
+    }
+    c.sel = uniq(sel).sort((a, b) => a - b);
+    for (const a of c.add ?? []) a.m = Math.round(move(a.m));
+  }
+}
+
 // A plan's part of a kind, or undefined.
 export const partOf = (plan, type) => plan.parts.find((x) => x.type === type);
 // A new, empty part.

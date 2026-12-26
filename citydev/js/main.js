@@ -58,7 +58,7 @@ import { CHARGE_HOURS, inRing } from './sim/roads.js';
 import { KNOBS as TRIP_KNOBS, parkingPressure } from './sim/travel.js';
 import { addLaneLayers, curbs, drawLanes, setOwnLanes, setStreetChanges } from './map/lanes.js';
 import { addDeckLayers, setDecks, setDecks3D } from './map/decks.js';
-import { changeTitle, evaluateChange, freshChange, partOf, stretchesOf, tunnels } from './game/railchange.js';
+import { changeTitle, evaluateChange, freshChange, moveSelection, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
 import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStanding, workDay, WORKS } from './game/projects.js';
@@ -2224,6 +2224,7 @@ async function boot() {
       sim?.postMessage({ type: 'place', req, lon, lat, bearing });
     }),
     onSave: (plan) => {
+      moveSelection(plan, changeEditor.stretches, stretchesFor(plan.line)); // (the line may have changed meanwhile)
       plans.upsert(plan);
       planEvals.delete(plan.id);
       listPlans();
@@ -2251,7 +2252,10 @@ async function boot() {
       editor.open({ ...network.fresh(), name: `${line.ref} replacement: ${run.text}`, colour: '#868e96', waypoints }, true);
     },
   });
-  const reopenChange = (plan, isNew) => changeEditor.open(plan, isNew, lineFor(plan.line), stretchesFor(plan.line));
+  const reopenChange = (plan, isNew) => {
+    moveSelection(plan, changeEditor.stretches, stretchesFor(plan.line)); // (as onSave)
+    changeEditor.open(plan, isNew, lineFor(plan.line), stretchesFor(plan.line));
+  };
   const changeList = document.getElementById('change-lines');
   // The city's subway, LRT and GO lines, and lines of yours once built (stations only), each once: an extension of
   // a line of yours is changed as part of it; one of a city line on its own.
@@ -3007,6 +3011,19 @@ async function boot() {
     };
     if (!plans.plans.some(building_)) return teamDay({ any: false, tunnel: false });
     opened = false;
+    // The unfinished changes' lines as they are, for their selections to follow what is built today.
+    const openChanges = () => plans.plans.filter((q) => q.kind === 'change' && !q.project?.built);
+    const trackWas = new Map(openChanges().map((q) => [q.line, stretchesFor(q.line)]));
+    const trackChanged = () => {
+      stretchCache.clear();
+      wholeCache.clear();
+      for (const q of openChanges()) {
+        planEvals.delete(q.id);
+        moveSelection(q, trackWas.get(q.line), stretchesFor(q.line));
+      }
+      for (const id of trackWas.keys()) trackWas.set(id, stretchesFor(id));
+      plans.save();
+    };
     const closedBefore = JSON.stringify([...closures()]);
     const work = workDay(plans.plans, {
       cutsOf,
@@ -3027,11 +3044,7 @@ async function boot() {
         opened = true;
         retireBus(p);
         p.project.builtDay = today; // (its place among a line's stages)
-        if (p.kind !== 'street') { // a line's stretches (and a whole line's pieces) change: worked out again
-          stretchCache.clear();
-          wholeCache.clear();
-          for (const q of plans.plans) if (q.kind === 'change' && q.id !== p.id) planEvals.delete(q.id);
-        }
+        if (p.kind !== 'street' && p.kind !== 'change') trackChanged(); // (an extension: its line's pieces and metres)
         if (p.kind === 'change') {
           // The change takes effect: the line runs on the new track, with its stations; the plan keeps how it was.
           const ev = evalOf(p);
@@ -3041,9 +3054,7 @@ async function boot() {
           if (was) railService.retire(p.line, was.code, was.owned); // (an LRT's trains, once it is a subway)
           for (const pe of ev.parts ?? []) for (const sid of pe.raised ?? []) railService.high[sid] = true;
           railService.save();
-          stretchCache.clear();
-          wholeCache.clear();
-          for (const q of plans.plans) if (q.line === p.line && q.id !== p.id) planEvals.delete(q.id);
+          trackChanged();
           contracts.note(`${titleOf(p)} is finished and in service${ev.closedRuns?.length ? ': the line runs through again' : ''}.${was?.owned ? ` Its ${was.owned} old trains are in storage.` : ''}`);
         } else if (p.kind === 'street') {
           // The street joins the graph with the joins it has today (worked out afresh, with the city's streets
