@@ -13,6 +13,7 @@ const DARK = {
   '#6f9c99': '#5e918d', // water names
   '#ebe2d4': '#2f2b25', // main roads
   '#f1eadf': '#28241f', // other roads
+  '#dccfb2': '#5b523f', // walking paths (paths.js)
   '#f0e9dc': '#2a2621', // buildings, flat
   '#e5dccc': '#36312a', // their edges
   '#f3ede2': '#24211d', // airport

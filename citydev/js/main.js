@@ -58,6 +58,7 @@ import { CHARGE_HOURS, inRing } from './sim/roads.js';
 import { KNOBS as TRIP_KNOBS, parkingPressure } from './sim/travel.js';
 import { addLaneLayers, curbs, drawLanes, setOwnLanes, setStreetChanges } from './map/lanes.js';
 import { addDeckLayers, setDecks, setDecks3D } from './map/decks.js';
+import { addPathLayers } from './map/paths.js';
 import { changeTitle, evaluateChange, freshChange, moveSelection, partOf, stretchesOf, tunnels } from './game/railchange.js';
 import { ChangeEditor, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
@@ -224,6 +225,7 @@ async function boot() {
   window.citydev = { map, rail, zones }; // handy in the console
 
   await new Promise((resolve) => map.on('load', resolve));
+  addPathLayers(map, loadBaseStreets);
   addRemovedLayers(map, firstSymbolLayer(map));
   addLaneLayers(map, firstSymbolLayer(map)); // (under everything of ours)
   map.on('moveend', () => drawLanes(map));
