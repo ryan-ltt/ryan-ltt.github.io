@@ -21,6 +21,26 @@ export function chip(line) {
   return `<span class="chip${isLight(line.colour) ? ' light' : ''}" style="background:${line.colour}">${esc(label)}</span>`;
 }
 
+// A line's number as a field that looks like its chip, for a line of yours: kept on Enter or leaving it, Escape puts
+// it back. onNumber(v) → why it can't be that one, or null.
+export const numberChip = (line) => `<input class="chip number-edit${isLight(line.colour) ? ' light' : ''}" style="background:${line.colour}" value="${esc(line.ref)}" size="3" maxlength="4" aria-label="Line number" title="Renumber">`;
+export function numberField(el, onNumber) {
+  let was = el.value;
+  el.oninput = () => el.setCustomValidity('');
+  el.onkeydown = (e) => {
+    e.stopPropagation(); // (not the map's shortcuts)
+    if (e.key === 'Enter') el.blur();
+    if (e.key === 'Escape') { el.value = was; el.blur(); }
+  };
+  el.onchange = () => {
+    const v = el.value.trim().toUpperCase();
+    const why = !v || v === was ? null : /^[1-9]\d{0,2}[A-Z]?$/.test(v) ? onNumber(v) : 'A number like 7 or 85A';
+    el.value = was = !v || why ? was : v;
+    el.setCustomValidity(why ?? '');
+    if (why) el.reportValidity();
+  };
+}
+
 function hourChart(values, colour) {
   const max = Math.max(...values, 1);
   const w = 100 / values.length;

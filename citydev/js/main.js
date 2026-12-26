@@ -1685,7 +1685,7 @@ async function boot() {
     selected = id;
     lineTable.select(id);
     setBusRoutes(map, network.routes, { selected: id });
-    showBusRoute(panel, r, { onEdit: () => editRoute(id), onClose: clear, fleetNote: fleetNote(r) });
+    showBusRoute(panel, r, { onEdit: () => editRoute(id), onClose: clear, onNumber: (v) => renumber(r, v), fleetNote: fleetNote(r) });
     addWhereLeft(id);
     if (lastStats) updateLineLive(panel, lastStats.lines[id]);
     if (fly) {
@@ -1693,6 +1693,30 @@ async function boot() {
       r.dirs.forEach((d) => d.path.forEach((c) => b.extend(c)));
       map.fitBounds(b, { padding: { top: 90, bottom: 60, left: fitLeft(), right: 60 }, maxZoom: 15, duration: 900 });
     }
+  };
+  // A line of yours (a route or a plan) renumbered in its panel: why not, or null once done. Its number must be free
+  // among the city's lines and yours of its kind. A line's extensions take its number, and the name if they had it.
+  const renumber = (x, v) => {
+    const bus = network.get(x.id) === x;
+    const other = rail.lines.find((l) => l.ref === v) ?? (bus ? network.routes : railPlans().filter((p) => !p.extend)).find((y) => y !== x && y.ref === v);
+    if (other) return `${v} is ${linesById[other.id] ? other.name : bus ? routeName(other) : planName(other)}`;
+    if (bus) {
+      x.ref = v;
+      network.save();
+      applyNetwork();
+    } else {
+      const was = `${planName(x)} extension`;
+      x.ref = v;
+      for (const p of railPlans()) if (p.extend?.line === x.id) { p.ref = v; if (p.name === was) p.name = `${planName(x)} extension`; }
+      ownCache.clear();
+      wholeCache.clear();
+      renameDone(x);
+      drawChangeList();
+    }
+    listRoutes();
+    drawFinance();
+    panel.querySelector('[data-name]').textContent = bus ? routeName(x) : planName(x);
+    return null;
   };
   // A bus stop: the routes calling there (and rail lines, if it is a streetcar stop).
   const selectStop = (id) => {
@@ -1998,7 +2022,7 @@ async function boot() {
       if (p.type === 'bikepark' && p.opened) sim?.postMessage({ type: 'bikeParkUse', id: p.id });
     } else {
       const redraw = () => renderPlanPanel(p);
-      showPlan(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear,
+      showPlan(panel, p, ev, { onEdit: () => editPlan(p.id), onClose: clear, onNumber: (v) => renumber(p, v),
         join: (k) => {
           const id = `${p.id}:${k}`;
           if (groupOf(id).length > 1) return { joined: stationNameOf(id), label: 'Separate', on: () => { separate(id); redraw(); } };

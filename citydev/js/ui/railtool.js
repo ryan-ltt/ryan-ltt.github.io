@@ -9,7 +9,7 @@
 
 import { DRAFT_STATIONS, DRAFT_TRACK, setPlanDraft } from '../map/railplans.js';
 import { evaluatePlan, GRADE_LABEL, GRADES, planName, RAIL_COLOURS, RAIL_MODES } from '../game/railplan.js';
-import { chip } from './panels.js';
+import { chip, numberChip, numberField } from './panels.js';
 import { money } from '../game/finance.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -365,8 +365,8 @@ function distToSeg(p, a, b) {
 
 // The panel for a saved plan (not being edited).
 // onRename(j, name): a new station renamed (plan.stations[j]). join(k): the interchange choice for its k-th station
-// ({joined: name of the interchange or null, label, on}), or null.
-export function showPlan(panel, p, ev, { onEdit, onClose, onRename, join }) {
+// ({joined: name of the interchange or null, label, on}), or null. onNumber(v): the line renumbered (numberField).
+export function showPlan(panel, p, ev, { onEdit, onClose, onRename, onNumber, join }) {
   const M = RAIL_MODES[p.mode];
   const joins = ev.stations.map((s, k) => (s.terminal ? null : join?.(k) ?? null));
   const names = `<ol class="station-list">${ev.stations.map((s, k) => {
@@ -378,7 +378,7 @@ export function showPlan(panel, p, ev, { onEdit, onClose, onRename, join }) {
   }).join('')}</ol>`;
   panel.innerHTML = `
     <button class="close back">Back</button>
-    <h2>${planChip(p)} ${esc(planName(p))}</h2>
+    <h2>${p.extend ? planChip(p) : numberChip(p)} <span data-name>${esc(planName(p))}</span></h2>
     <div class="kind">${M.label} ${p.extend ? 'extension' : 'line'} · plan, not built</div>
     <dl>
       <dt>Length</dt><dd>${km(ev.lengthKm)}</dd>
@@ -390,6 +390,7 @@ export function showPlan(panel, p, ev, { onEdit, onClose, onRename, join }) {
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
   panel.querySelector('[data-act="edit"]').onclick = onEdit;
+  if (!p.extend) numberField(panel.querySelector('.number-edit'), onNumber);
   panel.querySelectorAll('.station-list input').forEach((el) => nameField(el, (name) => onRename?.(Number(el.dataset.j), name)));
   panel.querySelectorAll('.station-list [data-join]').forEach((b) => { b.onclick = () => joins[Number(b.dataset.join)].on(); });
 }

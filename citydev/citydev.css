@@ -396,6 +396,11 @@ kbd {
 }
 .chip.light { color: #2f2a24; } /* dark text on a pale line colour, in both themes */
 
+/* a line of yours: its number, changed in place */
+.number-edit { border: 0; font-family: inherit; width: 42px; field-sizing: content; cursor: text; }
+@supports (field-sizing: content) { .number-edit { width: auto; } }
+.number-edit:hover, .number-edit:focus { outline: 2px solid var(--border-strong); outline-offset: 1px; }
+
 /* ---------- info panel ---------- */
 /* details, in the dock in place of the tab's page; Back (.close) returns to the tab */
 #info[hidden] { display: none; }

@@ -14,7 +14,7 @@ import { DRAFT_CHOICES, DRAFT_PATH, DRAFT_STOPS, setDraft } from '../map/busmap.
 import { HEADWAYS, KINDS, lanesFor, PALETTE, routeName, routeStats, VEHICLES } from '../game/network.js';
 import { midKey } from '../sim/busroutes.js';
 import { PADDING, SERVICE_PERIODS } from '../sim/transit.js';
-import { chip, RELIABILITY } from './panels.js';
+import { chip, numberChip, numberField, RELIABILITY } from './panels.js';
 import { money } from '../game/finance.js';
 
 const PAD_LABEL = { tight: 'Tight', normal: 'Normal', generous: 'Generous' };
@@ -388,13 +388,13 @@ export class RouteEditor {
 }
 
 // The panel for a saved route (not being edited).
-// fleetNote: a line of HTML about the route's buses when it is short of them, or ''.
-export function showBusRoute(panel, r, { onEdit, onClose, fleetNote = '' }) {
+// onNumber(v): renumbered (numberField). fleetNote: a line of HTML about the route's buses when it is short of them, or ''.
+export function showBusRoute(panel, r, { onEdit, onClose, onNumber, fleetNote = '' }) {
   const st = routeStats(r);
   const am = r.headways.weekday[1];
   panel.innerHTML = `
     <button class="close back">Back</button>
-    <h2>${busChip(r)} ${esc(routeName(r))}</h2>
+    <h2>${numberChip(r)} <span data-name>${esc(routeName(r))}</span></h2>
     <div class="kind">Bus route · yours</div>
     <dl>
       <dt>Vehicle</dt><dd>${VEHICLES[r.vehicle].label}</dd>
@@ -417,4 +417,5 @@ export function showBusRoute(panel, r, { onEdit, onClose, fleetNote = '' }) {
   panel.hidden = false;
   panel.querySelector('.close').onclick = onClose;
   panel.querySelector('[data-act="edit"]').onclick = onEdit;
+  numberField(panel.querySelector('.number-edit'), onNumber);
 }

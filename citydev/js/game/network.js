@@ -56,8 +56,10 @@ export class Network {
     const used = new Set([...this.routes.map((r) => Number(r.ref)), ...reserved]);
     let n = FIRST_NUMBER;
     while (used.has(n) || (n >= 500 && n < 600)) n++; // the 500s are the streetcars'
+    let k = n; // (a renumbered route keeps its id)
+    while (this.get(`B${k}`)) k++;
     return {
-      id: `B${n}`, ref: String(n), name: '', colour: PALETTE[this.routes.length % PALETTE.length],
+      id: `B${k}`, ref: String(n), name: '', colour: PALETTE[this.routes.length % PALETTE.length],
       vehicle: 'standard', padding: 'normal', waypoints: [], removed: [], added: [], dirs: [], count: 0,
       headways: structuredClone(DEFAULT_HEADWAYS),
     };
