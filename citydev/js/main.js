@@ -50,7 +50,7 @@ import { entering, PRICING, Pricing } from './game/pricing.js';
 import { ParkingSupply } from './game/parkingsupply.js';
 import { addAreaLayers, AREA_LAYER } from './map/areas.js';
 import { DemolishTool } from './ui/demolishtool.js';
-import { buildingPrice, Demolitions, demolishStanding } from './game/demolish.js';
+import { buildingPrice, Demolitions, demolishStanding, greenLost } from './game/demolish.js';
 import { addDemolishLayers, buildingsAt, drawDemolished } from './map/demolish.js';
 import { AreaTool, priceText } from './ui/areatool.js';
 import { ParkTool, PARKTOOL } from './ui/parktool.js';
@@ -264,7 +264,7 @@ async function boot() {
     wet: lotWet,
     rapidM: (z) => landValue.access?.rapidM[z] ?? Infinity,
     today: () => today,
-    kept: () => demolitions.kept(),
+    kept: (yours) => demolitions.kept(yours),
   });
   developments.onChange = () => drawDevelopments(map, developments.list);
   developments.onChange();
@@ -978,7 +978,14 @@ async function boot() {
         rentYear: own ? m.cost * p.c.own.rentYield : share * DEVS.partner.rentYield },
       under: p.under && { lost: p.under.lost, res: p.under.res, jobs: p.under.jobs, standing: Math.min(DISPLACE.max, Math.round((p.under.res / DISPLACE.perPoint) * 2) / 2) },
       own, payPct: own ? Math.round(p.c.own.pay * 100) : 0, lot: p.lot && { spaces: spacesLost(p.lot.spaces, c.lot) }, money, canAfford: share <= finance.available,
-      clash: developments.clash({ frame: p.site.frame, massing: m })?.name ?? null, m };
+      clash: developments.clash({ frame: p.site.frame, massing: m }, [], true)?.name ?? null, green: greenLost(greenAt({ frame: p.site.frame, massing: m })), m };
+  };
+  // Your green spaces under a lot, and the Community standing building on them costs.
+  const greenAt = (d) => demolitions.greenUnder(lotRing(d).slice(0, -1));
+  const buildOnGreen = (list, d) => {
+    if (!list.length) return;
+    contracts.adjust('community', -greenLost(list), `${d.name} takes green space.`, { dev: d.id });
+    sim?.postMessage({ type: 'demolish', list: demolitions.buildOn(list) });
   };
   const preview = (m) => {
     // (open for days: drawn in its materials, not the gold of a building just finished)
@@ -1295,6 +1302,7 @@ async function boot() {
       return dd < best[1] ? [i, dd] : best;
     }, [0, Infinity])[0]]; // named for the station nearest it
     const m = v.m;
+    const green = greenAt({ frame: f, massing: m });
     if (c.own) {
       const T = c.own;
       const housing = T.use === 'homes';
@@ -1305,6 +1313,7 @@ async function boot() {
       contracts.note(m.approvalDays ? `${d.name}${housing ? ' (public housing)' : ''} is in approval for ${m.approvalDays} days before work starts: ${paid}.`
         : `Work started on ${d.name}${housing ? ', public housing' : ''}: ${paid}.`, housing ? 'community' : 'employers', 0, { dev: d.id });
       if (m.standing) contracts.adjust('community', -m.standing, `Neighbours object to ${d.name}, over what the site allows.`, { dev: d.id });
+      buildOnGreen(green, d);
       showMoney();
       endDevPick();
       selectDev(d.id);
@@ -1319,6 +1328,7 @@ async function boot() {
     contracts.note(m.approvalDays ? `${d.name} is in approval for ${m.approvalDays} days before work starts: ${paid}.`
       : `Work started on ${d.name}: ${paid}.`, 'developers', 0, { dev: d.id });
     if (m.standing) contracts.adjust('community', -m.standing, `Neighbours object to ${d.name}, over what the site allows.`, { dev: d.id });
+    buildOnGreen(green, d);
     showMoney();
     endDevPick();
     selectDev(d.id);
@@ -1593,21 +1603,23 @@ async function boot() {
       const p = await developments.plan({ lon, lat, use: 'parking', form: d.form, spaces: paved ? Math.min(d.spaces, Math.max(20, lot.spaces)) : d.spaces, seed: 'parking' });
       if (p.massing.spaces < 50) return { error: 'No room there for even 50 cars: pick a bigger block' };
       if (p.frame.blocked) return { error: 'Track, water or a highway is in the way there: pick another place' };
-      const clash = developments.clash(p);
+      const clash = developments.clash(p, [], true);
       const under = await new Promise((resolve) => {
         const req = `P${++areaReq}`;
         underReplies.set(req, resolve);
         sim?.postMessage({ type: 'underLot', req, ring: lotRing(p) });
       });
-      return { ...p, lon, lat, lot, spaces: p.massing.spaces, station: d.station, clash: clash?.name ?? null, land: landPrice(p.zone, lotM2(p)),
+      return { ...p, lon, lat, lot, spaces: p.massing.spaces, station: d.station, clash: clash?.name ?? null, green: greenLost(greenAt(p)), land: landPrice(p.zone, lotM2(p)),
         build: paved ? p.massing.spaces * PARKTOOL.convert : p.massing.cost, days: paved ? 2 : PARKTOOL.buildDays[d.form], year: p.massing.spaces * ECONOMY.lotYear[d.form],
         moves: under.pending ? null : [under.res && `${n0(under.res)} residents`, under.jobs && `${n0(under.jobs)} jobs`].filter(Boolean).join(' and ') };
     },
     onBuild: async (d, p) => {
       if (!finance.build(p.land + p.build)) return false;
+      const green = greenAt(p);
       const dev = await developments.add({ name: `${p.station} ${d.form === 'garage' ? 'parking garage' : 'park-and-ride'}`, lon: p.lon, lat: p.lat, use: 'parking', form: d.form, spaces: p.spaces, fee: d.fee,
         seed: 'parking', announceDays: 0, buildDays: p.days, cost: p.land + p.build, source: 'Yours', lot: p.lot && { id: p.lot.id, spaces: p.lot.spaces } });
       contracts.note(`Work started on ${dev.name}: ${n0(dev.spaces)} spaces, ${money(dev.cost)}.`, null, 0, { dev: dev.id });
+      buildOnGreen(green, dev);
       parkTool.close();
       showMoney();
       syncParking();

@@ -172,23 +172,23 @@ export class Developments {
   }
 
   // The development whose lot overlaps this one's (d: {id?, frame, massing}, such as plan() gives), if any; avoid: more
-  // lots to keep off, as rings (hooks.ring).
-  clash(d, avoid = []) {
+  // lots to keep off, as rings (hooks.ring). yours: you may build on your green spaces, developers don't.
+  clash(d, avoid = [], yours = false) {
     const { kx, ky } = this.zones.hex;
     const box = (ring) => ring.filter(([x, y], i) => !i || x !== ring[0][0] || y !== ring[0][1]).map(([lon, lat]) => [(lon - d.frame.lon) * kx, (lat - d.frame.lat) * ky]);
     const A = box(this.hooks.ring(d));
     const overlaps = (B) => overlap(A, B);
     return this.list.find((o) => o.id !== d.id && Math.hypot((o.frame.lon - d.frame.lon) * kx, (o.frame.lat - d.frame.lat) * ky) < 700 && overlaps(box(this.hooks.ring(o))))
-      ?? avoid.find((ring) => overlaps(box(ring))) ?? (this.onKept(this.hooks.ring(d)) ? { name: 'a green space or a demolition' } : this.hooks.wet?.(this.hooks.ring(d)) ? { name: 'water' } : null);
+      ?? avoid.find((ring) => overlaps(box(ring))) ?? (this.onKept(this.hooks.ring(d), yours) ? { name: 'a demolition under way' } : this.hooks.wet?.(this.hooks.ring(d)) ? { name: 'water' } : null);
   }
 
-  // Does a lot reach onto land kept free (hooks.kept: green spaces, and demolitions going on)?
-  onKept(lot) {
+  // Does a lot reach onto land kept free (hooks.kept)?
+  onKept(lot, yours) {
     const L = lot.slice(0, -1);
     const b = boundsOf([L]);
     const pts = [...L];
     for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) { const p = [b.x0 + ((b.x1 - b.x0) * i) / 8, b.y0 + ((b.y1 - b.y0) * j) / 8]; if (inside(p, L)) pts.push(p); }
-    return (this.hooks.kept?.() ?? []).some((ring) => Math.abs(ring[0][0] - L[0][0]) < 0.02 && (pts.some((p) => inside(p, ring)) || ring.some((p) => inside(p, L))));
+    return (this.hooks.kept?.(yours) ?? []).some((ring) => Math.abs(ring[0][0] - L[0][0]) < 0.02 && (pts.some((p) => inside(p, ring)) || ring.some((p) => inside(p, L))));
   }
 
   // A site for a brief (plan's) as near its own as its lot is clear of the others, up to 240 m away; its own if none is. One in

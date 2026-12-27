@@ -76,7 +76,7 @@ export class ParkTool {
     const short = cost > this.hooks.available();
     const stats = !p ? '<span class="soft">Click a site inside the purple area. A click on a parking lot (grey, P) buys it and fits it out, with no paving to do.</span>'
       : `<b>${n0(p.spaces)} spaces</b> near ${p.station}${p.spaces < d.spaces ? ' (all its block has room for)' : ''}${p.lot ? ', on the parking lot there' : ''}<br>
-        <b>${money(cost)}</b>: land ${money(p.land)}, building ${money(p.build)} · ${p.days} days · ${money(p.year)} a year to run${p.moves ? `<br>Clears the homes and workplaces of ${p.moves}, who move nearby` : ''}`;
+        <b>${money(cost)}</b>: land ${money(p.land)}, building ${money(p.build)} · ${p.days} days · ${money(p.year)} a year to run${p.moves ? `<br>Clears the homes and workplaces of ${p.moves}, who move nearby` : ''}${p.green ? `<br>Takes green space: Community standing −${p.green}` : ''}`;
     const err = this.message || (short ? 'Not enough cash and credit for it' : '');
     this.palette.innerHTML = `
       <div class="pal-row">
