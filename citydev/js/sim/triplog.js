@@ -46,11 +46,11 @@ export class TripLog {
     this.n += t.n;
   }
 
-  // The day's rows so far, copied (saved with the game), the log kept.
-  copy() {
+  // The day's rows from row `start` on, copied (saved with the game), the log kept.
+  copy(start = 0) {
     const n = this.n;
-    return { n, from: this.from.slice(0, n), to: this.to.slice(0, n), mode: this.mode.slice(0, n),
-      purpose: this.purpose.slice(0, n), hour: this.hour.slice(0, n), min: this.min.slice(0, n) };
+    return { start, n: n - start, from: this.from.slice(start, n), to: this.to.slice(start, n), mode: this.mode.slice(start, n),
+      purpose: this.purpose.slice(start, n), hour: this.hour.slice(start, n), min: this.min.slice(start, n) };
   }
 
   // The day's rows as their own arrays (to transfer), and a fresh log at the same size.

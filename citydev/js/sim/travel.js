@@ -361,6 +361,8 @@ function runningNow(T, legs) {
   return true;
 }
 
+const PEARSON = 'S083'; // Pearson Airport in rail.json (by id: the player can rename it)
+
 // The fare rider i pays for a transit path: one fare a trip (2-hour transfers), the local fare by the player's
 // policy (fares.js) with any monthly cap; with GO or UP the higher of that and GO's distance fare (One Fare),
 // unless the policy charges trips inside the city the local fare. UP to Pearson has its own fare.
@@ -373,8 +375,8 @@ function fareOf(T, legs, i, metres) {
     if (line.mode === 'regional') regional = true;
     if (line.id === 'UP') {
       const dir = T.net.services[l.v].dirs[l.d];
-      const ends = [dir.stops[l.from], dir.stops[l.to]].map((s) => T.net.stops[s].name);
-      if (ends.includes('Pearson Airport')) pearson = true;
+      const at = T.net.stopIndex.get(PEARSON);
+      if (dir.stops[l.from] === at || dir.stops[l.to] === at) pearson = true;
     }
   }
   const P = T.fares ?? DEFAULT_FARES;

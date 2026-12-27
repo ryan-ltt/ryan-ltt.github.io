@@ -111,7 +111,8 @@ const HEX_KM2 = (Math.sqrt(3) / 2) * 0.25; // a zone: a hexagon 0.5 km across th
 
 // A point in metres as one number, to the nearest 10 cm (for remembering what was worked out there).
 const pointKey = (x, y) => Math.round(Math.abs(x) * 10) * 67108864 + Math.round(Math.abs(y) * 10);
-const POINTS_KEPT = 200000;
+const POINT_BITS = 19;
+const POINT_SLOTS = 1 << POINT_BITS;
 const NEAR_KEPT = 60000;
 
 // How much walking counts in each zone, by its density, and at any point (the nearest zone centre; outside the
@@ -129,11 +130,13 @@ export function walkWeights(city) {
     if (!grid.has(k)) grid.set(k, []);
     grid.get(k).push(z);
   }
-  const known = new Map(); // (people and stops keep to the same places: each point is looked up once)
+  // (people and stops keep to the same places: each point's zone is kept, until another point takes its slot)
+  const known = new Float64Array(POINT_SLOTS).fill(-1);
+  const knownZone = new Int32Array(POINT_SLOTS);
   const zoneAt = (x, y) => {
     const key = pointKey(x, y);
-    const hit = known.get(key);
-    if (hit !== undefined) return hit;
+    const slot = (Math.imul(key / 67108864, 73856093) ^ Math.imul(key % 67108864, 19349663)) >>> (32 - POINT_BITS);
+    if (known[slot] === key) return knownZone[slot];
     const gx = Math.floor(x / GRID_M);
     const gy = Math.floor(y / GRID_M);
     let best = -1;
@@ -146,8 +149,8 @@ export function walkWeights(city) {
         }
       }
     }
-    if (known.size >= POINTS_KEPT) known.clear();
-    known.set(key, best);
+    known[slot] = key;
+    knownZone[slot] = best;
     return best;
   };
   const at = (x, y) => { const z = zoneAt(x, y); return z < 0 ? WEIGHT.walk : zone[z]; };
@@ -1539,20 +1542,31 @@ function periodHeadway(net, v, kind, period) {
 // The answers are kept until the network or the walking detours change (don't change the array returned).
 export function stopsNear(net, x, y, z = -2) {
   let near = net.near;
-  if (near?.version !== net.version || near.det !== walkDet) near = net.near = { version: net.version, det: walkDet, at: new Map() };
+  if (near?.version !== net.version || near.det !== walkDet) near = net.near = { version: net.version, det: walkDet, at: new Map(), cells: new Map() };
   const key = pointKey(x, y);
   const hit = near.at.get(key);
   if (hit) return hit;
   const out = [];
   const gx = Math.floor(x / GRID_M);
   const gy = Math.floor(y / GRID_M);
-  for (let i = gx - 3; i <= gx + 3; i++) {
-    for (let j = gy - 3; j <= gy + 3; j++) {
-      for (const s of net.grid.get(`${i},${j}`) || []) {
-        const m = Math.hypot(net.stops[s].x - x, net.stops[s].y - y);
-        if (m <= net.stops[s].accessM) out.push([s, m]);
+  const cell = gx * 100003 + gy;
+  let around = near.cells.get(cell); // the stops around this grid square: [stop, x, y, accessM] each
+  if (!around) {
+    const list = [];
+    for (let i = gx - 3; i <= gx + 3; i++) {
+      for (let j = gy - 3; j <= gy + 3; j++) {
+        for (const s of net.grid.get(`${i},${j}`) || []) list.push(s, net.stops[s].x, net.stops[s].y, net.stops[s].accessM);
       }
     }
+    near.cells.set(cell, (around = Float64Array.from(list)));
+  }
+  for (let i = 0; i < around.length; i += 4) {
+    const dx = around[i + 1] - x;
+    const dy = around[i + 2] - y;
+    const r = around[i + 3];
+    if (Math.abs(dx) > r || Math.abs(dy) > r) continue;
+    const m = Math.hypot(dx, dy);
+    if (m <= r) out.push([around[i], m]);
   }
   if (walkDet) {
     if (z === -2) z = walkDet.zoneAt(x, y);
@@ -1897,11 +1911,16 @@ export class Trains {
 
   // A service period of this kind of day has ended: what it saw becomes part of what riders expect of it next
   // time (net.crowd 'kind:period' -> {load: riders' mean load factor leaving each route stop, left: times left
-  // behind per boarding there}), and the counts start again.
-  endPeriod(kind, period) {
+  // behind per boarding there}), and the counts start again. One seen only in part (whole: false, the game was
+  // loaded during it) teaches nothing if there is something known already.
+  endPeriod(kind, period, whole = true) {
     const net = this.net;
     if (!net.crowd) net.crowd = new Map();
     const key = `${kind}:${period}`;
+    if (!whole && net.crowd.has(key)) {
+      for (const arr of Object.values(this.crowdNow)) arr.fill(0);
+      return;
+    }
     const n = net.routeStops;
     let c = net.crowd.get(key);
     if (!c || c.load.length < n) {

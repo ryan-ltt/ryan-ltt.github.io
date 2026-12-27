@@ -713,15 +713,17 @@ export class Arcs {
   gradeOf(outcome) { return outcome === 'strong' || outcome === 'met' ? outcome : 'poor'; }
 
   // A step's contracts that ended without the arc hearing (arcs and contracts are saved apart): told again from the
-  // contracts' own record, on load and at each weekly check.
+  // contracts' own record, on load and at each weekly check. One no longer kept anywhere has expired (else its
+  // story would wait for it for good).
   catchUp() {
-    for (const s of Object.values(this.state)) {
+    for (const [arc, s] of Object.entries(this.state)) {
       if (s.status !== 'active') continue;
       const h = s.history.at(-1);
       for (const e of h?.contracts ?? []) {
         if (e.outcome !== null) continue;
         const c = this.C.done.find((x) => x.id === e.id);
         if (c) this.resolved(c, c.status === 'completed' ? 'completed' : c.why === 'abandoned' ? 'abandoned' : 'failed');
+        else if (![...this.C.board, ...this.C.held].some((x) => x.id === e.id)) this.resolved({ arc, id: e.id }, 'expired');
         if (s.status !== 'active' || s.history.at(-1) !== h) break; // graded: the next step has begun
       }
     }

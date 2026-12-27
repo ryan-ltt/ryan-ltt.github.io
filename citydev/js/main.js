@@ -1723,6 +1723,8 @@ async function boot() {
   // ---------------- the player's bus routes (M3): listed in the dock, drawn under the rail, edited in place
   let sim = null;
   let saveDay = null; // (the day so far, saved: see saveClock)
+  let saveKept = null; // (and what the city has learned)
+  let saveClock = null;
   let contracts = null; // set up below
   // The Arcs tab's elements and subtab (drawArcs, below).
   const arcsList = document.getElementById('arcs-list');
@@ -3745,7 +3747,6 @@ async function boot() {
       contracts.note(`${district.landmark}: ${d.massing.towers} towers announced, ${what}. Click to see before and after.`, def.lead, 0, { dev: d.id, before: district.arc });
     });
   };
-  contracts.arcs.catchUp(); // (a step's contract that ended without the arc hearing)
   // A gateway contract's crossings on the map: the zones within 1.5 km of each.
   const gatewayZones = (gates) => {
     const out = [];
@@ -4361,22 +4362,30 @@ async function boot() {
   const btnPause = document.getElementById('btn-pause');
   status.textContent = 'Settling 2.8 million people into their homes…';
   sim = new Worker(new URL('./sim/worker.js', import.meta.url), { type: 'module' });
+  // A second worker for the heaviest of its road jobs, joined to it by a port (without it, the simulation does them).
+  const skimmer = new Worker(new URL('./sim/skimworker.js', import.meta.url), { type: 'module' });
+  const wire = new MessageChannel();
+  skimmer.onerror = (e) => { console.warn('Road times run with the simulation', e.message); sim.postMessage({ type: 'skimmer', port: null }); };
+  skimmer.postMessage(wire.port1, [wire.port1]);
+  sim.postMessage({ type: 'skimmer', port: wire.port2 }, [wire.port2]);
   // The game clock, saved in this browser: the game opens at the minute it was left (everyone at home), or at
-  // 05:00 on day one in a new game. Saved every few seconds and as the page closes; a hard reset clears it.
+  // 05:00 on day one in a new game. Saved with the day so far (never ahead of it, or the trips between are lost) and
+  // at midnight, with the night's saves; a hard reset clears it.
   const CLOCK_KEY = 'citydev.clock.v1';
   let clockMinute = null;
   const savedMinute = Number(store.getItem(CLOCK_KEY)) || null;
   sim.postMessage({ type: 'clock', minute: savedMinute });
   sendStreets(); // (the worker waits for your streets before it builds the street graph)
   watchTraffic(true); // (the stretches traffic relief is measured on)
+  contracts.arcs.catchUp(); // (a step's contract that ended without the arc hearing; here, as it may bring new offers to draw and send)
   // Opened partway through a day, its trips count only from now: contracts don't judge it.
   if (savedMinute && savedMinute % DAY_MIN > START_MINUTE) contracts.cutShort = Math.floor(savedMinute / DAY_MIN);
-  const saveClock = () => { if (clockMinute !== null) store.setItem(CLOCK_KEY, String(Math.floor(clockMinute))); };
-  setInterval(saveClock, 5000);
-  addEventListener('pagehide', saveClock);
+  let clockSaved = -1;
+  saveClock = (minute) => { if (minute > clockSaved) { clockSaved = minute; store.setItem(CLOCK_KEY, String(Math.floor(minute))); } };
   // The day so far (the worker's trips and ledger: worker.js daySnapshot), saved with the clock in IndexedDB (a few MB,
   // apart from the save: store.js): reopened the same day, the worker takes it back and contracts judge the day whole
-  // (player's report, 2026-12-17). Saving starts once it is back, so an empty day never overwrites it.
+  // (player's report, 2026-12-17). Saving starts once it is back, so an empty day never overwrites it. The trips and
+  // the hours counted are saved as they come, each piece once ('trips:' + first row, 'hour:' + hour).
   const dayDB = new Promise((res) => {
     try {
       const r = indexedDB.open('citydev', 1);
@@ -4386,19 +4395,29 @@ async function boot() {
     } catch { res(null); }
   });
   const dayStore = (mode) => dayDB.then((db) => db?.transaction('kv', mode).objectStore('kv'));
-  saveDay = (m) => dayStore('readwrite').then((s) => s?.put(m, 'day')).catch((e) => console.warn('Could not save the day', e));
-  dayStore('readonly').then((s) => new Promise((res) => {
-    if (!s) return res(null);
-    const q = s.get('day');
-    q.onsuccess = () => res(q.result ?? null);
-    q.onerror = () => res(null);
-  })).catch(() => null).then((day) => {
-    if (day?.hours) sim.postMessage({ type: 'restoreHours', hours: day.hours }); // (the last 24 hours, across midnight too)
-    if (day && savedMinute && day.day === Math.floor(savedMinute / DAY_MIN)) {
-      sim.postMessage({ type: 'restoreDay', day });
+  const nth = (n) => String(n).padStart(9, '0');
+  let saveAll = false; // the last save failed: all of it next time
+  saveDay = ({ trips, hours, ...m }) => dayStore('readwrite').then((s) => s && new Promise((res, rej) => {
+    if (!trips.start) s.delete(IDBKeyRange.bound('trips:', 'trips;'));
+    if (trips.n) s.put(trips, `trips:${nth(trips.start)}`);
+    s.delete(IDBKeyRange.bound('hour:', `hour:${nth(Math.floor(m.minute / 60) - 24)}`));
+    for (const h of hours) s.put(h, `hour:${nth(h.hour)}`);
+    s.put(m, 'day');
+    s.transaction.oncomplete = res;
+    s.transaction.onabort = () => rej(s.transaction.error);
+  })).catch((e) => { saveAll = true; console.warn('Could not save the day', e); }).then(() => saveClock(m.minute));
+  // What the city has learned (worker.js keep), beside it: a piece as each period ends, all sent back at once.
+  saveKept = (m) => dayStore('readwrite').then((s) => s?.put(m.value, `keep:${m.key}`)).catch((e) => console.warn('Could not save what the city learned', e));
+  const asked = (q) => new Promise((res, rej) => { q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  dayStore('readonly').then((s) => s && Promise.all(['getAllKeys', 'getAll'].map((f) => asked(s[f](IDBKeyRange.bound('keep:', 'keep;')))))).then((got) => { if (got?.[0].length) sim.postMessage({ type: 'kept', rows: got[0].map((k, i) => [k.slice(5), got[1][i]]) }); })
+    .catch((e) => console.warn('Could not read what the city learned', e));
+  dayStore('readonly').then((s) => (s ? Promise.all([s.get('day'), ...['trips', 'hour'].map((k) => s.getAll(IDBKeyRange.bound(`${k}:`, `${k};`)))].map(asked)) : [])).catch(() => []).then(([day, trips, hours]) => {
+    if (hours?.length) sim.postMessage({ type: 'restoreHours', hours }); // (the last 24 hours, across midnight too)
+    if (day?.minute && savedMinute && day.day === Math.floor(savedMinute / DAY_MIN)) {
+      sim.postMessage({ type: 'restoreDay', day: { ...day, trips } });
       if (day.whole) contracts.cutShort = null; // (a day itself opened partway through stays cut short)
     }
-    setInterval(() => sim.postMessage({ type: 'daySnapshot' }), 5000);
+    setInterval(() => { sim.postMessage({ type: 'daySnapshot', all: saveAll }); saveAll = false; }, 5000);
   });
   // People already in developments move back in before the first day is planned.
   // (and those being built have their sites cleared again: their old residents and jobs moved out)
@@ -4537,6 +4556,7 @@ async function boot() {
     } else if (m.type === 'refit') {
       onRefit(m.rows);
     } else if (m.type === 'ledger') {
+      saveClock?.((m.day + 1) * DAY_MIN);
       contracts.onLedger(m);
       const booked = finance.book(m);
       statsLedger = { day: m.day, ...ledgerStats(m, statsModeOf, (id) => !linesById[id] && !!ownLine(id)), ...dayMoney(booked) };
@@ -4584,6 +4604,8 @@ async function boot() {
       if (density === 'value' || density === 'valueChange') setLandValue(map, landValue);
     } else if (m.type === 'day') {
       saveDay?.({ ...m, whole: contracts.cutShort !== m.day });
+    } else if (m.type === 'keep') {
+      saveKept?.(m);
     } else if (m.type === 'trips') {
       recordStats(m); // (before onTrips, which may end a day cut short)
       contracts.onTrips(m);

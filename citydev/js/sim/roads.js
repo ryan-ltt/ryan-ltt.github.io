@@ -232,8 +232,7 @@ export function buildRoads(streets, city, gateways) {
     t0: Float32Array.from(arcT0), tb: Float32Array.from(arcTb), cap: Float32Array.from(arcCap), cap0: Float32Array.from(arcCap), accNode, accMin, edgeArcs,
     jx: Float64Array.from(jx), jy: Float64Array.from(jy), arcTo: Int32Array.from(arcTo),
     simEdges: Int32Array.from([...edgeArcs.keys()]).sort(), points, // (zones' centres, then gateways', metres)
-    dist: new Float64Array(J), pred: new Int32Array(J), settled: new Int32Array(J), nodeFlow: new Float64Array(J),
-    best: new Int32Array(Z), heap: new Heap(4 * A),
+    ...skimScratch({ J, A, Z }),
   };
 }
 
@@ -396,6 +395,22 @@ export class Flows {
   }
 }
 
+// Flows as plain arrays, to save or send to another worker, and back: {od: [from, to, …], cars}.
+export function packFlows(F) {
+  let n = 0;
+  for (const m of F.byOrigin.values()) n += m.size;
+  const od = new Uint16Array(2 * n);
+  const cars = new Float64Array(n);
+  let i = 0;
+  for (const [o, m] of F.byOrigin) for (const [d, x] of m) { od[2 * i] = o; od[2 * i + 1] = d; cars[i++] = x; }
+  return { od, cars };
+}
+export function unpackFlows(Z, p) {
+  const F = new Flows(Z);
+  for (let i = 0; i < p.cars.length; i++) F.add(p.od[2 * i], p.od[2 * i + 1], p.cars[i]);
+  return F;
+}
+
 // Learned times as a warm start (data/toronto/traffic.json, made by pipeline/warm_traffic.mjs): per period key,
 // slowdown over free flow per arc, Uint8 0..255 = 1×..6×, base64.
 export const encodeSlowdown = (R, times) => Buffer.from(Uint8Array.from(times, (t, a) => Math.round(((t / R.t0[a] - 1) / (MAX_SLOWDOWN - 1)) * 255))).toString('base64');
@@ -552,6 +567,12 @@ export function laneArcs(R, st, kind, period) {
   }
   return any ? { cap, block } : null;
 }
+
+// What skimJob reads of the roads, for running it in another worker (skimworker.js): with its own scratch arrays.
+const SKIM_READS = ['J', 'A', 'Z', 'start', 'to', 'order', 'arcFrom', 'accNode', 'accMin', 't0', 'tb', 'cap', 'sig'];
+export const skimRoads = (R) => Object.fromEntries(SKIM_READS.map((k) => [k, R[k]]));
+export const skimScratch = ({ J, A, Z }) => ({ dist: new Float64Array(J), pred: new Int32Array(J), settled: new Int32Array(J), nodeFlow: new Float64Array(J),
+  best: new Int32Array(Z), heap: new Heap(4 * A) });
 
 // One period's skim job: car minutes from every zone to every zone on `times` (Uint8, NO_ROUTE if none), the
 // last occurrence's `flows` loaded, and the newly learned times. Yields after each origin. lanes: laneArcs's; tolls:

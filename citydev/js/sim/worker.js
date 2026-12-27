@@ -24,7 +24,10 @@
 //                who lives and works near these)
 //               {type: 'settings', dest, frames}  (frames: motion updates a second, 20, 10 or 5; dest: how people weigh where to go, 'time' or 'logsum', or 'distance' as
 //                before them (tests): from the next day planned; travel.js destCost)
+//               {type: 'kept', rows: [[key, value]]}  (every 'keep' piece saved, back as the game loads)
+//               {type: 'skimmer', port}  (to skimworker.js, for the road jobs; null: gone)
 // Messages out: {type: 'ready', anchor, ...}
+//               {type: 'keep', key, value}  (what the city has learned, a piece to save as each period ends)
 //               {type: 'frame', minute, span, people: {n, pos, modes}, trains: {n, pos, lines, loads},
 //                travelling, onTransit}  (5–20×/s while running, Settings; one last one on pause). For people `pos` holds
 //                where each was a frame ago and is now (x0, y0, x1, y1), in Web Mercator units relative to
@@ -68,8 +71,8 @@ import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, ownWay, roa
   servicePeriodOf, nameStations, setPlayerLines, setWalkDetours, stopsNear, Trains, walkMetres, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { buildWalkGraph, decodeDetours, FAR_M, walkDetourJob } from './walk.js';
 import { chooseTrip, destCost, KNOBS, linkShare, MODES, setBikeParks, setBikeShare, setHubStops, setLots, setParking, setUpTravel, transitFrom } from './travel.js';
-import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, enterArcs, Flows, freightFlows, inRing, laneArcs, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, stretchMinutes,
-  tollArcs, trucksPer, worstStretches } from './roads.js';
+import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, enterArcs, Flows, freightFlows, inRing, laneArcs, packFlows, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, skimRoads, stretchMinutes,
+  tollArcs, trucksPer, worstStretches, unpackFlows } from './roads.js';
 import { CLEARED, edgeCoords, withPlayerStreets } from './playerstreets.js';
 import { mulberry32 } from './rng.js';
 import { buildBusGraph, withOutside, placeName, refit, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
@@ -87,6 +90,7 @@ const STATS_MS = 1000;
 const SEED = 1;
 const PLAN_AHEAD_MIN = 360; // start planning tomorrow this long before midnight, a slice each tick
 const MAX_SLICE_MS = 12; // background jobs take what they need each tick to finish in time, up to this
+const SENT_WAIT_MS = 20e3; // a job sent to the second worker and not back by then is run here
 const JOB_LATE_MIN = 60; // an urgent job still not done after this many game minutes is finished at once
 const GIVE_UP_MIN = 45; // riders waiting longer than this for a train find another way
 const BIKE_DEADLINE_MIN = 120; // bike times, built after loading and when your streets or winter clearing change, are ready this long after
@@ -342,12 +346,66 @@ const ratioCache = new Map(); // 'weekday:0' -> {epoch, ratio per street edge}
 const transitCache = new Map(); // 'weekday:0:bus' -> {epoch, F, B}: the same each way, 1 where a bus lane frees it
 let lanes = null; // bus lanes and transit-only streets, the city's and yours (buslanes.js laneState)
 let laneEpoch = 0; // changes when lanes or signal priority change (bus and streetcar timetables follow it)
+const learnedFrom = new Map(); // 'weekday:0' -> {start, times}: the times this occurrence (or the next) learned from, for making its job again
+let tolledStart = null; // the occurrence whose truck tolls are in the ledger
 function setLearned(key, times) {
   learned.set(key, times);
   learnedEpoch.set(key, (learnedEpoch.get(key) ?? 0) + 1);
 }
 const lastFlows = new Map();
 let flows = null;
+
+// What the city has learned, saved with the game a piece at a time as each period ends ('keep' messages; a reload
+// used to forget it, and the day after had twice the people left behind): the roads' times and the trips they come
+// from, the days' road figures, and how full riders expect the vehicles to be.
+let kept = null; // as saved, piece -> value ('kept' message), until the first transit period ends
+const keep = (key, value) => postMessage({ type: 'keep', key, value });
+const keepTimes = (key) => keep(`times:${key}`, { roads: roadsKey(roads), times: learned.get(key), from: learnedFrom.get(key) });
+const keepFlows = (key) => keep(`flows:${key}`, packFlows(lastFlows.get(key)));
+function restoreRoads() {
+  for (const [k, v] of kept ?? []) {
+    const [what, key] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)];
+    if (what === 'times' && v.roads === roadsKey(roads)) {
+      setLearned(key, v.times);
+      if (v.from) learnedFrom.set(key, v.from);
+    } else if (what === 'flows') {
+      lastFlows.set(key, unpackFlows(roads.Z, v));
+    } else if (what === 'loads' && v.roads === roadsKey(roads)) {
+      if (!loads.has(key)) loads.set(key, { volume: v.volume, trucks: v.trucks });
+    } else if (what === 'roadDays') for (const [d, x] of v) if (!roadDays.has(d)) roadDays.set(d, x);
+  }
+}
+// Each route stop in service with a name that holds from one load to the next.
+function eachRouteStop(f) {
+  for (const l of net.lines) {
+    if (l.retired) continue;
+    l.services.forEach((v, i) => net.services[v].dirs.forEach((dir, d) => dir.stops.forEach((s, k) => f(`${l.key ?? l.id}|${i}|${d}|${k}|${net.stops[s].id}`, dir.node0 + k))));
+  }
+}
+function keepCrowd(key) {
+  const c = net.crowd.get(key);
+  const at = [];
+  const load = [];
+  const left = [];
+  eachRouteStop((name, n) => { if (c.load[n] || c.left[n]) { at.push(name); load.push(c.load[n]); left.push(c.left[n]); } });
+  keep(`crowd:${key}`, { days: c.days, at, load: Float32Array.from(load), left: Float32Array.from(left) });
+}
+// (again as each of the player's lines comes)
+function restoreCrowd() {
+  const saved = [...(kept ?? [])].filter(([k]) => k.startsWith('crowd:'));
+  if (!saved.length) return;
+  const nodeAt = new Map();
+  eachRouteStop((name, n) => nodeAt.set(name, n));
+  net.crowd ??= new Map();
+  for (const [k, v] of saved) {
+    const c = { load: new Float32Array(net.routeStops), left: new Float32Array(net.routeStops), days: v.days };
+    v.at.forEach((name, i) => {
+      const n = nodeAt.get(name);
+      if (n !== undefined) { c.load[n] = v.load[i]; c.left[n] = v.left[i]; }
+    });
+    net.crowd.set(k.slice(6), c);
+  }
+}
 let occurrence = null; // {start, end, key, period, kind}
 let roadJob = null; // a job with {occ}
 let bikeJobState = null;
@@ -382,15 +440,19 @@ let view = null; // {w, s, e, n, zoom}, from the map
 // A background job: a generator run a few steps a tick, paced to end by its deadline (game minute) with time to
 // spare: each tick earns the steps it needs, and runs them while it is under MAX_SLICE_MS. `now` finishes it;
 // an `urgent` job takes a full slice every tick whatever the speed, and is finished at once if it's still not done
-// JOB_LATE_MIN later. (Big networks at high speeds: a period used to end first and its job was thrown away, every
+// JOB_LATE_MIN (or its own `late`) later. (Big networks at high speeds: a period used to end first and its job was thrown away, every
 // period, so riders never learned of the lines at all.)
 const job = (steps, total, extra) => ({ steps, total, done: 0, credit: 0, result: undefined, ...extra });
 function runJob(j, deadline, now = false) {
   if (j.result !== undefined) return true;
+  if (j.sent && !now) { // (the second worker has it; run here if that one is gone)
+    if (skimmer && performance.now() - j.sentAt < SENT_WAIT_MS) return false;
+    j.sent = 0;
+  }
   if (j.urgent) {
     j.credit = Infinity;
     j.urgentAt ??= minute;
-    if (minute - j.urgentAt > JOB_LATE_MIN) now = true;
+    if (minute - j.urgentAt > (j.late ?? JOB_LATE_MIN)) now = true;
   } else if (!now) {
     const perTick = Math.max(1e-6, (speed * GAME_SECONDS_PER_SECOND * TICK_MS) / 1000 / 60);
     const ticksLeft = Math.max(1, (deadline - minute) / perTick);
@@ -448,6 +510,7 @@ async function boot() {
       setLearned(key, cityRoads === roads ? t : remapTimes(cityRoads, t, roads));
     }
   } else console.warn('traffic.json missing or built for another street graph: roads start at free flow');
+  restoreRoads();
   // Streetcars and buses run at the congested road speed of the streets they use.
   net.streets = { len: busStreets.edges.len, kmh: busStreets.edges.kmh, a: busStreets.edges.a, b: busStreets.edges.b };
   net.signals = signalPlan(busStreets, signals, city.kx, city.ky);
@@ -459,6 +522,7 @@ async function boot() {
   attachRoads(net, streetRoads());
   refreshPriority();
   transitOcc = transitAt(minute);
+  restoreCrowd();
   startTransitJob(transitOcc);
   runJob(transitJob, 0, true);
   paths = transitJob.result;
@@ -486,7 +550,7 @@ async function boot() {
   // Car times for the period the game opens in, at once; later periods are built in the background.
   occurrence = occurrenceAt(minute);
   flows = new Flows(roads.Z);
-  startRoadJob(occurrence);
+  startRoadJob(occurrence, true);
   finishRoadJob(true);
   useRoadJob();
   trains = new Trains(net, K);
@@ -763,20 +827,50 @@ function occurrenceAt(m) {
   return { start, end: start + (P.to - P.from) * 60, period, kind, key: `${kind}:${period}` };
 }
 
-function startRoadJob(occ) {
+// The port to a second worker the road jobs run in (skimworker.js, started by the page: not every browser lets a
+// worker start one); without it they run here, a slice a tick.
+let skimmer = null;
+let skimIds = 0;
+function setSkimmer(port) {
+  skimmer = port;
+  if (port) port.onmessage = ({ data: { id, r, toll } }) => {
+    if (toll) r.skim.toll = toll;
+    if (roadJob?.sent === id) roadJob.result ??= r;
+  };
+}
+
+// here: run in this worker (it is wanted at once).
+function startRoadJob(occ, here = false) {
   if (!learned.has(occ.key)) setLearned(occ.key, roads.t0.slice());
-  roadJob = job(skimJob(roads, learned.get(occ.key), lastFlows.get(occ.key) ?? null, occ.period, laneArcs(roads, lanes, occ.kind, occ.period),
-    tollArcs(roads, areas, occ.kind, occ.period), freight && { flows: freight, per: trucksPer(occ.kind, occ.period) }),
-    roads.Z + 1, { occ });
+  // (made again after a street or charge changed: from the same times as before, so it learns once a period)
+  const was = learnedFrom.get(occ.key);
+  const from = was?.start === occ.start ? was.times : learned.get(occ.key);
+  const last = lastFlows.get(occ.key) ?? null;
+  const lane = laneArcs(roads, lanes, occ.kind, occ.period);
+  const tolls = tollArcs(roads, areas, occ.kind, occ.period);
+  const per = trucksPer(occ.kind, occ.period);
+  roadJob = job(skimJob(roads, from, last, occ.period, lane, tolls, freight && { flows: freight, per }), roads.Z + 1, { occ, from });
+  if (here || !skimmer) return;
+  roadJob.sent = ++skimIds;
+  roadJob.sentAt = performance.now();
+  skimmer.postMessage({ id: roadJob.sent, R: skimRoads(roads), times: from, flows: last && packFlows(last), period: occ.period, lanes: lane, tolls,
+    freight: freight && { flows: packFlows(freight), per } });
 }
 
 // Runs the next period's job, due by the end of this one (or at once); keeps what it learned.
 function finishRoadJob(now) {
   if (!roadJob || roadJob.learnedKept) return;
   if (runJob(roadJob, occurrence.end - 5, now)) {
+    for (const [k, x] of learnedFrom) if (x.start < occurrence.start) learnedFrom.delete(k);
+    learnedFrom.set(roadJob.occ.key, { start: roadJob.occ.start, times: roadJob.from });
     setLearned(roadJob.occ.key, roadJob.result.learned);
     roadJob.learnedKept = true;
-    if (lastFlows.has(roadJob.occ.key)) loads.set(roadJob.occ.key, { volume: roadJob.result.volume, trucks: roadJob.result.trucks });
+    keepTimes(roadJob.occ.key);
+    const { volume, trucks } = roadJob.result;
+    if (lastFlows.has(roadJob.occ.key)) {
+      loads.set(roadJob.occ.key, { volume, trucks });
+      if (roadJob.occ.kind === 'weekday') keep(`loads:${roadJob.occ.key}`, { roads: roadsKey(roads), volume: Float32Array.from(volume), trucks: trucks && Float32Array.from(trucks) });
+    }
     noteRoads(roadJob.occ, roadJob.result);
   }
 }
@@ -812,6 +906,7 @@ function noteRoads(occ, result) {
   }
   roadDays.set(day, d);
   for (const k of roadDays.keys()) if (k < day - 2) roadDays.delete(k);
+  keep('roadDays', roadDays);
 }
 
 // A day's road figures: vehicle-km and hours, hours at free flow, and the 6 streets losing the most to delay
@@ -828,9 +923,15 @@ function useRoadJob() {
   travel.carSkim = roadJob.result.skim;
   if (roadJob.occ.period === 1) travel.carMidday = roadJob.result.skim; // for choosing where to go
   travel.ratio = roadJob.result.ratio;
-  if (roadJob.result.truckTolls && !roadJob.again) { // (what the trucks pay over the period, at its start)
-    money.charge += roadJob.result.truckTolls;
-    if (hours[0]) hours[0].charge += roadJob.result.truckTolls;
+  // What the trucks pay over the period, once, at its start. (As the game loads there is no ledger yet: they are in
+  // the day it takes back.)
+  if (tolledStart !== roadJob.occ.start) {
+    tolledStart = roadJob.occ.start;
+    const tolls = roadJob.result.truckTolls;
+    if (money && tolls) {
+      money.charge += tolls;
+      if (hours[0]) hours[0].charge += tolls;
+    }
   }
   roadJob = null;
 }
@@ -841,7 +942,6 @@ function remakeRoads() {
   roadJob = null;
   startRoadJob(occurrence);
   roadJob.urgent = true;
-  roadJob.again = true;
 }
 
 // The parking levy by zone: the dearest of the areas its centre is in.
@@ -1043,9 +1143,11 @@ function rebuildStreets() {
   applyWorks(roads, works, city.kx, city.ky);
   loads.clear(); // (by arc: made again a period at a time)
   for (const [key, t] of [...learned]) setLearned(key, remapTimes(old, t, roads));
+  for (const x of learnedFrom.values()) x.times = remapTimes(old, x.times, roads);
+  for (const key of learned.keys()) keepTimes(key);
   ratioCache.clear();
   roadJob = null;
-  startRoadJob(occurrence);
+  startRoadJob(occurrence, true);
   finishRoadJob(true);
   useRoadJob();
   postMessage({ type: 'trafficEdges', edges: roads.simEdges, playerFrom: full.playerFrom ?? full.edges.a.length, playerGeom: playerGeom(full) });
@@ -1063,7 +1165,11 @@ function roadTick() {
     // A new period: keep what was driven in this one for next time, switch to the prepared car times. Not ready
     // yet (a fast game, or just loaded): the last period's until they are, finished a slice a tick (finished at
     // once, they froze the game for up to a second).
-    lastFlows.set(occurrence.key, flows);
+    // (one driven only in part, as the game was loaded during it, doesn't replace a whole one)
+    if (occurrence.start >= bootMinute || !lastFlows.has(occurrence.key)) {
+      lastFlows.set(occurrence.key, flows);
+      keepFlows(occurrence.key);
+    }
     flows = new Flows(roads.Z);
     occurrence = occurrenceAt(minute);
     if (!roadJob || roadJob.occ.start !== occurrence.start) startRoadJob(occurrence);
@@ -1104,7 +1210,9 @@ function startTransitJob(occ, urgent = false) {
 // The next period's costs are built during this one; after an edit, this period's first.
 function transitTick() {
   if (minute >= transitOcc.end) {
-    trains.endPeriod(transitOcc.kind, transitOcc.period);
+    trains.endPeriod(transitOcc.kind, transitOcc.period, transitOcc.start >= bootMinute);
+    kept = null;
+    keepCrowd(`${transitOcc.kind}:${transitOcc.period}`);
     transitOcc = transitAt(minute);
     const j = transitJob;
     if (!j || j.occ.start !== transitOcc.start || j.version !== net.version) startTransitJob(transitOcc);
@@ -1144,6 +1252,7 @@ function setLines(defs, suspend) {
   if (travel) { setHubStops(travel); setBikeParks(travel, bikeParkList); linkShare(travel); }
   trains.start(minute, added);
   for (const r of trains.retire(retired)) reroute(r, minute);
+  restoreCrowd();
   startTransitJob(transitOcc, true);
   const rows = servicePaths(added);
   postMessage({ type: 'network', lines: lineInfo(), rows: added, ...rows }, [rows.paths.buffer, rows.sides.buffer]);
@@ -1230,22 +1339,19 @@ function tick() {
   if (money.vh.length < net.lines.length) { const vh = new Float64Array(net.lines.length); vh.set(money.vh); money.vh = vh; }
   const dt = minute - lastMinute;
   lastMinute = minute;
-  for (const tr of trains.list) {
-    if (tr.t0 === Infinity) continue;
-    const sv = net.services[tr.v];
-    money.vh[sv.line] += dt * sv.inCity;
-  }
   const H = hours[0];
   if (H) {
     if (H.veh.length < net.lines.length) sizeHour(H);
     H.mins += dt;
-    for (const tr of trains.list) {
-      const li = net.services[tr.v].line;
-      H.veh[li] += dt;
-      H.vh[li] += dt * net.services[tr.v].inCity;
-      H.on[li] += tr.riders.length * K * dt;
-      H.cap[li] += net.lines[li].cap * dt;
-    }
+  }
+  for (const tr of trains.list) {
+    const { line: li, inCity } = net.services[tr.v];
+    if (tr.t0 !== Infinity) money.vh[li] += dt * inCity;
+    if (!H) continue;
+    H.veh[li] += dt;
+    H.vh[li] += dt * inCity;
+    H.on[li] += tr.riders.length * K * dt;
+    H.cap[li] += net.lines[li].cap * dt;
   }
   const hour = Math.floor(minute / 60);
   if (hour !== lastHour) {
@@ -1360,6 +1466,7 @@ function nextLeg(trip, time) {
     trip.offAt = null;
     trip.t0 = time;
     trip.t1 = time + l.min;
+    trip.driving = l.mode === CAR || l.mode === LIFT; // (not drawn: frame)
     moving.push(trip);
   } else {
     const sv = net.services[l.v];
@@ -1584,8 +1691,18 @@ function frame() {
       const p2 = new Float32Array(2 * pos.length); p2.set(pos); pos = p2;
       const m2 = new Uint8Array(2 * modes.length); m2.set(modes); modes = m2;
     }
-    pos.set([mercX(lon0) - AX, mercY(lat0) - AY, mercX(lon1) - AX, mercY(lat1) - AY, W > 0 ? fa : 0, W > 0 ? fb : 1,
-      o0[0] / M_MERC, -o0[1] / M_MERC, o1[0] / M_MERC, -o1[1] / M_MERC], PERSON_FLOATS * n); // (Mercator y runs south)
+    const p = PERSON_FLOATS * n;
+    const still = lon0 === lon1 && lat0 === lat1; // (waiting at a platform)
+    pos[p] = mercX(lon0) - AX;
+    pos[p + 1] = mercY(lat0) - AY;
+    pos[p + 2] = still ? pos[p] : mercX(lon1) - AX;
+    pos[p + 3] = still ? pos[p + 1] : mercY(lat1) - AY;
+    pos[p + 4] = W > 0 ? fa : 0;
+    pos[p + 5] = W > 0 ? fb : 1;
+    pos[p + 6] = o0[0] / M_MERC;
+    pos[p + 7] = -o0[1] / M_MERC; // (Mercator y runs south)
+    pos[p + 8] = o1[0] / M_MERC;
+    pos[p + 9] = -o1[1] / M_MERC;
     modes[n++] = mode;
   };
   // Whether game minutes ta..tb fall in the frame.
@@ -1646,8 +1763,8 @@ function frame() {
   const v = view && view.zoom >= PATH_ZOOM ? view : null;
   const deadline = performance.now() + PATH_BUDGET_MS;
   for (const tr of moving) {
+    if (tr.driving) continue;
     const l = tr.legs[tr.leg];
-    if (l.mode === CAR || l.mode === LIFT) continue;
     if (l.street === undefined && v && (l.mode === WALK || l.mode === BIKE) && performance.now() < deadline
       && Math.max(l.fx, l.tx) > v.w && Math.min(l.fx, l.tx) < v.e && Math.max(l.fy, l.ty) > v.s && Math.min(l.fy, l.ty) < v.n) {
       l.street = walkPath(walkGraph, l.mode === BIKE, l.fx, l.fy, l.tx, l.ty);
@@ -1820,8 +1937,12 @@ function fitPieces(list, b) {
 function putPieces(tpos, o, list, from, W) {
   const n = list.length / 5;
   for (let j = 0; j < n; j++) {
-    const [t, m, v, a, kind] = list.slice(5 * j, 5 * j + 5);
-    tpos.set([j && W > 0 ? (t - from) / W : 0, kind === 2 ? -1 - m : m, v * W, 0.5 * a * W * W], o + 4 + 4 * j);
+    const i = 5 * j;
+    const p = o + 4 + 4 * j;
+    tpos[p] = j && W > 0 ? (list[i] - from) / W : 0;
+    tpos[p + 1] = list[i + 4] === 2 ? -1 - list[i + 1] : list[i + 1];
+    tpos[p + 2] = list[i + 2] * W;
+    tpos[p + 3] = 0.5 * list[i + 3] * W * W;
   }
   if (n < VEHICLE_PIECES) tpos[o + 4 + 4 * n] = 2;
 }
@@ -2159,8 +2280,17 @@ function postLedger(day) {
     capped: travel.counts.capped((travel.fares ?? normalizeFares()).cap) * K, lines });
 }
 
-// The day so far, for the game to save: everything restoreDay takes back.
+// The day so far, for the game to save: everything restoreDay takes back. Only what is new of what only grows: the
+// trips since the last one (from trips.start) and the hours counted since.
+let tripsSaved = 0; // rows
+let hoursSaved = new WeakSet(); // closed hours, packed
+let snapAt = null; // game minute of the last one
 function daySnapshot() {
+  const trips = tripLog.copy(tripsSaved);
+  tripsSaved = tripLog.n;
+  snapAt = minute;
+  const packed = packHours().filter((p) => !hoursSaved.has(p));
+  for (const H of hours) if (H.packed) hoursSaved.add(H.packed);
   const lines = {};
   const add = (id, b, l, vh) => {
     const o = (lines[id] ??= { boardings: 0, leftBehind: 0, vh: 0 });
@@ -2170,16 +2300,15 @@ function daySnapshot() {
   };
   net.lines.forEach((l, i) => add(l.id, trains.boardings[i] ?? 0, trains.leftBehind[i] ?? 0, money.vh[i] ?? 0));
   if (restored?.day === today) for (const [id, r] of Object.entries(restored.lines)) add(id, r.boardings, r.leftBehind, r.vh);
-  return { day: today, trips: tripLog.copy(), devs: [...devTrips], events: [...eventTrips], gates: gateIn ? [...gateIn] : null,
+  return { day: today, minute, trips, devs: [...devTrips], events: [...eventTrips], gates: gateIn ? [...gateIn] : null,
     fares: money.fares, paid: money.trips, streams: STREAMS.map((s) => money[s]), parked: [parked, parkedDay].map((p) => (p ? Float32Array.from(p) : null)),
-    loads: { key: roadsKey(roads), rows: [...loads].filter(([k]) => k.startsWith('weekday')).map(([k, l]) => [k, Float32Array.from(l.volume), l.trucks && Float32Array.from(l.trucks)]) },
-    docks: travel.share.list.filter((s) => s.rides || s.missed || s.before || s.missedBefore).map((s) => [s.id, s.rides, s.missed, s.before, s.missedBefore]), modes: [...modesToday], lines, hours: packHours() };
+    docks: travel.share.list.filter((s) => s.rides || s.missed || s.before || s.missedBefore).map((s) => [s.id, s.rides, s.missed, s.before, s.missedBefore]), modes: [...modesToday], lines, hours: packed };
 }
 
 function restoreDay(s) {
-  if (s.loads?.key === roadsKey(roads)) for (const [k, volume, trucks] of s.loads.rows) if (!loads.has(k)) loads.set(k, { volume, trucks });
   if (s.day !== today) return;
-  tripLog.append(s.trips);
+  for (const t of s.trips) tripLog.append(t);
+  tripsSaved = 0; // (its rows are numbered afresh: saved whole once)
   const merge = (map, rows) => { for (const [k, [a, b]] of rows) { const v = map.get(k) ?? [0, 0]; v[0] += a; v[1] += b; map.set(k, v); } };
   merge(devTrips, s.devs);
   merge(eventTrips, s.events);
@@ -2236,6 +2365,7 @@ function shareCover(list) {
 // The day's finished trips (triplog.js), K people each.
 function postTrips(day) {
   const t = tripLog.take();
+  tripsSaved = 0;
   const devs = [...devTrips].map(([id, [all, transit]]) => [id, all, transit]);
   devTrips.clear();
   const gates = [];
@@ -2256,6 +2386,7 @@ function presence() {
 onmessage = (e) => {
   const m = e.data;
   if (m.type === 'clock') clockSet(m.minute);
+  if (m.type === 'skimmer') setSkimmer(m.port);
   if (m.type === 'trafficWatch') watched = m.list;
   if (m.type === 'bikeParks') { bikeParkList = m.list; if (travel) setBikeParks(travel, bikeParkList); }
   if (m.type === 'pricing') {
@@ -2295,8 +2426,13 @@ onmessage = (e) => {
   if (m.type === 'refit') { if (booted) refitRoutes(m.routes); else refitWaiting = m.routes; }
   if (m.type === 'files') postMessage({ type: 'files', urls: [self.location.href, ...performance.getEntriesByType('resource').map((e) => e.name)] });
   if (m.type === 'restoreDay') { if (money) restoreDay(m.day); else pendingRestore = m.day; }
+  if (m.type === 'kept') {
+    kept = new Map(m.rows);
+    if (booted) { restoreRoads(); restoreCrowd(); remakeRoads(); startTransitJob(transitOcc, true); }
+  }
   if (m.type === 'restoreHours') { if (money) restoreHours(m.hours); else pendingHours = m.hours; }
-  if (m.type === 'daySnapshot' && money && trains) {
+  if (m.type === 'daySnapshot' && money && trains && (m.all || snapAt !== minute)) {
+    if (m.all) { tripsSaved = 0; hoursSaved = new WeakSet(); } // (the last one couldn't be saved)
     const s = daySnapshot();
     postMessage({ type: 'day', ...s }, [s.trips.from.buffer, s.trips.to.buffer, s.trips.mode.buffer, s.trips.purpose.buffer,
       s.trips.hour.buffer, s.trips.min.buffer]);
@@ -2398,7 +2534,7 @@ onmessage = (e) => {
   // Transit access by zone (land value): light (well under a second in all), so it runs at once in short slices
   // a tick, whatever the game speed.
   if (m.type === 'access' && city && !accessState) {
-    accessState = { job: job(accessJob(net, city, city.zones.jobsTotal, walking.zone, m.centres ?? []), accessJobSteps(city), { urgent: true }), deadline: minute };
+    accessState = { job: job(accessJob(net, city, city.zones.jobsTotal, walking.zone, m.centres ?? []), accessJobSteps(city), { urgent: true, late: DAY_MIN / 2 }), deadline: minute };
   }
   // A building's panel: its people now. Real counts as the game began, less those who moved to developments (an
   // agent is K people); pupils and students from the agents who study there.
