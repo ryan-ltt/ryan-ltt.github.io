@@ -44,6 +44,8 @@ export function overlap(A, B) {
   if (a.x1 < b.x0 || b.x1 < a.x0 || a.y1 < b.y0 || b.y1 < a.y0) return false;
   return inside(middle(A), B) || inside(middle(B), A) || samples(A, 4).some((p) => depth(p, B) > 0.5) || samples(B, 4).some((p) => depth(p, A) > 0.5);
 }
+// Metres between two polygons (0 where they overlap).
+export const between = (A, B) => (overlap(A, B) ? 0 : Math.min(...A.map((p) => nearestOn(p, B).d), ...B.map((p) => nearestOn(p, A).d)));
 // Does no edge cross another?
 export function simple(P) {
   for (let i = 0; i < P.length; i++) {

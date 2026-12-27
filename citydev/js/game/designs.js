@@ -496,7 +496,7 @@ export function setOutline(p, P) {
   delete p.turn;
 }
 // The floor plates of a part, as polygons: one, or two round a courtyard.
-function plates(p, back = 0, front = 0) {
+export function plates(p, back = 0, front = 0) {
   const free = p.shape === 'poly' || p.court;
   const whole = free ? outline(p) : turned(footprint(p, back, front), p.turn, midOf(p));
   const out = free && (back || front) ? inset(whole, back || front) ?? whole : whole;

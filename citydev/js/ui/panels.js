@@ -283,7 +283,7 @@ export function showBuilding(panel, v, onClose, onDemolish = null) {
 
 // Your own design for a partnership (development look stage 2b): where to start from, its parts (each changed
 // here or dragged on the map), the mix of homes, parking, and live numbers against the site's as-of-right limits.
-// v: designView in main.js; on: {start, select, add, set, remove, mix, parking (live), place, move, cancel}.
+// v: designView in main.js; on: {start, select, add, set, clone, remove, mix, parking (live), place, move, cancel}.
 // Returns update(v) for the numbers alone (while a slider or a handle on the map moves).
 export function showDesign(panel, v, on) {
   const stats = (v) => {
@@ -338,7 +338,7 @@ export function showDesign(panel, v, on) {
     <div class="section">Start from</div>
     <div class="dz-opts">${v.starts.map(([f, l], i) => opt('start', f, `${l}${i === 0 ? ' · suits the site' : ''}`, false)).join('')}</div>
     <div class="section">Parts</div>
-    <div class="dz-parts">${v.parts.map((x, k) => `<button data-sel="${k}" aria-pressed="${k === v.sel}"><b>${esc(x.label)}</b> ${esc(x.line)}</button>`).join('')}</div>
+    <div class="dz-parts">${v.parts.map((x, k) => `<div><button data-sel="${k}" aria-pressed="${k === v.sel}"><b>${esc(x.label)}</b> ${esc(x.line)}</button>${k === v.sel ? '<button data-clone>Clone</button>' : ''}</div>`).join('')}</div>
     <div class="dz-opts">${v.adds.map(([a, l]) => `<button data-add="${a}">+ ${esc(l)}</button>`).join('')}
       <button data-draw aria-pressed="${v.drawing}">${v.drawing ? 'Click the corners, then the first again' : 'Draw a building'}</button></div>
     <div class="section">Lot</div>
@@ -371,6 +371,7 @@ export function showDesign(panel, v, on) {
   q('[data-court]').forEach((b) => { b.onclick = () => on.set('court', b.dataset.court === '1'); });
   q('[data-draw]').forEach((b) => { b.onclick = on.draw; });
   q('[data-retail]').forEach((b) => { b.onclick = () => on.set('retail', b.dataset.retail === '1'); });
+  q('[data-clone]').forEach((b) => { b.onclick = on.clone; });
   q('[data-remove]').forEach((b) => { b.onclick = () => on.remove(); });
   q('[data-mix]').forEach((b) => { b.onclick = () => on.mix(b.dataset.mix, +b.dataset.d); });
   q('[data-park]').forEach((el) => {

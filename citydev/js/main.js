@@ -16,8 +16,8 @@ import { addDevelopments, DEV_LAYERS, drawDevelopments, blockAround, facesAt, fi
 import { Parking, spacesLost } from './game/parking.js';
 import { dayMoney, ledgerStats, StatsLog, tripStats } from './game/stats.js';
 import { renderStats, wireCharts } from './ui/stats.js';
-import { baseOf, design, EDIT, FORMS, formsFor, fillLot, fillPart, limitsNear, onBlock, outline, setOutline, sizeTo, starter } from './game/designs.js';
-import { areaOf, boundsOf, ccw, clipTo, innermost, inset, lotArea, lotOf, lotPoly, simple, snapInto, tidy, turned, within } from './game/shapes.js';
+import { baseOf, design, EDIT, FORMS, formsFor, fillLot, fillPart, limitsNear, onBlock, outline, plates, setOutline, sizeTo, starter } from './game/designs.js';
+import { areaOf, between, boundsOf, ccw, clipTo, innermost, inset, inside, lotArea, lotOf, lotPoly, simple, snapInto, tidy, turned, within } from './game/shapes.js';
 import { addBusLayers, BUS_LAYERS, BUS_STOP_LAYER, setBusRoutes } from './map/busmap.js';
 import { ELECTRIC, fleetNeeds, lanesFor, lineDef, needsRouting, Network, routeName, routeStats, shortage, VEHICLES } from './game/network.js';
 import { ECONOMY, Finance, money } from './game/finance.js';
@@ -943,6 +943,41 @@ async function boot() {
       L.y1 = Math.max(L.y1, Math.ceil(q.y + q.d + 3));
     }
   };
+  // Where a copy of a part fits, nearest first and in line with it if it can be: on the same podium, clear of the others
+  // (further apart while there is room). Returns [dx, dy], or null.
+  const cloneSpot = (c, q) => {
+    const f = devPick.site.frame;
+    const L = c.lot;
+    const Q = outline(q);
+    const at = (dx, dy) => Q.map(([x, y]) => [x + dx, y + dy]);
+    const onSite = (A) => {
+      if (L.poly || free(q)) return within(innerOf(), A);
+      const b = boundsOf([A]);
+      const N = { x0: Math.min(L.x0, b.x0 - 3), x1: Math.max(L.x1, b.x1 + 3), y1: Math.max(L.y1, b.y1 + 3) };
+      const R = limitsOf(f, N);
+      return b.x0 >= 3 - R.left && b.x1 <= R.right - 3 && b.y0 >= 0 && b.y1 <= R.back - 3;
+    };
+    const base = q.kind === 'tower' ? c.parts.find((b) => b.kind === 'block' && onBlock(b, q)) : null;
+    const b = boundsOf([L.poly || free(q) ? innerOf() : Q]);
+    const box = L.poly || free(q) ? b : { x0: L.x0 - LOT_M[0], x1: L.x1 + LOT_M[0], y0: 0, y1: LOT_M[1] };
+    const [cx, cy] = [q.x, q.y + q.d / 2];
+    const upon = (o, A) => A.every((p) => plates(o).some((B) => inside(p, B))); // (not over its courtyard)
+    const whole = base && upon(base, Q);
+    const grid = [];
+    for (let x = box.x0; x <= box.x1; x += 4) for (let y = box.y0; y <= box.y1; y += 4) grid.push([Math.round(x - cx), Math.round(y - cy)]);
+    for (const on of base ? [base, null] : [null]) {
+      const others = c.parts.filter((o) => o !== on).flatMap((o) => plates(o));
+      for (const gap of q.kind === 'tower' ? [20, 12, 3] : [12, 3]) {
+        const beside = [1, 2, 3, 4].flatMap((k) => [[k * (q.w + gap), 0], [-k * (q.w + gap), 0], [0, k * (q.d + gap)], [0, -k * (q.d + gap)]]);
+        const near = (l) => l.sort((m, n) => Math.hypot(...m) - Math.hypot(...n));
+        for (const [dx, dy] of [...near(turned(beside, q.turn ?? 0, [0, 0])), ...near(grid)]) {
+          const A = at(dx, dy);
+          if (onSite(A) && (!on || (within(outline(on), A) && (whole ? upon(on, A) : onBlock(on, { ...q, x: q.x + dx, y: q.y + dy })))) && others.every((o) => between(A, o) >= gap - 0.5)) return [dx, dy];
+        }
+      }
+    }
+    return null;
+  };
   const designView = () => {
     const p = devPick;
     const c = p.custom;
@@ -1062,6 +1097,18 @@ async function boot() {
         if (['shape', 'w', 'd'].includes(key)) delete q.fill;
         q.step = Math.min(q.step, q.storeys - 1);
         if (key !== 'w' && key !== 'd') settle(q); else if (!roomFor(q, key)) settle(q, old);
+        fitLot();
+        renderDesign();
+      },
+      clone: () => { // (a podium with the towers on it)
+        const c = p.custom;
+        const q = part();
+        const to = q && cloneSpot(c, q);
+        if (!to) { toasts.show({ text: 'No room for another.', tone: 'warn' }); return; }
+        p.edited = true;
+        const copies = [q, ...onTop(c, q)].map((o) => { const n = { ...structuredClone(o), x: o.x + to[0], y: o.y + to[1] }; delete n.fill; return n; });
+        p.sel = c.parts.length;
+        c.parts.push(...copies);
         fitLot();
         renderDesign();
       },
