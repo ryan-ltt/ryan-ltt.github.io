@@ -2377,7 +2377,7 @@ async function boot() {
   // An end that already has an extension being built or open carries on from that extension's last station (player's
   // ask, 2026-12-18: extend an extension); the new one is still an extension of the line (extend.line).
   const endHandle = (end, label, base = null) => {
-    const p = railPlans().find((x) => x.extend?.station === end.station);
+    const p = railPlans().find((x) => x.extend?.line === end.line && x.extend.station === end.station); // (lines 2 and 5 both end at Kennedy)
     if (p?.project) {
       const sts = evalOf(p).stations;
       const pe = planEnds(p).find((e) => e.at === 'end');
