@@ -423,10 +423,11 @@ export class RailService {
     this.stored = {}; // model → trains in storage
     this.high = {}; // station id → true: it has light metro platforms
     this.joined = {}; // station id → the station it was joined to as one interchange (main.js join)
+    this.names = {}; // city station id → the name you gave it
     try {
       const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s) Object.assign(this, { lines: s.lines ?? {}, timetables: s.timetables ?? {}, bought: s.bought ?? {}, orders: s.orders ?? [], joined: s.joined ?? {}, model: s.model ?? {},
-        switching: s.switching ?? {}, stored: s.stored ?? {}, high: s.high ?? {} });
+        switching: s.switching ?? {}, stored: s.stored ?? {}, high: s.high ?? {}, names: s.names ?? {} });
     } catch (e) {
       console.warn('Could not read the saved rail service', e);
     }
@@ -434,7 +435,7 @@ export class RailService {
 
   save() {
     store.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders, joined: this.joined, model: this.model,
-      switching: this.switching, stored: this.stored, high: this.high }));
+      switching: this.switching, stored: this.stored, high: this.high, names: this.names }));
   }
 
   st(id) {

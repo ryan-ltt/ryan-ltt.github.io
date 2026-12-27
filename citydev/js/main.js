@@ -142,6 +142,9 @@ async function boot() {
     loadJSON('data/toronto/zones.json'),
     loadJSON('data/toronto/track.json?v=3'), // the track under the subway and LRT lines (SPEC §12.3 stage 1b)
   ]);
+  // City stations you renamed (`was`: the city's name), before anything reads them.
+  const railService = new RailService();
+  for (const s of rail.stations) if (railService.names[s.id]) { s.was = s.name; s.name = railService.names[s.id]; }
   const cityRing = boundary.geometry.coordinates[0][0];
   const inCity = (lon, lat) => {
     let inside = false;
@@ -408,7 +411,7 @@ async function boot() {
     selected = null;
     highlightLine(map, st.lines.length === 1 ? st.lines[0] : null);
     lineTable.select(null);
-    showStation(panel, st, linesById, (lineId) => selectLine(lineId, true), clear);
+    showStation(panel, st, linesById, (lineId) => selectLine(lineId, true), clear, (n) => renameStation(id, n), nameField);
     // Closed by a change (on some or all of its lines): said, with how to reopen it.
     const shutOn = st.lines.filter((l) => railService.lines[l]?.closed.includes(id));
     if (shutOn.length) {
@@ -442,7 +445,7 @@ async function boot() {
       ...(group.length > 1 ? [{ label: 'Separate this station', on: () => { separate(id); again(); } }] : []),
       ...joinable(id).map((b) => ({ label: `Join as interchange with ${b.name}`, on: () => { join(id, b.id); again(); } })),
     ];
-    showNewStation(panel, name, lineIds.map(lineObj), { onRename: stationsById[canonOf(id)] ? null : (n) => renameStation(id, n), onClose: clear,
+    showNewStation(panel, name, lineIds.map(lineObj), { onRename: (n) => renameStation(id, n), onClose: clear,
       onPickLine: (l) => (linesById[l] ? selectLine(l) : selectPlan(l)), joined: group.length > 1, joins }, nameField);
     openStop = canonOf(id); // (the simulation knows a joined station by its interchange's id)
   };
@@ -541,10 +544,29 @@ async function boot() {
     }
     joinsChanged();
   };
-  // A new station renamed: in its plan (and, for an infill station already open, in the line's finished changes),
-  // then on the map and in the simulation.
+  // A station's new name where a copy of it is kept: extensions that leave from it, bus routes that stop there.
+  const nameCopies = (id, name) => {
+    const ids = groupOf(id);
+    for (const p of railPlans()) if (ids.includes(p.extend?.station)) { p.extend.name = name; planEvals.delete(p.id); }
+    for (const r of network.routes) for (const d of r.dirs ?? []) for (const s of d.stops) if (ids.includes(s.id)) s.name = name;
+    network.save();
+    ownCache.clear();
+    wholeCache.clear();
+  };
+  // A station renamed: a city one in railService.names; a new one in its plan (and, for an infill station already
+  // open, in the line's finished changes). Then on the map and in the simulation.
   const renameStation = (id, name) => {
     id = canonOf(id); // (a joined station is named by its interchange)
+    const c = stationsById[id];
+    if (c) {
+      c.was ??= c.name;
+      c.name = railService.names[id] = name;
+      railService.save();
+      cityGeo = cityLabelKey = null; // (its label drawn again)
+      nameCopies(id, name);
+      renameDone();
+      return;
+    }
     const r = stationRef(id);
     if (!r) return;
     (r.s ?? r.add).name = name;
@@ -553,12 +575,13 @@ async function boot() {
       if (a) { a.name = name; railService.save(); }
     }
     planEvals.delete(r.p.id);
+    nameCopies(id, name);
     renameDone(r.p);
   };
   // After a station of plan p is renamed: saved, its plan's panel (if open) and the map redrawn, the simulation told.
-  const renameDone = (p) => {
+  const renameDone = (p = null) => {
     plans.save();
-    drawPlans(selected === p.id ? { selected: p.id } : {});
+    drawPlans(p && selected === p.id ? { selected: p.id } : {});
     syncWorks();
     applyNetwork();
     listPlans();
@@ -1714,7 +1737,7 @@ async function boot() {
   let railInfo = () => null; // a rapid-transit contract's grant and attachable plans (set with the projects)
   const applyNetwork = () => {
     const closed = closedLines();
-    sim?.postMessage({ type: 'lines', lines: [...network.lineDefs(finance.fleet), ...closed.lines], suspend: closed.suspend, stations: closed.stations ?? [] });
+    sim?.postMessage({ type: 'lines', lines: [...network.lineDefs(finance.fleet), ...closed.lines], suspend: closed.suspend, stations: closed.stations ?? [], names: railService.names });
     // Stations bike parking can serve (bike and ride): rail, LRT, GO, streetcar stops, and your lines'.
     setBikeParkStations([...rail.stations.filter((s) => s.inCity !== false), ...rail.stops.filter((s) => s.id.startsWith('SC')), ...(closed.stations ?? [])]
       .map((s) => ({ id: s.id, name: s.name, lon: s.lon, lat: s.lat })));
@@ -1858,7 +1881,6 @@ async function boot() {
   // ---------------- rail plans (M5 stage 1): drawn with the rail tool, listed in Build, not built yet
   const planCtx = planContext(rail, zones, boundary, track);
   const plans = new RailPlans();
-  const railService = new RailService();
   window.citydev.railService = railService;
   planCtx.offStreet = (id) => railService.offStreet(id);
   // The in-house team (SPEC §6.9): its cuts apply to every project's work, its salaries to the books.
@@ -2098,6 +2120,8 @@ async function boot() {
         onRename: (j, name) => {
           p.stations[j].name = name;
           planEvals.delete(p.id);
+          const id = `${p.id}:${evalOf(p).stations.findIndex((s) => s.j === j)}`;
+          if (canonOf(id) === id) nameCopies(id, name);
           renameDone(p);
           // Drawn again with the new name (its work, interchanges), the field moved to kept.
           setTimeout(() => {

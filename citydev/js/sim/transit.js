@@ -206,6 +206,15 @@ export function buildNetwork(rail, kx, ky, walkAt = () => WEIGHT.walk) {
   return net;
 }
 
+// City stations renamed by the player: {id: name}.
+export function nameStations(net, names) {
+  for (const [id, name] of Object.entries(names)) {
+    if (net.info.has(id)) net.info.get(id).name = name;
+    const k = net.stopIndex.get(id);
+    if (k !== undefined) net.stops[k].name = name;
+  }
+}
+
 // Replace the player's lines (a full list, rail.json line format plus `stops` for new stop definitions):
 // unchanged lines stay, changed ones are retired and added again, missing ones are retired. A line is known by
 // its `key` (default its id): the open pieces of a line closed for works share its id, so its numbers stay

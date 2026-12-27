@@ -398,16 +398,18 @@ export function showStop(panel, name, kind, served, onPick, onClose) {
   panel.querySelectorAll('.lines button').forEach((b) => { b.onclick = () => onPick(b.dataset.line); });
 }
 
-export function showStation(panel, station, linesById, onPickLine, onClose) {
+const nameInput = (name) => `<input class="name-edit" value="${esc(name)}" aria-label="Station name" title="Rename this station">`;
+export function showStation(panel, station, linesById, onPickLine, onClose, onRename, nameField) {
   const served = station.lines.map((id) => linesById[id]);
   panel.innerHTML = `
     <button class="close back">Back</button>
-    <h2>${esc(station.name)}</h2>
+    <h2>${station.inCity ? nameInput(station.name) : esc(station.name)}</h2>
     <div class="kind">${served.length > 1 ? 'Interchange' : 'Station'}${station.inCity ? '' : ' · outside the city'}</div>
     <div class="lines">${served.map((l) => `<button data-line="${l.id}" title="${esc(l.name)}">${chip(l)}</button>`).join('')}</div>
     ${STOP_LIVE}
     ${station.inCity ? '' : '<div class="note">Outside the City of Toronto: part of the network, but not buildable.</div>'}`;
   panel.hidden = false;
+  if (station.inCity) nameField(panel.querySelector('.name-edit'), onRename);
   panel.querySelector('.close').onclick = onClose;
   panel.querySelectorAll('.lines button').forEach((b) => { b.onclick = () => onPickLine(b.dataset.line); });
 }
@@ -470,12 +472,12 @@ export function updateVehicle(panel, m, now, onPick) {
 
 // A station the player added (a new line's, an extension's or an infill station): its name, which can be changed,
 // its line, and live numbers as for the city's stations.
-// A station you built: its lines (more than one once joined as an interchange), its name (fixed when it joined a
-// city station: onRename null) and the interchange choices, joins: [{label, on}].
+// A station you built: its lines (more than one once joined as an interchange), its name (its
+// interchange's) and the interchange choices, joins: [{label, on}].
 export function showNewStation(panel, name, lines, { onRename, onPickLine, onClose, joined, joins }, nameField) {
   panel.innerHTML = `
     <button class="close back">Back</button>
-    <h2>${onRename ? `<input class="name-edit" value="${esc(name)}" aria-label="Station name" title="Rename this station">` : esc(name)}</h2>
+    <h2>${nameInput(name)}</h2>
     <div class="kind">${joined ? 'Interchange' : 'New station'}</div>
     <div class="lines">${lines.map((l) => `<button data-line="${l.id}" title="${esc(l.name)}">${chip(l)}</button>`).join('')}</div>
     ${joins.length ? `<div class="note">${joined ? 'Joined as one station: riders change lines here without a walk.'
@@ -486,7 +488,7 @@ export function showNewStation(panel, name, lines, { onRename, onPickLine, onClo
   panel.querySelector('.close').onclick = onClose;
   panel.querySelectorAll('.lines button').forEach((b) => { b.onclick = () => onPickLine(b.dataset.line); });
   panel.querySelectorAll('[data-join]').forEach((b) => { b.onclick = () => joins[Number(b.dataset.join)].on(); });
-  if (onRename) nameField(panel.querySelector('.name-edit'), onRename);
+  nameField(panel.querySelector('.name-edit'), onRename);
 }
 
 export function hidePanel(panel) {

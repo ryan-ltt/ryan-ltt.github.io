@@ -14,7 +14,8 @@
 //                `now`, as at load)
 //               {type: 'lines', lines, suspend}  (the player's lines, all of them, in rail.json's line format plus
 //                `stops`: definitions of stops not in rail.json, and the city lines closed for works (their
-//                open pieces are among `lines`); takes effect at once, see setPlayerLines)
+//                open pieces are among `lines`); `names`: city stations renamed, {id: name}; takes effect at once, see
+//                setPlayerLines)
 //               {type: 'works', sites: [[lon, lat, metres, factor]…]}  (construction sites: simulated roads within
 //                that distance keep that share of their capacity, from the next car assignment; roads.js)
 //               {type: 'events', events}  (big events: [{day, lon, lat, zone, start, end, fans}], trips.js; a day's
@@ -64,7 +65,7 @@ import { demolish, develop, makeGrowth, underLot } from './growth.js';
 import { applyGrades, applyPriority, busStretchMinutes, carPriority, freeAt, roadSignals, signalDelays } from './transit.js';
 import { laneFree, laneState } from './buslanes.js';
 import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, ownWay, roadFwd, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
-  servicePeriodOf, setPlayerLines, setWalkDetours, stopsNear, Trains, walkMetres, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
+  servicePeriodOf, nameStations, setPlayerLines, setWalkDetours, stopsNear, Trains, walkMetres, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { buildWalkGraph, decodeDetours, FAR_M, walkDetourJob } from './walk.js';
 import { chooseTrip, destCost, KNOBS, linkShare, MODES, setBikeParks, setBikeShare, setHubStops, setLots, setParking, setUpTravel, transitFrom } from './travel.js';
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, enterArcs, Flows, freightFlows, inRing, laneArcs, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, stretchMinutes,
@@ -2316,7 +2317,7 @@ onmessage = (e) => {
   if (m.type === 'demolish') for (const x of m.list) pendingDemos.set(x.id, x);
   // A site being planned, or buildings to demolish (ring, sim, devs): who it would displace.
   if (m.type === 'underLot') postMessage({ type: 'underLot', req: m.req, ...(growth ? underLot(growth, city, m) : { pending: true }) });
-  if (m.type === 'lines' && city) { railStops = [...cityRailStops, ...(m.stations ?? [])]; setLines(m.lines, m.suspend ?? []); restoreLines(); }
+  if (m.type === 'lines' && city) { nameStations(net, m.names ?? {}); railStops = [...cityRailStops, ...(m.stations ?? [])]; setLines(m.lines, m.suspend ?? []); restoreLines(); }
   // The city's streetcar lines on the player's timetable (feedback after M6): {lineId: {weekday: [24], …}}; a line
   // left out goes back to its own service. Dispatch reads trips an hour as it goes, so it takes effect at once.
   if (m.type === 'tph' && city) {

@@ -116,7 +116,7 @@ const FIND = {
     const rapid = new Set(C.rail.lines.filter((l) => l.mode === 'subway' || l.mode === 'lrt').map((l) => l.id));
     let best = null;
     for (const st of C.rail.stations) {
-      if (!st.inCity || places.has(`station:${st.name}`)) continue;
+      if (!st.inCity || places.has(`station:${st.was ?? st.name}`)) continue;
       const line = st.lines.find((l) => rapid.has(l));
       if (!line) continue;
       const z = C.developments.zoneOf(st.lon, st.lat);
@@ -126,7 +126,7 @@ const FIND = {
     }
     if (!best) return null;
     const nb = C.nb[A.nbOf(best.z)].name;
-    return { key: `station:${best.st.name}`, areas: { home: [nb] },
+    return { key: `station:${best.st.was ?? best.st.name}`, areas: { home: [nb] },
       vars: { place: best.st.name, nb, line: best.line, lineName: C.rail.lines.find((l) => l.id === best.line)?.name ?? best.line, site: { lon: best.st.lon, lat: best.st.lat } } };
   },
   // Industrial land: the neighbourhood with the most jobs in zones of workplaces and few residents (outside
