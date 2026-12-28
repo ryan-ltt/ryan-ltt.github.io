@@ -9,7 +9,7 @@
 // and the closures it would cause, and can carry a replacement bus route for them.
 
 import { CHANGE_STATIONS, CHANGE_TRACK, setChangeView } from '../map/railplans.js';
-import { blankPart, CHANGE_LABEL, changeTitle, evaluateChange, tunnels } from '../game/railchange.js';
+import { blankPart, CHANGE_LABEL, changeTitle, evaluateChange, nearestM, tunnels } from '../game/railchange.js';
 import { GRADE_LABEL, GRADES } from '../game/railplan.js';
 import { chip } from './panels.js';
 import { money } from '../game/finance.js';
@@ -133,17 +133,7 @@ export class ChangeEditor {
         this.snapshot();
         const s = this.stretches.units[u];
         const at = this.stretches[s.k].at;
-        // Metres along the line where the click falls: the nearest point of the part.
-        const p = [e.lngLat.lng, e.lngLat.lat];
-        let best = 0;
-        let bd = Infinity;
-        const n = 40;
-        for (let i = 0; i <= n; i++) {
-          const q = at(s.m0 + ((s.m1 - s.m0) * i) / n);
-          const dd = Math.hypot(q[0] - p[0], (q[1] - p[1]) * 1.4);
-          if (dd < bd) { bd = dd; best = i; }
-        }
-        const m = Math.round(s.m0 + ((s.m1 - s.m0) * best) / n);
+        const m = Math.round(nearestM(s, [e.lngLat.lng, e.lngLat.lat])); // (metres along the line)
         const [lon, lat] = at(m);
         const add = { m, lon, lat, name: '…' };
         c.add.push(add);

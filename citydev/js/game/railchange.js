@@ -66,6 +66,24 @@ export function stretchesOf(line, track) {
   return stretches;
 }
 
+// Metres along the line of the point of a part (one of `stretches.units`) nearest [lon, lat].
+export function nearestM(unit, [lon, lat]) {
+  let m = unit.m0;
+  let best = unit.m0;
+  let bd = Infinity;
+  for (let i = 1; i < unit.coords.length; i++) {
+    const [a, b] = [unit.coords[i - 1], unit.coords[i]];
+    const [dx, dy] = [(b[0] - a[0]) * KX, (b[1] - a[1]) * KY];
+    const [px, py] = [(lon - a[0]) * KX, (lat - a[1]) * KY];
+    const len = Math.hypot(dx, dy);
+    const f = len ? Math.max(0, Math.min(1, (px * dx + py * dy) / (len * len))) : 0;
+    const d = Math.hypot(px - dx * f, py - dy * f);
+    if (d < bd) { bd = d; best = m + len * f; }
+    m += len;
+  }
+  return Math.max(unit.m0, Math.min(unit.m1, best));
+}
+
 // Runs of consecutive indices: [[a, b]] inclusive.
 export function runsOf(sel) {
   const ks = [...new Set(sel)].sort((a, b) => a - b);
