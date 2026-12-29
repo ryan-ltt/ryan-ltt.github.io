@@ -2537,7 +2537,10 @@ export class Trains {
   // does, from where it stands, behind it (a continue event: wake).
   driveLeg(tr, L, t, s, v) {
     const M = L.model;
-    const leaders = this.leadersOf(tr, L, t, s);
+    let leaders = this.leadersOf(tr, L, t, s);
+    // (standing, it doesn't wait for one that is itself waiting for it: where two routes' paths meet, each can see the
+    // other as ahead, and they and all behind them would stand there for good)
+    if (v < 1e-9) leaders = leaders.filter((Ld) => Ld.same || !this.waitsFor(Ld.Y, tr));
     if (MODE[this.net.lines[this.net.services[tr.v].line].mode].passes) {
       const by = leaders.filter((Ld) => {
         const st = Ld.standAt(t);
@@ -2553,6 +2556,12 @@ export class Trains {
       }
     }
     return this.followLeg(L, leaders, t, s, v);
+  }
+
+  // Whether a vehicle standing behind another (waits), and that one behind the next, and so on, comes back to tr.
+  waitsFor(Y, tr) {
+    for (let o = Y.waits, n = 0; o && !o.gone && n < 100; o = o.waits, n++) if (o === tr) return true;
+    return false;
   }
 
   // A vehicle sets off again at game minute c from where it stands (one passed it): its leg is worked out then.
@@ -2604,7 +2613,7 @@ export class Trains {
       if (r.why === 'cut') {
         const G = planFrom(M, s, t, v);
         P.push(...G.P);
-        return { P, T: G.T, s: M.S, v: G.v, cont: t };
+        return { P, T: G.T, s: M.S, v: G.v, cont: t, waits: v < 1e-9 ? r.who : null };
       }
     }
   }
@@ -2615,7 +2624,7 @@ export class Trains {
   // for, the incident) and, after a moment to react, behind each vehicle ahead (leaders). Returns {why: 'end' (it got
   // to the end of the leg, or stopped behind one standing at the stop it calls at, within its berths: M.zone),
   // 'free' (the ones ahead are far enough to plan by planFrom again) or 'cut' (held by one ahead past that one's
-  // firm minute: it carries on once more is known), t, s, v}.
+  // firm minute: it carries on once more is known; who: that one), t, s, v}.
   stepFrom(L, leaders, P, t, s, v) {
     const M = L.model;
     const { pts, what, caps, A, S, stopEnd, endCap } = M;
@@ -2667,7 +2676,7 @@ export class Trains {
         stopIn(Math.max(0, wb - s));
         return { why: 'end', t, s, v };
       }
-      if (who && held && t >= who.firm) return { why: 'cut', t, s, v };
+      if (who && held && t >= who.firm) return { why: 'cut', t, s, v, who: who.Y };
       free = who && held ? 0 : free + 1;
       if (free >= FOLLOW.freeSteps) {
         const F = planFrom(M, s, t, v);
@@ -2714,6 +2723,7 @@ export class Trains {
     else tr.stands?.delete(next);
     tr.vNow = r.v;
     tr.cont = r.cont;
+    tr.waits = r.waits ?? null; // (the one it stands behind: waitsFor)
     const delta = r.T - tr.t0 - tr.arrive[next];
     if (delta) for (let j = next; j < tr.arrive.length; j++) { tr.arrive[j] += delta; tr.depart[j] += delta; }
   }
