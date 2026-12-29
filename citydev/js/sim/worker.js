@@ -74,6 +74,7 @@ import { chooseTrip, destCost, KNOBS, linkShare, MODES, setBikeParks, setBikeSha
 import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, enterArcs, Flows, freightFlows, inRing, laneArcs, packFlows, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, skimRoads, stretchMinutes,
   tollArcs, trucksPer, worstStretches, unpackFlows } from './roads.js';
 import { CLEARED, edgeCoords, withPlayerStreets } from './playerstreets.js';
+import { outerAt, TrackSides } from '../map/tracksides.js';
 import { mulberry32 } from './rng.js';
 import { buildBusGraph, withOutside, placeName, refit, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
 import { along, buildStreetPaths, sideAlong, streetPath as walkPath } from './streetpaths.js';
@@ -800,6 +801,13 @@ function withStreets(defs) {
       });
     }
     if (def.mode !== 'lrt' && def.mode !== 'streetcar') continue;
+    // Express trains run on their locals' streets.
+    const local = def.express && defs.find((o) => o.key === def.express)?.services[0];
+    if (local) {
+      const [sv] = def.services;
+      if (local.road && sv.street) sv.road = { ...local.road, stopAt: sv.stops.map(([, m]) => local.road.stopAt[local.stops.findIndex(([, x]) => Math.abs(x - m) < 1)]) };
+      continue;
+    }
     const own = new Map((def.stops ?? []).map((s) => [s.id, s]));
     for (const sv of def.services) {
       if ((def.mode === 'lrt' && !sv.street?.some(Boolean)) || sv.road) continue;
@@ -1557,14 +1565,12 @@ function finish(trip, time) {
 // look up. `rows`: the services to send, in order. With each point, `sides`: where a vehicle going each way is
 // drawn up close, in metres to the right of the path (outbound, back): streetcars and LRT on the track on their right
 // (a route's path follows one of a double track; streettrack.json has both; a subway or LRT line with none there has
-// one each side of its path, as decks.js draws them), buses on the right of the street.
+// one each side of its path, as decks.js draws them; an express on four tracks, on the outer ones), buses on the right of the street.
 const PATH_STEP = 20;
 const PATH_WIDTH = 4096; // 82 km a row; the longest service is under 50 km
 const BUS_SIDE_M = 1.8;
-const TRACK_SIDE_M = 2.1; // (decks.js TRACK_M)
-const TRACK_NEAR_M = 7; // a track this close beside the path, running along it, is one it could be on
 let sideTrack = null; // streettrack.json
-let trackGrid = null; // its pieces in metres, by 50 m cell
+let trackSides = null; // where its tracks lie (map/tracksides.js)
 function servicePaths(rows) {
   const data = new Float32Array(PATH_WIDTH * rows.length * 2);
   const sides = new Float32Array(PATH_WIDTH * rows.length * 2);
@@ -1572,6 +1578,8 @@ function servicePaths(rows) {
     const v = net.services[vi];
     const length = v.cum[v.cum.length - 1];
     const mode = net.lines[v.line].mode;
+    const pos = v.dirs[0].pos;
+    const turn = { at: [pos[0], pos[pos.length - 1]], trainM: net.lines[v.line].lengthM };
     for (let i = 0; i < PATH_WIDTH; i++) {
       const m = Math.min(length, i * PATH_STEP);
       let [lon, lat] = pointAt(v, m);
@@ -1584,66 +1592,19 @@ function servicePaths(rows) {
       }
       data[o] = mercX(lon) - AX;
       data[o + 1] = mercY(lat) - AY;
-      if (mode === 'bus') { sides[o] = BUS_SIDE_M; sides[o + 1] = -BUS_SIDE_M; } else if ((mode === 'streetcar' || mode === 'lrt' || mode === 'subway') && i * PATH_STEP <= length + PATH_STEP) {
+      if (mode === 'bus') { sides[o] = BUS_SIDE_M; sides[o + 1] = -BUS_SIDE_M; } else if ((mode === 'streetcar' || mode === 'lrt' || mode === 'subway' || mode === 'regional') && i * PATH_STEP <= length + PATH_STEP) {
         const [l0, a0] = pointAt(v, Math.max(0, m - 5));
         const [l1, a1] = pointAt(v, Math.min(length, m + 5));
         const own = mode === 'streetcar' ? null : net.lines[v.line].id;
-        const [s0, s1] = trackSides(own, lon * net.kx, lat * net.ky, (l1 - l0) * net.kx, (a1 - a0) * net.ky);
-        sides[o] = s0;
-        sides[o + 1] = s1;
+        trackSides ??= new TrackSides(sideTrack?.tracks, net.kx, net.ky);
+        const [s0, s1] = trackSides.at(own, lon * net.kx, lat * net.ky, (l1 - l0) * net.kx, (a1 - a0) * net.ky);
+        const out = net.lines[v.line].express ? outerAt(v.quad, m, length, turn) : 0;
+        sides[o] = s0 + out;
+        sides[o + 1] = s1 - out;
       } else if (i > 0) { sides[o] = sides[o - 2]; sides[o + 1] = sides[o - 1]; }
     }
   });
   return { paths: data, sides, pathWidth: PATH_WIDTH, pathRows: net.services.length, pathStep: PATH_STEP };
-}
-
-// The tracks beside a path at (x, y) metres going (dx, dy): metres to the right of it of the rightmost track each way
-// would take (outbound: the most to the right; back: the most to the left), 0 where there is none. own: a subway or
-// LRT line, only on its own track.
-function trackSides(own, x, y, dx, dy) {
-  if (!trackGrid) {
-    trackGrid = new Map();
-    for (const t of sideTrack?.tracks ?? []) {
-      for (let i = 0; i + 3 < t.c.length; i += 2) {
-        const a = [(t.c[i] / 1e5) * net.kx, (t.c[i + 1] / 1e5) * net.ky];
-        const b = [(t.c[i + 2] / 1e5) * net.kx, (t.c[i + 3] / 1e5) * net.ky];
-        const seen = new Set();
-        for (const p of [a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]]) {
-          const key = `${Math.floor(p[0] / 50)},${Math.floor(p[1] / 50)}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          if (!trackGrid.has(key)) trackGrid.set(key, []);
-          trackGrid.get(key).push([a, b, t.lines]);
-        }
-      }
-    }
-  }
-  const L = Math.hypot(dx, dy);
-  const none = own ? [TRACK_SIDE_M, -TRACK_SIDE_M] : [0, 0];
-  if (!L) return none;
-  const ux = dx / L;
-  const uy = dy / L;
-  let lo = Infinity;
-  let hi = -Infinity;
-  const cx = Math.floor(x / 50);
-  const cy = Math.floor(y / 50);
-  for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) {
-    for (const [a, b, ids] of trackGrid.get(`${i},${j}`) ?? []) {
-      if (own && !ids?.includes(own)) continue;
-      const vx = b[0] - a[0];
-      const vy = b[1] - a[1];
-      const vl = Math.hypot(vx, vy);
-      if (!vl || Math.abs((vx * ux + vy * uy) / vl) < 0.85) continue;
-      const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / (vl * vl)));
-      const qx = a[0] + vx * t - x;
-      const qy = a[1] + vy * t - y;
-      if (Math.hypot(qx, qy) > TRACK_NEAR_M) continue;
-      const lat = qx * uy - qy * ux; // (to the right of the way it goes)
-      lo = Math.min(lo, lat);
-      hi = Math.max(hi, lat);
-    }
-  }
-  return hi === -Infinity ? none : [hi, lo];
 }
 
 // Web Mercator (0..1), relative to an anchor near the city so float32 keeps sub-metre precision.
@@ -1876,7 +1837,7 @@ function vehicleInfo(id) {
   const dir = sv.dirs[tr.d];
   const last = dir.stops.length - 1;
   const stop = (k) => net.stops[dir.stops[Math.min(k, last)]]?.name ?? '';
-  const info = { type: 'vehicle', id, line: line.id, toward: stop(last), riders: tr.riders.length * K, cap: line.cap, runs: tr.runs,
+  const info = { type: 'vehicle', id, line: line.id, express: !!line.express, toward: stop(last), riders: tr.riders.length * K, cap: line.cap, runs: tr.runs,
     since: tr.since, late: tr.live && tr.late !== undefined ? tr.late : null };
   if (tr.t0 === Infinity) {
     const q = trains.idle.get(tr.v * 2 + tr.d) ?? [];

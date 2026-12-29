@@ -16,7 +16,7 @@
 import { setTrackLines } from './layers.js';
 import { applyRules, removedStreets, RULE_FIELDS } from '../sim/playerstreets.js';
 import { drawnLanes, laneState } from '../sim/buslanes.js';
-import { deckPlatforms, deckTracks } from './decks.js';
+import { deckPlatforms, deckTracks, quadTracks } from './decks.js';
 import { edgeSection, LANE_M, section, VERGE_M, WALK_M } from './section.js';
 
 export const LANES_MIN_Z = 16;
@@ -607,6 +607,8 @@ function trackIndex(t, D) {
       return [{ kind: x.kind, pts, platform: x.side, up: Math.max(0, ...on.map((r) => r.up)) }];
     }),
     ...deckTracks(D).flatMap((x) => byGrade(x.pts, false, D, x.line).filter((y) => y.up).map((y) => ({ kind: 1, platform: 0, colour: x.colour, ...y }))),
+    // (four-track stretches: always by the line's grades now)
+    ...quadTracks(D, t).flatMap((x) => byGrade(x.pts, false, { at: D.at, changed: new Set([x.line]) }, x.line).map((y) => ({ kind: 1, platform: 0, colour: x.colour, ...y }))),
     ...deckPlatforms(D).map((x) => ({ kind: 1, pts: x.pts, platform: x.side, up: runsAt(D, x.line, x.pts[x.pts.length >> 1], false).up })),
   ];
   const cells = new Map();

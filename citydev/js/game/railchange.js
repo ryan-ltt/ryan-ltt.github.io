@@ -1,13 +1,13 @@
 // Changes to a line in service (SPEC §12.3 stage 1c): select stretches of a subway or LRT line and plan one
 // change to them, costed and timed like new track, with the closures it would cause. A GO line (feedback after
-// M6) takes only infill stations, inside the city (main.js gives it surface stretches, to the city limits); Metrolinx
+// M6) takes infill stations and two more tracks, inside the city (main.js gives it surface stretches, to the city limits); Metrolinx
 // then stops every train there.
 //
 // A change plan: {id, kind: 'change', line, parts, replacement}. Its parts (player's ask, 2026-12-19: re-grade a
 // stretch and close stations in one project) are at most one of each kind, each with its own selection
 // (sel: part indices u):
 //   {type: 'regrade', sel, grade}                 bury, elevate or bring down the selected stretches
-//   {type: 'tracks', sel}                         double → four tracks (more trains an hour; express later)
+//   {type: 'tracks', sel}                         double → four tracks (more trains an hour, and room for expresses to pass)
 //   {type: 'stations', sel, add: [{m, lon, lat, name}], close: [station id], open: [station id], lengthen, high}
 //                                                 infill, close, reopen (stations a change closed), longer platforms
 //   {type: 'convert', sel, grade}                 LRT → subway, the whole line; its street-running track goes to
@@ -29,7 +29,8 @@ const CLOSE_DAYS = 3; // closing or reopening stations and nothing else: notice 
 const DENSE = { from: 1000, span: 2500 };
 export const CHANGE_LABEL = { regrade: 'Re-grade', tracks: 'Add tracks', stations: 'Stations', convert: 'Convert' };
 // A GO or UP Express infill station: about $100M with the density factor (×1–2), open in 14 days, 1 km from the next station.
-const GO_CHANGE = { perStation: { surface: 60e6 }, daysPerStation: { surface: 3 }, spacing: 2000 };
+// Two more tracks on its corridor: $100M a km (perKm × QUAD.track), inside the city.
+const GO_CHANGE = { perKm: { surface: 100e6 / 0.7 }, daysPerKm: { surface: 2 }, perStation: { surface: 60e6 }, daysPerStation: { surface: 3 }, spacing: 2000 };
 
 const LAT0 = 43.7;
 const KX = 111320 * Math.cos((LAT0 * Math.PI) / 180);
@@ -267,7 +268,7 @@ function evaluatePart(c, line, stretches, ctx) {
       const x = units[u];
       const [lon, lat] = mid(x);
       km += len(x);
-      track += len(x) * M.perKm[x.grade] * QUAD.track * (x.grade === 'tunnel' ? 1 : dense(lon, lat));
+      track += len(x) * M.perKm[x.grade] * QUAD.track * (x.grade === 'tunnel' || line.mode === 'regional' ? 1 : dense(lon, lat));
       days += len(x) * M.daysPerKm[x.grade] * QUAD.days;
     }
     add(`Two more tracks, ${km.toFixed(1)} km`, track);
@@ -280,7 +281,7 @@ function evaluatePart(c, line, stretches, ctx) {
       res.problems.push('The selection already has four tracks');
       res.nothing = true;
     }
-    res.note = 'The line keeps running beside the work. Four tracks let more trains run an hour, and express trains pass locals (express service comes later).';
+    res.note = 'The line keeps running beside the work. Expresses can then skip the stations between these stretches: set them in the line’s Timetable.';
   } else if (c.type === 'stations') {
     for (const s of c.add) {
       const k = stretches.findIndex((x) => x.m0 <= s.m && s.m <= x.m1);

@@ -219,7 +219,7 @@ export class Arcs {
     this.C = contracts;
     this.defs = new Map();
     this.areas = new Map();
-    this.launch = defs.map((d) => d.id); // the hand-written ten; templates start once all are done
+    this.launch = defs.map((d) => d.id); // the hand-written ten; templates start once all are done, or in a quiet spell
     this.templates = templates;
     this.made = []; // the arcs made from templates, whole (saved: the place was the city's at the time)
     for (const d of defs) this.addDef(d);
@@ -278,7 +278,7 @@ export class Arcs {
       const ready = [...this.defs.keys()].filter((id) => this.state[id].status === 'idle'
         && !this.home(id).some((n) => busy.has(n)) && this.holds(this.defs.get(id).trigger, id));
       if (ready.length) this.start(ready[0]);
-      else if (this.launch.every((id) => this.state[id].status === 'done')) this.spawn();
+      else if (C.checks - (this.lastStart ?? 0) >= ARCS.quiet || this.launch.every((id) => this.state[id].status === 'done')) this.spawn();
     }
     this.save();
   }
@@ -461,7 +461,7 @@ export class Arcs {
     const order = !!t.order;
     const fields = { ...cand.c, ...tag, key, issuer: t.issuer ?? (order ? 'metrolinx' : cand.c.issuer),
       title: t.title ?? (order && t.project ? `Provincial order: the ${t.project}` : cand.c.title),
-      start: cand.start, now: cand.start, target, gap, lower: !!cand.lower, mandate: !!t.mandate || order, order,
+      start: cand.start, now: cand.now ?? cand.start, target, gap, lower: !!cand.lower, mandate: !!t.mandate || order, order,
       project: t.project, difficulty: t.difficulty ?? cand.difficulty ?? 3, deadline: t.deadline ?? cand.deadline };
     const c = cand.c.rail ? C.priceRail(fields, t.pay ?? (order ? RAIL.order.payShare : 1), order ? RAIL.order.grantShare : RAIL.grantShare)
       : C.price(fields, t.pay ?? 1);
@@ -513,13 +513,18 @@ export class Arcs {
     // A commute from its fields and the day's commuters: its target the family's usual gain (a share of the flow, at
     // least its minimum), but at most 60% of those not yet on transit (an arc's flows can be small), and never past
     // contracts.mostOf. All on the usual weekday (the last five), as it is judged. already: too little left to gain.
+    // A rail-sized one starts from the first day of the game, if that was lower (player's report, 2026-12-28): a line
+    // you built before being asked for it counts, and one that has done the job already meets the step.
     const commute = (c, all, T, step, difficulty) => {
       const usual = C.usualCommuters(c) ?? all;
       const now = C.measure(c) ?? C.measureDay(c, d);
+      const first = c.rail && C.baseline ? C.measureDay(c, C.baseline) : now;
+      const start = Math.min(now, first);
       const most = C.mostOf(c, usual);
-      const gain = Math.max(20, Math.min(Math.max(T.minGap, T.share * usual), 0.6 * (usual - now)));
-      return { c: { ...c, commuters: usual }, start: now, target: FN.round(now + gain, step), most,
-        already: most - now < Math.max(20, 0.05 * usual), vars: { commuters: usual, ...people(c.fromSet) }, difficulty };
+      const gain = Math.max(20, Math.min(Math.max(T.minGap, T.share * usual), 0.6 * (usual - start)));
+      const target = FN.round(start + gain, step);
+      return { c: { ...c, commuters: usual, ...(start < now ? { fromFirst: true } : {}) }, start, now, target, most,
+        already: most - now < Math.max(20, 0.05 * usual) || (start < now && now >= Math.min(target, most)), vars: { commuters: usual, ...people(c.fromSet) }, difficulty };
     };
     if (t.family === 'commute') {
       const fromSet = A[t.from];

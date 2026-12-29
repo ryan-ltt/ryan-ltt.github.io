@@ -4,12 +4,14 @@
   "lead": "metrolinx",
   "areas": {
     "harbour": ["South Riverdale"],
-    "east": ["Clairlea-Birchmount", "Scarborough Village", "Kennedy Park", "Agincourt North", "Milliken"]
+    "east": ["Clairlea-Birchmount", "Scarborough Village", "Kennedy Park", "Agincourt North", "Milliken"],
+    "north": ["Thorncliffe Park", "Flemingdon Park"],
+    "downtown": ["Yonge-Bay Corridor", "Wellington Place", "Bay-Cloverhill", "St Lawrence-East Bayfront-The Islands"]
   },
   "home": "harbour",
   "cast": { "ward": "Toronto-Danforth", "place": "East Harbour", "developer": "Ravine Capital",
     "employer": "Head of workplace, Lakeport Financial" },
-  "trigger": { "standing": { "metrolinx": 40 }, "crowding": { "lines": ["L1"], "leftBehind": 30000 } },
+  "trigger": { "standing": { "metrolinx": 40 }, "ridership": { "line": "L1", "min": 800000 } },
   "first": "hub",
   "steps": {
     "hub": {
@@ -23,9 +25,10 @@
       "next": { "strong": "relief", "met": "relief", "poor": "relief" }
     },
     "relief": {
-      "title": "Relief for Line 1",
+      "title": "The Ontario Line",
       "contracts": [
-        { "family": "relief", "line": "L1", "order": true, "project": "Ontario Line", "mode": "subway", "km": 16 }
+        { "family": "commute", "from": "north", "to": "downtown", "order": true, "project": "Ontario Line",
+          "mode": "subway", "km": 16, "maxMin": 40 }
       ],
       "next": { "strong": "interchange", "met": "interchange", "poor": "interchange" }
     },
@@ -53,9 +56,9 @@
     "hub.start": { "who": "executive", "text": "Ten thousand desks on the old soap works. We signed because someone promised trains." },
     "hub.strong": { "who": "executive", "text": "Our staff come from all over the city now. Recruiting has never been easier." },
     "hub.poor": { "who": "executive", "text": "The building is lovely. Getting to it is not." },
-    "relief.start": { "who": "aide", "text": "The minister has ordered relief for Line 1. The money is there; please don't make us regret it." },
+    "relief.start": { "who": "aide", "text": "The minister has ordered a new line: Thorncliffe and Flemingdon Park to downtown, without Line 1. The money is there; please don't make us regret it." },
     "relief.strong": { "who": "aide", "text": "The minister cut the ribbon personally, and would like to do it again somewhere." },
-    "relief.poor": { "who": "aide", "text": "The minister has asked why Line 1 is still full. I'd prefer to have an answer." },
+    "relief.poor": { "who": "aide", "text": "The minister has asked why Thorncliffe Park is still waiting for the bus. I'd prefer to have an answer." },
     "interchange.start": { "who": "director", "text": "GO riders from Scarborough pass right by East Harbour. Give them a reason to get off there." },
     "interchange.strong": { "who": "executive", "text": "We're building a second phase. Ravine Capital already has the drawings." },
     "finale": { "who": "director", "text": "East Harbour is a downtown of its own now, and Line 1 can breathe." }

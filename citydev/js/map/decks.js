@@ -5,6 +5,7 @@
 
 import { setRailUp } from './layers.js';
 import { setWorksUp } from './railplans.js';
+import { outerAt, TRACK_M, TrackSides } from './tracksides.js';
 import { FLAT_DECKS, LANE_COLOURS, setLanesUp, setTrackDecks } from './lanes.js';
 
 const KX = 111320 * Math.cos((43.7 * Math.PI) / 180); // metres per degree here
@@ -19,7 +20,6 @@ const STATION_M = 50; // and of a station's middle
 const DIP_M = 240; // it stays up between a short bridge and more elevated track this near (most of it would be ramps)
 const MOUTH_M = 40; // a city subway's ramp starts this far inside the tunnel, clear of the streets on both sides of its mouth
 const OFF_LINE_M = 40;
-export const TRACK_M = 2.1; // each track from its line's middle, where the city's track isn't known (worker.js too)
 const DECK_M = 1.2; // thick
 const HALF_M = 3; // half its width, a track
 const PIER_M = 30; // apart
@@ -72,7 +72,7 @@ export async function setDecks3D(map, on) {
   const unpack = (c) => { const o = []; for (let i = 0; i < c.length; i += 2) o.push([c[i] / 1e5, c[i + 1] / 1e5]); return o; };
   const onStreet = (id, p) => { const a = D.at(id, ...p); return a?.street && a.h > 0.3; };
   drawDecks(map, D,
-    [...t.tracks.flatMap((x) => { const id = x.lines?.find((y) => ids.has(y)); return id ? [{ line: id, colour: x.colour, pts: unpack(x.c) }] : []; }), ...deckTracks(D)],
+    [...t.tracks.flatMap((x) => { const id = x.lines?.find((y) => ids.has(y)); return id ? [{ line: id, colour: x.colour, pts: unpack(x.c) }] : []; }), ...deckTracks(D), ...quadTracks(D, t)],
     [...t.platforms.flatMap((x) => { const pts = unpack(x.c); const id = x.kind && [...ids].find((y) => onStreet(y, pts[pts.length >> 1])); return id ? [{ line: id, pts, side: x.side, at: 2.95 }] : []; }),
       ...deckPlatforms(D)]);
 }
@@ -80,8 +80,8 @@ export async function setDecks3D(map, on) {
 /**
  * lines: [{id, colour, changed (re-graded by you), trainM, path, cum, stops: [[id, m]], pieces: [{path, cum, grades: [[m0, m1,
  * grade]], bridges ([[m0, m1]]: short ones on its surface track; the city's lines only), onRoad ([[m0, m1]]: elevated, but on
- * its street's bridge), street (its track is in streettrack.json)}]}], in the order they
- * were built.
+ * its street's bridge), street (its track is in streettrack.json)}], quad ([[m0, m1]] of its path with four tracks; or none)}], in
+ * the order they were built.
  * Returns {lines: [{…, x, y (metres), h, grade, street: by sample}], changed: Set of ids, at(id, lon, lat) → {grade, h, street} or null off the line}.
  */
 export function buildDecks(lines) {
@@ -237,6 +237,34 @@ export function deckTracks(D) {
         if ((!on || k === S.n - 1) && cur) { if (cur.length > 1) out.push({ line: S.id, colour: S.colour, pts: cur }); cur = null; }
       }
     }
+  }
+  return out;
+}
+/**
+ * The tracks of four-track stretches that nothing else draws, as deckTracks(): the two outer ones, and the two between them
+ * where the line is not up and not in the city's track data (t: streettrack.json).
+ */
+export function quadTracks(D, t) {
+  const out = [];
+  let sides = null;
+  for (const S of D.lines) {
+    if (!S.quad?.length) continue;
+    sides ??= new TrackSides(t.tracks, KX, KY);
+    const every = Math.max(1, Math.round(20 / S.stepM)); // (as often as the trains' own sides: worker.js servicePaths)
+    const length = (S.n - 1) * S.stepM;
+    const turn = { at: S.turns, trainM: S.trainM };
+    const cur = [null, null, null, null];
+    const end = (i) => { if (cur[i]?.length > 1) out.push({ line: S.id, colour: S.colour, pts: cur[i] }); cur[i] = null; };
+    for (let k = 0; k < S.n; k += every) {
+      const o = outerAt(S.quad, k * S.stepM, length, turn);
+      const on = S.quad.some(([a, b]) => k * S.stepM >= a && k * S.stepM <= b);
+      if (!o && !on) { cur.forEach((_, i) => end(i)); continue; }
+      const [a, b] = [Math.max(0, k - 1), Math.min(S.n - 1, k + 1)];
+      const [r, l] = sides.at(S.id, S.x[k], S.y[k], S.x[b] - S.x[a], S.y[b] - S.y[a]);
+      const inner = on && !S.street[k] && !(S.h[k] > 0.3 || S.grade[k] === 'elevated');
+      [[o, r + o], [o, l - o], [inner, r], [inner, l]].forEach(([on, x], i) => { if (on) (cur[i] ??= []).push(sideOf(S, k, x)); else end(i); });
+    }
+    cur.forEach((_, i) => end(i));
   }
   return out;
 }

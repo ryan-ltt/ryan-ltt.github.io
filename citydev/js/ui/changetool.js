@@ -19,7 +19,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const HISTORY = 50;
 const HINTS = {
   regrade: 'Click the line to select it in pieces, station to station or where its grade changes (shift-click for every piece from the last). Re-grading closes the stretches being worked on.',
-  tracks: 'Click stretches to select them. Two more tracks are built beside the line while it keeps running.',
+  tracks: 'Click stretches to select them (shift-click for every one from the last). Expresses can skip the stations between them.',
   stations: 'Click a station to close it, or a closed one (✕) to reopen it: no selection needed. To add one, select stretches, then click the selected track.',
   convert: 'Converting rebuilds the whole line for subway trains; it closes while that is done.',
 };
@@ -56,6 +56,7 @@ export class ChangeEditor {
     this.lastK = null;
     this.history = [];
     this.map.getCanvas().style.cursor = 'pointer';
+    this.map.boxZoom.disable(); // (it takes shift-clicks)
     this.renderPanel();
     this.update();
   }
@@ -65,6 +66,7 @@ export class ChangeEditor {
     this.palette.hidden = true;
     this.palette.innerHTML = '';
     setChangeView(this.map, null);
+    this.map.boxZoom.enable();
     this.map.getCanvas().style.cursor = '';
   }
 
@@ -84,6 +86,7 @@ export class ChangeEditor {
     const last = this.history.pop();
     if (!last) return;
     [this.draft.parts, this.type] = JSON.parse(last);
+    this.lastK = this.part().sel?.at(-1) ?? null;
     this.renderPanel();
     this.update();
   }
@@ -150,11 +153,15 @@ export class ChangeEditor {
     const k = this.partAt(e);
     if (k === null) return;
     this.snapshot();
+    // (tracks go station to station: expresses need them the whole way between two)
+    const units = this.stretches.units;
+    const with_ = (u) => (c.type === 'tracks' ? units.filter((x) => x.k === units[u].k).map((x) => x.u) : [u]);
     if (e.originalEvent?.shiftKey && this.lastK !== null) {
       const [a, b] = [Math.min(k, this.lastK), Math.max(k, this.lastK)];
-      for (let j = a; j <= b; j++) if (!d.sel.includes(j)) d.sel.push(j);
-    } else if (d.sel.includes(k)) d.sel = d.sel.filter((x) => x !== k);
-    else d.sel.push(k);
+      const whole = new Set(Array.from({ length: b - a + 1 }, (_, i) => with_(a + i)).flat());
+      for (const j of whole) if (!d.sel.includes(j)) d.sel.push(j);
+    } else if (d.sel.includes(k)) d.sel = d.sel.filter((x) => !with_(k).includes(x));
+    else d.sel.push(...with_(k).filter((x) => !d.sel.includes(x)));
     this.lastK = k;
     this.update();
   }
@@ -170,9 +177,9 @@ export class ChangeEditor {
   renderPanel() {
     const c = this.part();
     const lrt = this.line.mode === 'lrt';
-    const go = this.line.mode === 'regional'; // a GO line or UP Express: infill stations only (feedback after M6)
-    const own = !!this.line.own; // a new line of yours: stations only (player's ask, 2026-12-17)
-    const types = Object.entries(CHANGE_LABEL).filter(([k]) => (go || own ? k === 'stations' : k !== 'convert' || lrt));
+    const go = this.line.mode === 'regional'; // a GO line or UP Express: infill stations and tracks
+    const own = !!this.line.own; // a new line of yours: stations and tracks
+    const types = Object.entries(CHANGE_LABEL).filter(([k]) => (go || own ? k === 'stations' || k === 'tracks' : k !== 'convert' || lrt));
     const options = {
       regrade: `<div class="seg plain" role="group" aria-label="New grade" data-grades>${GRADES.map((g) =>
         `<button data-grade="${g}"${c.grade === g ? ' class="on"' : ''}><i class="grade-sw ${g}"></i>${GRADE_LABEL[g]}</button>`).join('')}</div>`,
@@ -249,7 +256,7 @@ export class ChangeEditor {
     });
     const pe = ev.parts[d.parts.indexOf(this.part())];
     const q = (sel) => this.palette.querySelector(sel);
-    q('[data-hint]').textContent = this.line.mode === 'regional'
+    q('[data-hint]').textContent = this.type !== 'stations' ? HINTS[this.type] : this.line.mode === 'regional'
       ? 'To add a station, select a stretch, then click it again (1 km or more from the next). Click a station to close it.'
       : this.line.own ? 'Click a station to close it. To add one, select stretches, then click the selected track.' : HINTS[this.type];
     const n = ev.stationsIn.length;

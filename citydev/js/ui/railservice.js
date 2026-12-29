@@ -9,7 +9,8 @@ const KIND_LABEL = { weekday: 'Weekday', saturday: 'Sat', sunday: 'Sun' };
 
 // The Timetable section, appended to a line's panel. info: {headways (as shown), custom (set by the player),
 // cap (trains an hour the track allows), need ({by, max, runMin}), owned, onOrder, scale (or null); a streetcar
-// line: pool ({lines, need, owned, onOrder}) in place of owned and onOrder; switching, street};
+// line: pool ({lines, need, owned, onOrder}) in place of owned and onOrder; switching, street, x (main.js expressInfo: its express
+// trains, where it has a station they could skip)};
 // on: {set(headways), reset() (city lines), finance(), choices (main.js modelChoices), switchTo(code), available() → dollars}.
 export function timetableSection(panel, info, on) {
   const el = document.createElement('div');
@@ -22,39 +23,66 @@ export function timetableSection(panel, info, on) {
     for (let hour = P.from; hour < P.to; hour++) t = Math.max(t, info.native?.[k]?.[hour] ?? 0);
     return t ? `${info.go} ${Math.round(60 / t)} min` : `No ${info.go}`;
   };
-  const opts = (sel, k, p) => RAIL_HEADWAYS.filter((h) => !h || h >= minH - 1e-9)
-    .map((h) => `<option value="${h}"${h === sel ? ' selected' : ''}>${h ? `${h} min` : info.go ? goOwn(k, p) : '—'}</option>`).join('');
+  const x = info.x;
+  const xOn = !!x?.on; // the express timetable open, not the locals'
+  const fits = (h, k, p) => 60 / h <= x.room[k][p] + 1e-9;
+  const opts = (sel, k, p) => RAIL_HEADWAYS.filter((h) => !h || h === sel || (xOn ? fits(h, k, p) : h >= minH - 1e-9))
+    .map((h) => `<option value="${h}"${h === sel ? ' selected' : ''}>${h ? `${h} min` : info.go && !xOn ? goOwn(k, p) : '—'}</option>`).join('');
+  const more = info.quad?.length ? '' : '. Four tracks let expresses pass, and double the trains an hour when they go the whole way (Build → Change)';
+  const shown = xOn ? x.headways : info.headways;
+  const full = xOn && KINDS.some((k) => x.room[k].some((r) => r < 60 / RAIL_HEADWAYS.at(-1))); // (not even the fewest expresses)
+  const tight = xOn && KINDS.some((k) => x.headways[k].some((h, p) => h && !fits(h, k, p)));
+  // The station they turn back at, each end: those before (after) the other.
+  const ends = (i) => {
+    const [a, b] = [x.turns.find((t) => t.from), x.turns.find((t) => t.to)];
+    return `<select data-end aria-label="${i ? 'To' : 'From'}">${x.turns.filter((t) => (i ? t.m > a.m : t.m < b.m)).map((t) => `<option value="${t.id}"${t === (i ? b : a) ? ' selected' : ''}>${t.name}</option>`).join('')}</select>`;
+  };
   const fleet = info.pool ?? info; // a streetcar line draws on the pool its lines share
   const short = fleet.owned < fleet.need.max;
   const shared = info.pool?.lines.length > 1;
   el.innerHTML = `<div class="section">Timetable</div>
+    ${x ? `<div class="seg plain" role="group" aria-label="Trains" data-tt><button${xOn ? '' : ' class="on"'} data-x="">Local</button><button${xOn ? ' class="on"' : ''} data-x="1">Express</button></div>` : ''}
     <table class="headways"><thead><tr><th></th>${KINDS.map((k) => `<th>${KIND_LABEL[k]}</th>`).join('')}</tr></thead><tbody>
       ${SERVICE_PERIODS.map((P, p) => `<tr><th>${P.label}</th>${KINDS.map((k) => `<td><select data-kind="${k}" data-p="${p}"
-        aria-label="${KIND_LABEL[k]} ${P.label}">${opts(info.headways[k][p], k, p)}</select></td>`).join('')}</tr>`).join('')}
+        aria-label="${KIND_LABEL[k]} ${P.label}">${opts(shown[k][p], k, p)}</select></td>`).join('')}</tr>`).join('')}
     </tbody></table>
-    ${info.go ? `<div class="note" title="Its busiest in that period (“No ${info.go}”: none run then). The track is shared with freight">“${info.go}” is Metrolinx's own timetable; where it runs more often than yours, it stays. The track takes ${info.cap} trains an hour (every ${+minH.toFixed(1)} min).</div>
-    ${info.own ? `<div class="note${short ? ' warn' : ''}">Trains: needs ${info.need.max} at the busiest time, owns ${info.owned}${info.onOrder ? `, ${info.onOrder} on order` : ''}.
+    ${xOn ? `<div class="exp-ends" title="They can turn back at the line's ends and at stations with four tracks">${x.turns.length > 2 ? `${ends(0)}<span>to</span>${ends(1)}` : ''}</div>
+    <div class="exp-stops" role="group" aria-label="Express stops">${x.stops.map((s) => `<button data-stop="${s.id}" aria-pressed="${!s.skip}"${s.can ? '' : ' disabled'}
+      title="${s.can ? 'Click to stop here or skip it' : 'Always stops here'}${s.riders ? ` · ${s.riders.toLocaleString('en-CA')} get on a day` : ''}">${s.name}</button>`).join('')}</div>
+    <div class="note${tight || full || !x.runMin ? ' warn' : ''}">${!x.runMin ? 'Click the stations to skip.' : `End to end ${Math.round(x.runMin)} min, locals ${Math.round(x.localMin)}.`}
+      ${tight || full ? `${tight ? 'Not all expresses fit' : 'Locals fill the track at some hours'}: run fewer locals${info.whole ? '' : ', or turn back where the four tracks end'}.` : x.own ? `Their own tracks take ${info.cap} trains an hour.` : `The track takes ${info.cap} trains an hour, locals included.`}</div>` : ''}
+    ${info.go && !xOn ? `<div class="note" title="Its busiest in that period (“No ${info.go}”: none run then). The track is shared with freight${more}">“${info.go}” is Metrolinx's own timetable; where it runs more often than yours, it stays. The track takes ${info.cap} trains an hour (every ${+minH.toFixed(1)} min).</div>` : ''}
+    ${info.go ? `${info.own ? `<div class="note${short ? ' warn' : ''}">Trains: needs ${info.need.max} at the busiest time, owns ${info.owned}${info.onOrder ? `, ${info.onOrder} on order` : ''}.
       ${short ? 'Short of trains, it runs less often.' : ''}</div>` : ''}
     <div class="note">${info.own ? 'You' : 'Metrolinx supplies the trains; you'} pay for each train-hour inside the city (a run is about ${Math.round(info.cityMin)} min of it).${info.extraTrips ? ` Yours: ${Math.round(info.extraTrips)} more trips a weekday, about ${money(info.weekdayCost)} a weekday in the books.` : ''}</div>
-    <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Metrolinx’s timetable</button>' : ''}
+    <div class="actions">${info.custom && on.reset && !xOn ? '<button data-act="reset">Metrolinx’s timetable</button>' : ''}
       ${info.own ? `<button data-act="trains"${short ? ' class="primary"' : ''}>Order trains</button>` : ''}</div>
     ${modelsHtml(info, on)}`
-    : `<div class="note">Minutes between ${info.surface ? 'vehicles' : 'trains'}. ${info.surface ? `On the street it can run ${info.cap} an hour (every ${+minH.toFixed(1)} min)`
-      : `The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.street ? `, held by ${info.street.km.toFixed(1)} km at street level${info.street.at ? ` (${info.street.at})` : ''}` : info.cap < 40 ? '; four tracks the whole way allow twice as many' : ''}`}.
+    : `<div class="note"${xOn ? ' hidden' : ''}${more && !info.surface ? ` title="${more.slice(2)}"` : ''}>Minutes between ${info.surface ? 'vehicles' : 'trains'}. ${info.surface ? `On the street it can run ${info.cap} an hour (every ${+minH.toFixed(1)} min)`
+      : `The track allows ${info.cap} trains an hour (every ${minH < 1 ? minH.toFixed(1) : +minH.toFixed(1)} min)${info.street ? `, held by ${info.street.km.toFixed(1)} km at street level${info.street.at ? ` (${info.street.at})` : ''}` : ''}`}.
       ${info.custom ? '' : 'This is today’s service.'} End to end about ${Math.round(info.need.runMin)} min.</div>
     <div class="note${short ? ' warn' : ''}">${shared
       ? `Streetcars: this line needs ${info.need.max} at the busiest time. ${info.pool.lines.length > 1 ? `The ${info.pool.lines.length} lines with cars this long share them: together they need ${fleet.need.max}, you` : 'You'} own ${fleet.owned}${fleet.onOrder ? `, ${fleet.onOrder} on order` : ''}.
       ${short ? 'Short of streetcars, every streetcar line runs the same share of its timetable.' : ''}`
       : `${info.surface ? 'Vehicles' : 'Trains'}: needs ${info.need.max} at the busiest time, owns ${fleet.owned}${fleet.onOrder ? `, ${fleet.onOrder} on order` : ''}.
       ${short ? 'Short of vehicles, it runs less often than this timetable.' : ''}`}</div>
-        <div class="actions">${info.custom && on.reset ? '<button data-act="reset">Today’s service</button>' : ''}
+        <div class="actions">${info.custom && on.reset && !xOn ? '<button data-act="reset">Today’s service</button>' : ''}
       <button data-act="trains"${short ? ' class="primary"' : ''}>Order ${info.surface ? 'vehicles' : 'trains'}</button></div>
     ${modelsHtml(info, on)}`}`;
-  el.querySelectorAll('select').forEach((s) => {
+  const pair = [...el.querySelectorAll('[data-end]')];
+  pair.forEach((s) => { s.onchange = () => x.turn(pair.map((q) => q.value)); });
+  el.querySelectorAll('select[data-kind]').forEach((s) => {
     s.onchange = () => {
-      const h = structuredClone(info.headways);
+      const h = structuredClone(shown);
       h[s.dataset.kind][+s.dataset.p] = +s.value;
-      on.set(h);
+      (xOn ? x : on).set(h);
+    };
+  });
+  el.querySelectorAll('[data-x]').forEach((b) => { b.onclick = () => x.show(!!b.dataset.x); });
+  el.querySelectorAll('[data-stop]').forEach((b) => {
+    b.onclick = () => {
+      b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+      x.pick([...el.querySelectorAll('[data-stop][aria-pressed="false"]')].map((s) => s.dataset.stop));
     };
   });
   el.querySelector('[data-act="reset"]')?.addEventListener('click', on.reset);

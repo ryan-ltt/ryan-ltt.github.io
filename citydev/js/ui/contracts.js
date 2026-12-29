@@ -181,7 +181,7 @@ export function showContract(panel, C, c, { onTake, onAbandon, onNegotiate, onCl
     <p class="ct-target">${esc(C.targetText(c))}.</p>
     ${meter(C, c)}
     <dl>
-      ${c.family === 'event' ? '' : `<dt>${c.family === 'relief' ? 'A usual weekday, when offered' : 'When the offer came'}</dt><dd>${C.valueText(c, c.start)}</dd>`}
+      ${c.family === 'event' ? '' : `<dt>${c.fromFirst ? 'When you took over' : c.family === 'relief' ? 'A usual weekday, when offered' : 'When the offer came'}</dt><dd>${C.valueText(c, c.start)}</dd>`}
       ${c.family === 'commute' ? `<dt>Commuters on that trip, usually</dt><dd>${Math.round(C.usualCommuters(c) ?? c.commuters).toLocaleString('en-CA')}</dd>${commuteSplit(C, c)}` : ''}
       ${c.family === 'share' ? `<dt>Weekday trips there</dt><dd>${Math.round(c.trips).toLocaleString('en-CA')}</dd>` : ''}
       ${c.family === 'weekend' ? `<dt>Weekend trips there a day</dt><dd>${Math.round(c.trips).toLocaleString('en-CA')}</dd>` : ''}

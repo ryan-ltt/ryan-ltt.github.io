@@ -462,6 +462,7 @@ kbd {
 .sw.train { width: 15px; height: 15px; border-radius: 50%; border-width: 2px; }
 .sw.car { width: 11px; height: 11px; border-radius: 50%; }
 .sw.bus { width: 12px; height: 12px; border-radius: 3.5px; }
+.sw.skip { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid #2f2a24; background: radial-gradient(circle, #2f2a24 0 42%, #fff 46%); }
 .sw.sig { width: 7px; height: 7px; border-radius: 50%; border: 1px solid #262626; box-shadow: none; margin: 0 0.5px; }
 .legend-note { color: var(--ink-soft); font-size: 11px; line-height: 1.35; margin: 3px 0 0; }
 .legend-load { height: 6px; border-radius: 3px; margin-top: 6px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12); }
@@ -728,6 +729,16 @@ button.toast { cursor: pointer; }
 .rail-timetable table.headways { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 4px 0 6px; }
 .rail-timetable table.headways th { text-align: left; font-weight: 600; color: var(--ink-soft); padding: 2px 4px; }
 .rail-timetable table.headways td { padding: 2px 3px; }
+/* Where they turn back, each end */
+.exp-ends { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--ink-soft); }
+.exp-ends:empty { display: none; }
+.exp-ends select { flex: 1; min-width: 0; }
+/* Express stops: every station in order; those skipped are faint, those it can't skip have no border */
+.exp-stops { display: flex; flex-wrap: wrap; gap: 3px; margin: 6px 0; }
+.exp-stops button { font: inherit; font-size: 11.5px; font-weight: 600; padding: 1px 7px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--selected); color: var(--ink); cursor: pointer; }
+.exp-stops button[aria-pressed="false"] { background: transparent; border: 1px dashed var(--border); color: var(--ink-soft); font-weight: 400; text-decoration: line-through; }
+.exp-stops button:disabled { border-color: transparent; background: transparent; cursor: default; }
+.rail-timetable [data-tt] { margin: 4px 0; }
 .rail-timetable .fleet-row .fleet-buy { grid-column: auto; }
 .rail-timetable .fleet-row .wait { grid-column: 1 / -1; color: var(--bad); }
 .pal-row select[data-vehicle] { font: inherit; font-weight: 700; padding: 4px 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--field); color: inherit; }
@@ -823,6 +834,7 @@ button.toast { cursor: pointer; }
 .st-name { display: flex; align-items: center; gap: 5px; min-width: 0; text-align: left; }
 .st-name b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-name i { flex: none; min-width: 16px; font-style: normal; font-weight: 500; color: var(--ink-soft); }
+.exp { flex: none; padding: 0 4px; border-radius: 5px; background: var(--selected); color: var(--ink-soft); font-size: 10px; font-weight: 700; line-height: 15px; }
 .st-name > .chip { min-width: 0; height: 16px; padding: 0 5px; font-size: 10px; line-height: 16px; }
 .lb-stops span { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-soft); }
 

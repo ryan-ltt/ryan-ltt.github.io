@@ -66,7 +66,7 @@ export function showLine(panel, line, stationCount, onClose) {
     <dl>
       <dt>Vehicle</dt><dd>${esc(line.vehicle.label)}</dd>
       <dt>Capacity</dt><dd>${line.vehicle.capacity ? fmt(line.vehicle.capacity) + ' riders' : '—'}</dd>
-      <dt>AM peak</dt><dd>${amPeak ? `${amPeak} trips/h · every ${headway < 10 ? headway.toFixed(1) : Math.round(headway)} min` : 'no service'}</dd>
+      <dt>AM peak</dt><dd>${amPeak ? `${+amPeak.toFixed(1)} trips/h · every ${headway < 10 ? headway.toFixed(1) : Math.round(headway)} min` : 'no service'}</dd>
       <dt>Peak capacity</dt><dd>${fmt(Math.round(peakCap))} riders/h</dd>
       ${stationCount ? `<dt>Stations in service</dt><dd>${stationCount}</dd>` : ''}
     </dl>
@@ -452,7 +452,7 @@ export function updateVehicle(panel, m, now, onPick) {
     return;
   }
   const at = esc(m.at ?? '');
-  set('toward', `To ${esc(m.toward)}`);
+  set('toward', `${m.express ? 'Express to' : 'To'} ${esc(m.toward)}`);
   set('doing', m.state === 'waiting'
     ? `Waiting at the end of the line${/end of the line/i.test(m.at) ? '' : ` (${at})`}: ${m.place} of ${m.queue} in line, for ${ago(m.idleSince)}${m.readyAt > now ? ` (ready ${hm(m.readyAt)})` : ''}`
     : m.state === 'leaving' ? `Leaving ${at} at ${hm(m.leaves)}`
@@ -466,7 +466,7 @@ export function updateVehicle(panel, m, now, onPick) {
   set('behind', m.state === 'waiting' ? '–' : near(m.behind));
   set('since', `${hm(m.since)}, ${m.runs} run${m.runs === 1 ? '' : 's'}`);
   const o = m.onLine;
-  set('out', `${o.running} running, ${o.waiting} waiting at the ends${o.every ? ` · every ${Math.round(o.every)} min` : ' · no service now'}${o.fleet ? `, needs ${o.fleet}` : ''}`);
+  set('out', `${o.running} ${m.express ? 'expresses ' : ''}running, ${o.waiting} waiting at the ends${o.every ? ` · every ${Math.round(o.every)} min` : ' · no service now'}${o.fleet ? `, needs ${o.fleet}` : ''}`);
   panel.querySelectorAll('[data-veh]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); onPick(Number(a.dataset.veh)); }; });
 }
 

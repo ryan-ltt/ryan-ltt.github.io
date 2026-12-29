@@ -237,11 +237,12 @@ export function setPlayerLines(net, defs, suspend = []) {
       if (k !== undefined) net.stops[k].name = s.name;
     }
     const key = def.key ?? def.id;
-    const hash = JSON.stringify([def.mode, def.vehicle, def.tripsPerHour, def.services]);
+    const hash = JSON.stringify([def.mode, def.vehicle, def.tripsPerHour, def.services, def.express]);
     const cur = net.lines.find((l) => l.player && !l.retired && l.key === key);
     if (cur && cur.hash === hash) { keep.add(cur); Object.assign(cur, { name: def.name, colour: def.colour }); continue; }
     const li = addLine(net, def, hash);
     net.lines[li].key = key;
+    net.lines[li].express = def.express ?? null;
     keep.add(net.lines[li]);
     added.push(...net.lines[li].services);
   }
@@ -260,8 +261,57 @@ export function setPlayerLines(net, defs, suspend = []) {
     l.retired = true;
     for (const v of l.services) { net.services[v].retired = true; retired.push(v); }
   }
+  pairExpress(net);
   finalize(net);
   return { added, retired };
+}
+
+// An express leg partly on the street and partly off it takes the minutes (`fixed`) the locals' legs there do, their
+// lights and all, less the braking and speeding up at the stations it skips.
+function mixedLegs(net, v, u) {
+  const sv = net.services[v];
+  const M = MODE[net.lines[sv.line].mode];
+  sv.dirs.forEach((dir, d) => {
+    if (!dir.fixed) return;
+    const L = profileOf(net, u, d, 'weekday', 1);
+    const local = net.services[u].dirs[d];
+    const was = dir.arrive.map((t, k) => (k ? t - dir.depart[k - 1] : 0));
+    for (let k = 1; k < dir.stops.length; k++) {
+      const [a, b] = [sv.sib.at[d][k - 1], sv.sib.at[d][k]];
+      if (dir.fixed[k - 1] >= 0 && local.fixed.subarray(a, b).some(Number.isNaN)) {
+        let min = 0;
+        for (let j = a; j < b; j++) min += L.arrive[j + 1] - L.depart[j];
+        const top = (Math.abs(dir.pos[k] - dir.pos[k - 1]) / 1000 / M.topKmh) * 60 + M.rampMin;
+        dir.fixed[k - 1] = Math.max(top, min - M.rampMin * (b - a - 1));
+      }
+      const leg = dir.fixed[k - 1] >= 0 ? dir.fixed[k - 1] : was[k];
+      const dwell = dir.depart[k] - dir.arrive[k];
+      dir.arrive[k] = dir.depart[k - 1] + leg;
+      dir.depart[k] = dir.arrive[k] + dwell;
+    }
+    dir.prof = undefined;
+  });
+}
+
+// A line's express trains (a line of their own here, its `express` the key of the locals' on the same track) and its
+// locals, each other's sib: {v: the other service, r: its route directions (dirRefs), at: by direction, each stop's
+// place among the other's (−1: it doesn't stop there), quad: the metre ranges with four tracks, where they can pass,
+// from: by direction, whether both start at the same station}.
+function pairExpress(net) {
+  for (const sv of net.services) sv.sib = null;
+  for (const x of net.lines) {
+    if (!x.express || x.retired) continue;
+    const l = net.lines.find((o) => o.player && !o.retired && o.key === x.express);
+    if (!l) continue;
+    const pair = [x.services[0], l.services[0]];
+    const quad = net.services[pair[0]].quad ?? [];
+    for (const [v, u] of [pair, [...pair].reverse()]) {
+      const B = net.services[u];
+      net.services[v].sib = { v: u, quad, from: net.services[v].dirs.map((dir, d) => Math.abs(dir.pos[0] - B.dirs[d].pos[0]) < 1), r: B.dirs.map((_, d) => net.dirRefs.findIndex(([w, e]) => w === u && e === d)),
+        at: net.services[v].dirs.map((dir, d) => dir.pos.map((m) => B.dirs[d].pos.findIndex((y) => Math.abs(y - m) < 1))) };
+    }
+    if (net.services[pair[1]].road && net.streets) mixedLegs(net, ...pair);
+  }
 }
 
 function addLine(net, l, hash = null) {
@@ -328,7 +378,7 @@ function addLine(net, l, hash = null) {
       all += m;
       if (!net.stops[st[k]].outside && !net.stops[st[k - 1]].outside) inside += m;
     }
-    const service = { line: li, path, cum, loop: sv.loop, oneWay: sv.oneWay ?? null, dirs, share: 1, retired: false, road, street: sv.street ?? null,
+    const service = { line: li, path, cum, loop: sv.loop, oneWay: sv.oneWay ?? null, dirs, share: 1, retired: false, road, street: sv.street ?? null, quad: sv.quad ?? null, sib: null,
       inCity: all ? inside / all : 1, turn: null };
     if ((sv.turn || back) && cum[cum.length - 1] - at[at.length - 1] > 1) {
       const end = cum[cum.length - 1];
@@ -1608,6 +1658,25 @@ export function pathSearch(net, kind, period, crowd = net.crowd?.get(`${kind}:${
       board[p] = h === Infinity ? Infinity : plain ? 0.5 * h : WEIGHT.wait * h * (0.5 + (p < known ? crowd.left[p] : 0)) + WEIGHT.transfer;
     }
   }
+  // Where an express and a local both go, riders take whichever comes first (Trains.fromSib), so an express's costs are
+  // of both: the wait for either, and the ride on each by how often it comes.
+  for (let r = 0; r < nR; r++) {
+    const [v, d] = dirRefs[r];
+    const sib = net.services[v].sib;
+    if (!sib || !net.lines[net.services[v].line].express) continue;
+    const x = 1 / periodHeadway(net, v, kind, period);
+    const l = 1 / periodHeadway(net, sib.v, kind, period);
+    if (!x || !l) continue;
+    const f = l / (x + l);
+    const h = 1 / (x + l);
+    for (let k = 0; k < R0[r + 1] - R0[r]; k++) {
+      const p = R0[r] + k;
+      const q = R0[sib.r[d]] + sib.at[d][k];
+      const left = (p < known ? (1 - f) * crowd.left[p] : 0) + (q < known ? f * crowd.left[q] : 0);
+      rT[p] += f * (rT[q] - rT[p]);
+      board[p] = plain ? 0.5 * h : WEIGHT.wait * h * (0.5 + left) + WEIGHT.transfer;
+    }
+  }
   const cur = new Float32Array(S);
   const prev = new Float32Array(S);
   const mark = new Uint8Array(S);
@@ -1843,6 +1912,7 @@ export class Trains {
     this.onRoad = new Map(); // service direction -> its street vehicles on a run (finding the one ahead: leadersOf)
     this.inbound = new Map(); // service direction -> vehicles on their last leg to the line where it starts
     this.nextOff = new Map(); // service direction -> the soonest the next vehicle may leave its first stop
+    this.setOff = new Map(); // service direction -> when the last one left it
     this.onIdle = null; // (inOrder) a vehicle joining the line at a terminal
     this.onWake = null; // (inOrder) a vehicle setting off sooner (wake)
     this.seq = 0; // departures so far (which of two in the same place is ahead)
@@ -2030,12 +2100,20 @@ export class Trains {
     // (no sooner than the one that left before it is a length on: two sent at once leave one after the other)
     const dk = n.v * 2 + n.d;
     start = Math.max(start, this.nextOff.get(dk) ?? -Infinity);
+    // (an express and a local: spread out, not one right behind the other)
+    let wait = 0;
+    if (sv.sib?.from[n.d]) {
+      const off = this.setOff.get(sv.sib.v * 2 + n.d);
+      const gap = 0.75 / (1 / h + 1 / headway(net, sv.sib.v, kindOf(n.t), Math.floor(n.t / 60) % 24));
+      if (Math.abs(start - off) < gap) { wait = off + gap - start; start += wait; }
+    }
+    this.setOff.set(dk, start);
     this.nextOff.set(dk, start + Math.sqrt((2 * lenOf(line)) / accelOf(MODE[line.mode])));
     // (the platform it leaves from: where it stood, or one free for a train from the depot)
     const track0 = tr.lineUp ? tr.lineUp.track : this.freeTrack(n.v * 2 + n.d, MODE[line.mode].tracks);
     if (tr.lineUp) this.moveUp(n.v * 2 + n.d, start); // those waiting behind it move up
     tr.runs++;
-    Object.assign(tr, { t0: start, s0: n.t, k: 0, room, live, sched: sched?.depart, pad: live ? line.pad : 1, held: 0,
+    Object.assign(tr, { t0: start, s0: n.t + wait, k: 0, room, live, sched: sched?.depart, pad: live ? line.pad : 1, held: 0,
       motion: [], stopAt: new Uint8Array(prof.arrive.length), vNow: 0, rank: 0, stands: null, lineUp: null,
       cont: Infinity, legCtx: null, seq: this.seq++, track0, track: -1,
       base: live ? { arrive: new Float64Array(sched.arrive.length), depart: new Float64Array(sched.arrive.length) } : null,
@@ -2255,8 +2333,11 @@ export class Trains {
   freeTrack(key, tracks) {
     if (tracks < 2) return 0;
     const used = new Set();
-    for (const o of this.idle.get(key) ?? []) if (o.lineUp?.track >= 0) used.add(o.lineUp.track);
-    for (const o of this.inbound.get(key) ?? []) if (o.track >= 0) used.add(o.track);
+    const sib = this.net.services[key >> 1]?.sib; // (express and local trains share them)
+    for (const q of sib?.from[key & 1] ? [key, sib.v * 2 + (key & 1)] : [key]) {
+      for (const o of this.idle.get(q) ?? []) if (o.lineUp?.track >= 0) used.add(o.lineUp.track);
+      for (const o of this.inbound.get(q) ?? []) if (o.track >= 0) used.add(o.track);
+    }
     for (let j = 0; j < tracks; j++) if (!used.has(j)) return j;
     return 0;
   }
@@ -2394,7 +2475,7 @@ export class Trains {
     const reach = L.model.S + FOLLOW.lookM + (signalled ? (L.model.top * L.model.top) / (2 * L.model.A) : 0);
     const on = [];
     const later = [];
-    const look = (Y, map) => {
+    const look = (Y, map, tie = FOLLOW.tieM) => {
       if (Y === tr || !Y.legCtx || Y.t0 === Infinity || Y.gone) return;
       const firm = this.firmOf(Y);
       const sy = map(motionState(Y.motion, Math.min(t, firm) - Y.t0)[0]);
@@ -2402,7 +2483,6 @@ export class Trains {
       // worked out the same way, so who is ahead is a strict order and a cluster can never wait on itself in a ring;
       // on another route's, within what mapping one path onto the other can be off by, so two never each wait for
       // the other)
-      const tie = map === same ? 0 : FOLLOW.tieM;
       if (sy !== null && (sy > reach || sy < s - tie || (sy <= s + tie && Y.seq > tr.seq))) return;
       const lineY = net.lines[net.services[Y.v].line];
       const AY = accelOf(MODE[lineY.mode]);
@@ -2421,11 +2501,22 @@ export class Trains {
       } });
     };
     const same = (p) => (p - L.p0) * L.sgn;
-    for (const Y of this.onRoad.get(tr.v * 2 + tr.d) ?? []) look(Y, same);
+    for (const Y of this.onRoad.get(tr.v * 2 + tr.d) ?? []) look(Y, same, 0);
     // (at the end of the line: those already there, on this path, at the stop or moving off it: their run ended)
-    if (L.end >= 0) for (const Y of this.idle.get(L.end) ?? []) if (Y.ended?.lineUp && Y.ended.v === tr.v && Y.ended.d === tr.d) look(Y.ended, same);
+    if (L.end >= 0) for (const Y of this.idle.get(L.end) ?? []) if (Y.ended?.lineUp && Y.ended.v === tr.v && Y.ended.d === tr.d) look(Y.ended, same, 0);
+    // (express and local trains: those of the other kind, but not on four tracks, where each has its own)
+    const sib = net.services[tr.v].sib;
+    if (sib) {
+      const stops = net.services[tr.v].dirs[tr.d].pos;
+      const far = L.p1 + L.sgn * (reach - L.model.S);
+      const end = L.sgn * (far - stops[stops.length - 1]) > 0 ? stops[stops.length - 1] : far; // (it goes no further than its last stop)
+      if (!sib.quad.some(([a, b]) => Math.min(L.p0, end) > a - 1 && Math.max(L.p0, end) < b + 1)) {
+        const two = (p) => (sib.quad.some(([a, b]) => p > a - 1 && p < b + 1) ? null : same(p));
+        for (const Y of this.onRoad.get(sib.v * 2 + tr.d) ?? []) look(Y, two, 0);
+      }
+    }
     for (const [u, d, runs] of signalled ? [] : legCross(net, tr.v, L, `${net.services.length}:${net.roadEpoch ?? 0}`)) {
-      const ys = this.onRoad.get(u * 2 + d);
+      const ys = u === sib?.v ? null : this.onRoad.get(u * 2 + d);
       if (!ys?.size) continue;
       for (const Y of ys) {
         const yl = Y.legCtx?.leg; // (on the street, and its leg within the shared stretch)
@@ -2720,6 +2811,7 @@ export class Trains {
     }
     const off = before - tr.riders.length;
     this.off = off;
+    if (k < dir.stops.length - 1) this.fromSib(tr, dir, k, time);
     const q = k === dir.stops.length - 1 ? null : this.queues.get(dir.node0 + k);
     if (!q || !q.length) {
       if (off && this.calls) this.calls.push(tr.v, tr.d, k, 0, off, time);
@@ -2756,6 +2848,41 @@ export class Trains {
     this.stopOn[dir.node0 + k] += boarded * this.k;
     if (devOn) this.devOn[dir.node0 + k] += devOn * this.k;
     this.queues.set(dir.node0 + k, waiting);
+  }
+
+  // Riders waiting at stop k for the line's other trains (express or local) join the queue for this one, as far as it
+  // has room, where it gets them there no later than the next of theirs would (the one after, if left behind already).
+  fromSib(tr, dir, k, time) {
+    const net = this.net;
+    const sib = net.services[tr.v].sib;
+    const j = sib ? sib.at[tr.d][k] : -1;
+    if (j < 0) return;
+    const other = net.services[sib.v];
+    const node = other.dirs[tr.d].node0 + j;
+    const theirs = this.queues.get(node);
+    if (!theirs?.length) return;
+    let room = tr.room - tr.riders.length;
+    for (const r of this.queues.get(dir.node0 + k) ?? []) if (r.readyAt <= time) room--;
+    if (room <= 0) return;
+    const kind = kindOf(time);
+    const hour = Math.floor(time / 60) % 24;
+    const A = profileOf(net, tr.v, tr.d, kind, servicePeriodOf(hour)).arrive;
+    const B = profileOf(net, sib.v, tr.d, kind, servicePeriodOf(hour)).arrive;
+    const h = headway(net, sib.v, kind, hour);
+    const off = this.lastDeparture[node];
+    const next = h === Infinity ? Infinity : off > -Infinity ? Math.max(0, off + h - time) : h / 2;
+    const stay = [];
+    for (const r of theirs) {
+      const l = r.legs[r.leg];
+      const to = other.sib.at[tr.d][l.to];
+      if (room > 0 && r.readyAt <= time && to > k && A[to] - A[k] - (B[l.to] - B[j]) <= next + (r.leftBehind ? h : 0)) {
+        r.legs = r.legs.slice();
+        r.legs[r.leg] = { ...l, v: tr.v, d: tr.d, from: k, to };
+        this.wait(dir.node0 + k, r);
+        room--;
+      } else stay.push(r);
+    }
+    this.queues.set(node, stay);
   }
 
   // Riders leaving stop k, and how full the vehicle is (crowding).

@@ -30,6 +30,7 @@ export function setUpLegend(el, k) { // el: the map key's part of the legend
       ${row(`${dot('#2ea84f', 'sig')}${dot('#d6293a', 'sig')}`, 'A light for each road')}
       <div class="legend-sub">Your rail plans</div>
       ${row('<i class="grade-sw tunnel" style="width:20px"></i>', 'Planned line, not built')}
+      <div id="key-express" hidden>${row('<i class="sw skip"></i>', 'Expresses pass this station')}</div>
     </div>`;
   const btn = el.querySelector('.legend-toggle');
   const set = (open) => {

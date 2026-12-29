@@ -314,6 +314,19 @@ export function addRail(map, rail) {
   });
 }
 
+/** The stations a line's expresses pass without stopping: a dark dot on each. */
+export function addSkips(map, before) {
+  map.addSource('express-skips', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'express-skips', type: 'circle', source: 'express-skips', minzoom: 11,
+    paint: { 'circle-color': '#2f2a24', 'circle-pitch-alignment': 'map',
+      'circle-radius': ['interpolate', ['exponential', 1.4], ['zoom'], ...WIDTH_STOPS.subway.flatMap(([z, w], i) => [z,
+        ['match', ['get', 'mode'], 'subway', 0.42 * w, 'regional', 0.42 * WIDTH_STOPS.regional[i][1], 0.42 * WIDTH_STOPS.lrt[i][1]]])] } }, before);
+}
+export function setSkips(map, items) { // [{lon, lat, mode}]
+  map.getSource('express-skips').setData({ type: 'FeatureCollection', features: items.map(({ lon, lat, ...properties }) => (
+    { type: 'Feature', properties, geometry: { type: 'Point', coordinates: [lon, lat] } })) });
+}
+
 /** Dim every line except `lineId` (or restore all when null). */
 export function highlightLine(map, lineId) {
   for (const layer of LINE_LAYERS) {

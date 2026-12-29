@@ -260,11 +260,13 @@ export const ARCS = {
   inbox: 60, // messages kept
   fromCheck: 2, // the first arc can start at the end of week 2, so it arrives with week 3
   spacing: 4, // weekly checks (a game year) at least between arcs starting
+  quiet: 8, // weekly checks with no arc starting before a templated one does, launch arcs still waiting or not
   // A typical line's mix of grades, for a named project's envelope or a rail contract given its km.
   typical: { subway: { tunnel: 0.6, elevated: 0.4 }, lrt: { tunnel: 0.3, surface: 0.7 } },
   // A finale's skyline: towers over homes and shops, built by developers at the district's site.
   skyline: { strong: { towers: 4, budget: 1.0e9 }, recovered: { towers: 2, budget: 0.4e9 } },
-  // Templated arcs (stage 9), once the ten launch arcs are finished: where each template's finder looks.
+  // Templated arcs (stage 9), once the ten launch arcs are finished or none has started for a while (quiet): where
+  // each template's finder looks.
   template: {
     downtownKm: 3, // employment districts and malls are found outside downtown (it is one already)
     stationM: 1000, // an employment district's biggest workplace within this of a rapid station

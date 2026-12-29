@@ -366,6 +366,69 @@ export function trainsNeeded(def, tph) {
   return { by, max, runMin: run };
 }
 
+// Two of those together: a line's locals and expresses, on one fleet.
+export function addNeed(a, b) {
+  const by = Object.fromEntries(KINDS.map((k) => [k, a.by[k].map((n, p) => n + b.by[k][p])]));
+  return { by, max: Math.max(...KINDS.flatMap((k) => by[k])), runMin: a.runMin };
+}
+
+// ---------------------------------------------------------------- express trains
+// They skip stations inside a stretch of four tracks, stop like locals everywhere else, and share the line's trains and
+// its trains an hour. They run the whole line, or turn back at stations with four tracks (ends: their two stations).
+
+// Metre ranges in order, those that meet joined.
+export function joinRanges(ranges) {
+  const out = [];
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
+    if (out.length && a - out.at(-1)[1] < 5) out.at(-1)[1] = Math.max(b, out.at(-1)[1]);
+    else out.push([a, b]);
+  }
+  return out;
+}
+// The stations a first express skips: of those it can (ids), the ones with fewer riders than the line's average
+// (riders: Map station -> riders a day).
+export function quietStops(run, quad, riders) {
+  const n = (id) => riders.get(id) ?? 0;
+  const mean = run.stops.reduce((t, [id]) => t + n(id), 0) / run.stops.length;
+  return run.stops.filter(([id, m]) => canSkip(quad, m) && n(id) < mean).map(([id]) => id);
+}
+export const canSkip = (quad, m) => quad.some(([a, b]) => m > a + 5 && m < b - 5);
+// The stops of a run where expresses can turn back: its ends, and those with four tracks.
+export const turnStops = (run, quad) => run.stops.filter(([, m], k) => k === 0 || k === run.stops.length - 1 || quad.some(([a, b]) => m > a - 5 && m < b + 5));
+// The metres they run between, for ends (two station ids; the line's own end for one they can't turn back at).
+export function expressSpan(run, quad, ends) {
+  const can = turnStops(run, quad);
+  const [a, b] = [0, 1].map((i) => (can.find(([id]) => id === ends?.[i]) ?? can.at(-i))[1]);
+  return a < b ? [a, b] : [can[0][1], can.at(-1)[1]];
+}
+// Whether that keeps them on two tracks of their own, clear of the locals. (Four the whole way: the locals use all.)
+export const ownTracks = (quad, span, whole) => !whole && quad.some(([a, b]) => span[0] > a - 5 && span[1] < b + 5);
+
+// A run ({mode, stops, legMin, street}) without the stations skipped (ids; those it can't skip, and its ends, stay), each
+// saving its dwell and the braking and speeding up, and only between the metres of span; null where that leaves every
+// stop, or none to run between.
+export function expressRun(run, quad, skip, span = [-Infinity, Infinity]) {
+  const M = MODE[run.mode];
+  const on = run.stops.map((_, k) => k).filter((k) => run.stops[k][1] > span[0] - 1 && run.stops[k][1] < span[1] + 1);
+  const keep = on.filter((k) => k === on[0] || k === on.at(-1) || !skip.includes(run.stops[k][0]) || !canSkip(quad, run.stops[k][1]));
+  if (keep.length < 2 || keep.length === run.stops.length) return null;
+  const legMin = keep.slice(1).map((k, i) => {
+    const all = run.legMin.slice(keep[i], k).reduce((t, x) => t + x, 0);
+    const top = ((run.stops[k][1] - run.stops[keep[i]][1]) / 1000 / M.topKmh) * 60 + M.rampMin; // (no faster than its top speed)
+    return Math.min(all, Math.max(top, all - M.rampMin * (k - keep[i] - 1)));
+  });
+  return { ...run, stops: keep.map((k) => run.stops[k]), legMin,
+    street: run.street ? keep.slice(1).map((k, i) => run.street.slice(keep[i], k).every(Boolean)) : null };
+}
+
+// Their trips an hour: their timetable's, in the room the locals (tph, before any shortage) leave on the track (own: they
+// have two to themselves).
+export function expressTph(local, headways, cap, scale = null, own = false) {
+  const tph = tphOf(null, headways, Infinity);
+  return Object.fromEntries(KINDS.map((kind) => [kind, tph[kind].map((t, h) => Math.min(t, own ? cap : Math.max(0, cap - local[kind][h]))
+    * (scale?.[kind]?.[SERVICE_PERIODS.findIndex((P) => h >= P.from && h < P.to)] ?? 1))]));
+}
+
 // The share of its timetable a line can run with the trains it owns, by kind of day and period.
 export function trainScale(need, owned) {
   const out = {};
@@ -381,10 +444,17 @@ export function trainScale(need, owned) {
 }
 
 // The line definition the worker runs (transit.js setPlayerLines), whole or in the pieces left open around
-// closed metre ranges (`key` tells pieces apart; they share the id so the line's numbers stay together).
-export function railDefs(id, name, colour, run, tph, closed = []) {
+// closed metre ranges (`key` tells pieces apart; they share the id so the line's numbers stay together). express: {skip,
+// quad, span, tph}: its express trains, on each piece where there is a station to skip (their `express`: the locals' key).
+export function railDefs(id, name, colour, run, tph, closed = [], express = null) {
   const base = { id, name, mode: run.mode, colour, vehicle: run.vehicle, tripsPerHour: tph, stops: run.stopDefs };
-  if (!closed.length) return [{ ...base, key: id, services: [{ path: run.path, stops: run.stops, loop: false, legMin: run.legMin, street: run.street ?? null }] }];
+  const both = (def, m0) => {
+    const [sv] = def.services;
+    const quad = express?.quad.map(([a, b]) => [a - m0, b - m0]);
+    const x = express && expressRun({ mode: run.mode, stops: sv.stops, legMin: sv.legMin, street: sv.street }, quad, express.skip, express.span?.map((m) => m - m0));
+    return x ? [def, { ...def, key: `${def.key}~x`, express: def.key, tripsPerHour: express.tph, services: [{ ...sv, stops: x.stops, legMin: x.legMin, street: x.street, quad }] }] : [def];
+  };
+  if (!closed.length) return both({ ...base, key: id, services: [{ path: run.path, stops: run.stops, loop: false, legMin: run.legMin, street: run.street ?? null }] }, 0);
   const cum = cumOf(run.path);
   const len = cum.at(-1);
   const ranges = [...closed].sort((a, b) => a[0] - b[0]);
@@ -396,6 +466,7 @@ export function railDefs(id, name, colour, run, tph, closed = []) {
   }
   if (from < len) open.push([from, len]);
   const out = [];
+  let n = 0;
   for (const [a, b] of open) {
     const idx = run.stops.map(([, m], k) => (m >= a - 30 && m <= b + 30 ? k : -1)).filter((k) => k >= 0);
     if (idx.length < 2) continue;
@@ -403,9 +474,9 @@ export function railDefs(id, name, colour, run, tph, closed = []) {
     const i1 = idx.at(-1);
     const m0 = run.stops[i0][1];
     const m1 = run.stops[i1][1];
-    out.push({ ...base, key: `${id}~${out.length}`, services: [{ path: sliceM(run.path, cum, m0, m1), loop: false,
+    out.push(...both({ ...base, key: `${id}~${n++}`, services: [{ path: sliceM(run.path, cum, m0, m1), loop: false,
       stops: run.stops.slice(i0, i1 + 1).map(([s, m]) => [s, Math.max(0, m - m0)]), legMin: run.legMin.slice(i0, i1),
-      street: run.street?.slice(i0, i1) ?? null }] });
+      street: run.street?.slice(i0, i1) ?? null }] }, m0));
   }
   return out;
 }
@@ -424,10 +495,11 @@ export class RailService {
     this.high = {}; // station id → true: it has light metro platforms
     this.joined = {}; // station id → the station it was joined to as one interchange (main.js join)
     this.names = {}; // city station id → the name you gave it
+    this.express = {}; // line id → its express trains: {skip: [station ids], headways: {kind: [per period]}, ends: [the two station ids they turn back at] or null (the line's)}
     try {
       const s = JSON.parse(store.getItem(KEY) || 'null');
       if (s) Object.assign(this, { lines: s.lines ?? {}, timetables: s.timetables ?? {}, bought: s.bought ?? {}, orders: s.orders ?? [], joined: s.joined ?? {}, model: s.model ?? {},
-        switching: s.switching ?? {}, stored: s.stored ?? {}, high: s.high ?? {}, names: s.names ?? {} });
+        switching: s.switching ?? {}, stored: s.stored ?? {}, high: s.high ?? {}, names: s.names ?? {}, express: s.express ?? {} });
     } catch (e) {
       console.warn('Could not read the saved rail service', e);
     }
@@ -435,7 +507,7 @@ export class RailService {
 
   save() {
     store.setItem(KEY, JSON.stringify({ version: 1, lines: this.lines, timetables: this.timetables, bought: this.bought, orders: this.orders, joined: this.joined, model: this.model,
-      switching: this.switching, stored: this.stored, high: this.high, names: this.names }));
+      switching: this.switching, stored: this.stored, high: this.high, names: this.names, express: this.express }));
   }
 
   st(id) {
