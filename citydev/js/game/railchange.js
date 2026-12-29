@@ -8,8 +8,10 @@
 // (sel: part indices u):
 //   {type: 'regrade', sel, grade}                 bury, elevate or bring down the selected stretches
 //   {type: 'tracks', sel}                         double → four tracks (more trains an hour, and room for expresses to pass)
-//   {type: 'stations', sel, add: [{m, lon, lat, name}], close: [station id], open: [station id], lengthen, high}
-//                                                 infill, close, reopen (stations a change closed), longer platforms
+//   {type: 'stations', sel, add: [{m, lon, lat, name}], close: [station id], open: [station id]}
+//                                                 infill, close, reopen (stations a change closed)
+//   {type: 'platforms', kind, at: [station id]}   new platforms at these stations, on the line or its extensions, for
+//                                                 light metro trains (kind 'high') or longer ones ('longer')
 //   {type: 'convert', sel, grade}                 LRT → subway, the whole line; its street-running track goes to
 //                                                 `grade` (tunnel or elevated)
 // The parts are worked on together: the plan costs their sum and takes as long as the longest.
@@ -24,10 +26,11 @@ import { GRADE_LABEL, GRADES, RAIL_MODES } from './railplan.js';
 const SETUP_DAYS = 8;
 const QUAD = { track: 0.7, station: 0.5, days: 0.8 }; // two more tracks beside the line: a share of new track
 const FIT_OUT = { track: 0.3, station: 0.4 }; // LRT tunnel or viaduct made fit for subway trains
-const LENGTHEN = 0.3; // longer platforms: a share of a new station
+const PLATFORMS = 0.3; // new platforms: a share of a new station
+export const PLATFORM_LABEL = { high: 'Light metro platforms', longer: 'Longer platforms' };
 const CLOSE_DAYS = 3; // closing or reopening stations and nothing else: notice to riders, then the doors shut (or open)
 const DENSE = { from: 1000, span: 2500 };
-export const CHANGE_LABEL = { regrade: 'Re-grade', tracks: 'Add tracks', stations: 'Stations', convert: 'Convert' };
+export const CHANGE_LABEL = { regrade: 'Re-grade', tracks: 'Add tracks', stations: 'Stations', platforms: 'Platforms', convert: 'Convert' };
 // A GO or UP Express infill station: about $100M with the density factor (×1–2), open in 14 days, 1 km from the next station.
 // Two more tracks on its corridor: $100M a km (perKm × QUAD.track), inside the city.
 const GO_CHANGE = { perKm: { surface: 100e6 / 0.7 }, daysPerKm: { surface: 2 }, perStation: { surface: 60e6 }, daysPerStation: { surface: 3 }, spacing: 2000 };
@@ -134,7 +137,8 @@ export const partOf = (plan, type) => plan.parts.find((x) => x.type === type);
 // A new, empty part.
 export function blankPart(type, line) {
   if (type === 'regrade') return { type, sel: [], grade: line.mode === 'lrt' ? 'elevated' : 'tunnel' };
-  if (type === 'stations') return { type, sel: [], add: [], close: [], open: [], lengthen: false, high: false };
+  if (type === 'stations') return { type, sel: [], add: [], close: [], open: [] };
+  if (type === 'platforms') return { type, sel: [], kind: 'high', at: [] };
   if (type === 'convert') return { type, sel: [], grade: 'tunnel' };
   return { type, sel: [] };
 }
@@ -144,7 +148,7 @@ export const tunnels = (plan) => plan.parts.some((x) => (x.type === 'regrade' ||
 // Everything the tool shows about a change: what it costs, how long, what it closes and for how long; `parts`
 // has each part's own evaluation, in plan order. Parts with nothing to do are left out of the sums.
 export function evaluateChange(plan, line, stretches, ctx) {
-  const parts = plan.parts.map((p) => evaluatePart(p, line, stretches, ctx));
+  const parts = plan.parts.map((p) => evaluatePart(p, plan, line, stretches, ctx));
   const live = parts.filter((r) => !r.nothing);
   const units = stretches.units;
   const byId = Object.fromEntries(ctx.stations.map((s) => [s.id, s]));
@@ -184,7 +188,7 @@ export function evaluateChange(plan, line, stretches, ctx) {
 
 // One part's evaluation. sel lists parts (u); res.closed lists stretches (k): trains can only turn back at
 // stations, so a stretch with any part being worked on is out of service.
-function evaluatePart(c, line, stretches, ctx) {
+function evaluatePart(c, plan, line, stretches, ctx) {
   const M = line.mode === 'regional' ? GO_CHANGE : RAIL_MODES[line.mode];
   const S = RAIL_MODES.subway;
   const units = stretches.units;
@@ -198,6 +202,20 @@ function evaluatePart(c, line, stretches, ctx) {
   // (closing stations needs no selection: click the stations themselves)
   const open = c.type === 'stations' ? c.open ?? [] : [];
   const closing = c.type === 'stations' && (c.close.length > 0 || open.length > 0);
+  if (c.type === 'platforms') { // (picked by station, the line's or its extensions': no track selected)
+    const st = ctx.platforms(line.id, plan).list(c.kind).filter((x) => c.at.includes(x.id) && x.state === 'todo');
+    if (!st.length) {
+      res.problems.push('Click the stations to rebuild');
+      res.nothing = true;
+      return res;
+    }
+    res.at = st.map((x) => x.id);
+    res.boxes = st.map((x) => [x.lon, x.lat]);
+    res.cost = st.reduce((t, x) => t + M.perStation[x.grade] * PLATFORMS, 0);
+    res.items.push([platformsTitle(c.kind, st.map((x) => x.name)), res.cost]);
+    res.days = SETUP_DAYS + st.length * 1.5;
+    return res;
+  }
   if (!sel.length && !closing) {
     res.problems.push('Click the line to select the stretches to change');
     res.nothing = true;
@@ -292,27 +310,11 @@ function evaluatePart(c, line, stretches, ctx) {
       const near = stretches[k];
       if (Math.min(outside(near.from) ? Infinity : s.m - near.m0, outside(near.to) ? Infinity : near.m1 - s.m) < M.spacing / 2) res.problems.push(`${s.name} is too close to the next station`);
     }
-    if (c.lengthen) {
-      const st = res.stationsIn.filter((id) => !c.close.includes(id) && (line.short?.includes(id) ?? true));
-      if (!st.length) res.problems.push('The platforms there are long enough already');
-      res.longer = st;
-      st.forEach(box);
-      add(`Longer platforms at ${st.length} station${st.length === 1 ? '' : 's'}`, st.reduce((t, id) => t + M.perStation[stationGrade(stretches, id)] * LENGTHEN, 0));
-      days = Math.max(days, SETUP_DAYS + st.length * 1.5);
-    }
-    if (c.high) { // light metro platforms (M8 stage 2)
-      const st = res.stationsIn.filter((id) => !c.close.includes(id) && !line.high?.[id]);
-      if (!st.length) res.problems.push('The platforms there are light metro ones already');
-      res.raised = st;
-      st.forEach(box);
-      add(`Light metro platforms at ${st.length} station${st.length === 1 ? '' : 's'}`, st.reduce((t, id) => t + M.perStation[stationGrade(stretches, id)] * LENGTHEN, 0));
-      days = Math.max(days, SETUP_DAYS + st.length * 1.5);
-    }
     if (c.close.length) res.items.push([`Close ${c.close.map(name).join(', ')}`, 0]);
     if (open.length) res.items.push([`Reopen ${open.map(name).join(', ')}`, 0]);
-    if ((c.close.length || open.length) && !c.add.length && !c.lengthen && !c.high) days = CLOSE_DAYS; // nothing to build: notice to riders
-    if (!c.add.length && !c.close.length && !open.length && !c.lengthen && !c.high) res.nothing = true;
-    if (res.nothing) res.problems.push('Click the selected track to add a station, a station to close or reopen it, or choose new platforms');
+    if ((c.close.length || open.length) && !c.add.length) days = CLOSE_DAYS; // nothing to build: notice to riders
+    if (!c.add.length && !c.close.length && !open.length) res.nothing = true;
+    if (res.nothing) res.problems.push('Click the selected track to add a station, or a station to close or reopen it');
     if (c.close.length) res.note = 'A closed station’s riders walk to the next one or find another way.';
   } else if (c.type === 'convert') {
     if (line.mode !== 'lrt') {
@@ -358,8 +360,11 @@ function gradeOfM(s, m) {
   return s.grades[0]?.[2] ?? 'surface';
 }
 
+// "Light metro platforms at 8 stations", or at the one.
+const platformsTitle = (kind, names) => `${PLATFORM_LABEL[kind]} at ${names.length === 1 ? names[0] : `${names.length} stations`}`;
+
 // A station's grade: where it is on the stretch that starts there (or ends there, at the far end).
-function stationGrade(stretches, id) {
+export function stationGrade(stretches, id) {
   const s = stretches.find((x) => x.from === id);
   if (s) return s.grades[0]?.[2] ?? 'surface';
   return stretches.find((x) => x.to === id)?.grades.at(-1)?.[2] ?? 'surface';
@@ -373,9 +378,10 @@ export const changeTitle = (plan, stretches, stationName) => {
     stationName(stretches[units[b].k].to)}${units[a].first && units[b].last ? '' : ' (part)'}`)).join(', ');
   const titles = plan.parts.map((c) => {
     if (c.type === 'convert') return 'Convert to subway';
+    if (c.type === 'platforms') return c.at.length ? platformsTitle(c.kind, c.at.map(stationName)) : '';
     const where = whereOf(c.sel);
     if (c.type === 'stations') {
-      if (!c.add.length && !c.lengthen && !c.high) {
+      if (!c.add.length) {
         return [c.close.length ? `Close ${c.close.map(stationName).join(', ')}` : '',
           c.open?.length ? `Reopen ${c.open.map(stationName).join(', ')}` : ''].filter(Boolean).join(' · ');
       }

@@ -697,6 +697,13 @@ button.toast { cursor: pointer; }
 .grade-sw { display: inline-block; width: 16px; height: 5px; margin-right: 5px; vertical-align: middle; border-radius: 2px; background: var(--ink); }
 .grade-sw.elevated { box-shadow: 0 0 0 1.5px #3a332b; background: #8a7f72; }
 .grade-sw.tunnel { background: repeating-linear-gradient(to right, var(--ink) 0 4px, transparent 4px 7px); }
+/* Change → Platforms: a station's dot, as on the map (js/map/railplans.js) */
+.plat-sw { display: inline-block; width: 11px; height: 11px; margin: 0 4px 0 8px; vertical-align: -1px; border-radius: 50%; background: #4c9a5d; }
+.plat-sw:first-child { margin-left: 0; }
+.plat-sw.busy { background: #f3dfae; border: 2px solid #b8770c; }
+.plat-sw.todo { background: #f0a21e; }
+.plat-sw.skip { background: #fffaf2; border: 2px solid #9a8f80; }
+#map.platforms .movers { opacity: 0.12; }
 .plan-rows { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; font-size: 12.5px; }
 .plan-rows dt { color: var(--ink-soft); }
 .plan-rows dd { margin: 0; text-align: right; }

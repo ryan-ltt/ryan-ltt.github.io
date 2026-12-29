@@ -59,8 +59,8 @@ import { KNOBS as TRIP_KNOBS, parkingPressure } from './sim/travel.js';
 import { addLaneLayers, curbs, drawLanes, setOwnLanes, setStreetChanges } from './map/lanes.js';
 import { addDeckLayers, setDecks, setDecks3D } from './map/decks.js';
 import { addPathLayers } from './map/paths.js';
-import { changeTitle, evaluateChange, freshChange, moveSelection, partOf, stretchesOf, tunnels } from './game/railchange.js';
-import { ChangeEditor, showChange } from './ui/changetool.js';
+import { changeTitle, evaluateChange, freshChange, moveSelection, partOf, stationGrade, stretchesOf, tunnels } from './game/railchange.js';
+import { ChangeEditor, platformView, showChange } from './ui/changetool.js';
 import { setChangeView, setWorks, WORKS_STATIONS } from './map/railplans.js';
 import { changePhases, changeSites, linePhases, lineSites, schedule, weeklyStanding, workDay, WORKS } from './game/projects.js';
 import { constructionSection, progressOf, projectItem } from './ui/projects.js';
@@ -2093,7 +2093,7 @@ async function boot() {
       const ev = evalOf(p);
       highlightLine(map, p.line);
       // A plan shows what it would change; a project's sites show on their own (hatched).
-      if (!p.project) setChangeView(map, { stretches: stretchesFor(p.line), colour: line.colour, sel: ev.sel, closed: ev.closed, stations: [] });
+      if (!p.project) setChangeView(map, { stretches: stretchesFor(p.line), colour: line.colour, sel: ev.sel, closed: ev.closed, ...platformView(p, planCtx.platforms(p.line, p)) });
     } else drawPlans({ selected: id });
     if (p.kind === 'street') {
       const bb = new maplibregl.LngLatBounds();
@@ -2271,7 +2271,7 @@ async function boot() {
     return W;
   };
   // A finished change takes effect, on a whole line split onto its pieces: an added station on the piece it falls
-  // on (in that piece's metres), a station closed, reopened or lengthened on the piece it belongs to, track work on
+  // on (in that piece's metres), a station closed or reopened on the piece it belongs to, track work on
   // each stretch's piece. st (a preview copy) only for a line that is not whole.
   const applyChange = (p, ev, st = null) => {
     const W = wholeOf(p.line);
@@ -2302,7 +2302,6 @@ async function boot() {
         c.add.forEach((a, i) => { const s = onAt(a.m); railService.st(s.piece).added.push({ id: `${p.id}s${i}`, name: a.name, lon: a.lon, lat: a.lat, m: local(s, a.m) }); });
         for (const sid of c.close) railService.st(ownerOf(sid)).closed.push(sid);
         for (const sid of c.open ?? []) { const st_ = railService.st(ownerOf(sid)); st_.closed = st_.closed.filter((x) => x !== sid); }
-        if (c.lengthen) for (const sid of pe.stationsIn) railService.st(ownerOf(sid)).platforms.push(sid);
       }
     });
     railService.save();
@@ -2320,9 +2319,36 @@ async function boot() {
     ?? Object.values(railService.lines).flatMap((st) => st.added).find((a) => a.id === id)?.name ?? stationNameOf(id) ?? id; // (an infill station on a GO line)
   // A city line as it runs now (an LRT converted to subway is a subway).
   const lineFor = (id) => {
-    const L = linesById[id] ? { ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode,
-      short: track.lines[id] ? shortPlatforms(linesById[id], track.lines[id], railService.lines[id]) : [] } : wholeOf(id)?.line ?? ownLine(id)?.line;
-    return L && { ...L, high: railService.high, offStreet: railService.offStreet(plans.get(id)?.extend?.line ?? id) };
+    const L = linesById[id] ? { ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode } : wholeOf(id)?.line ?? ownLine(id)?.line;
+    return L && { ...L, offStreet: railService.offStreet(plans.get(id)?.extend?.line ?? id) };
+  };
+  // Platforms for longer or light metro trains (Build → Change → Platforms), over the whole line as it runs, its extensions
+  // too, whichever of them is being changed: {kinds: what it could need, more: the track of its other pieces, list(kind) →
+  // [{id, name, lon, lat, grade, state: 'ready', 'busy' (another project is on it) or 'todo'}]}.
+  planCtx.platforms = (id, plan = null) => {
+    const base = plans.get(id)?.extend?.line ?? id;
+    const s = serviceOf(base);
+    if (!s || s.go || s.surface) return { kinds: [], more: [], list: () => [] };
+    const pieces = [base, ...railPlans().filter((x) => x.extend?.line === base && x.project?.built).map((x) => x.id)];
+    const tracks = (wholeOf(base) ? [base] : pieces).map((q) => [q, stretchesFor(q)]);
+    const short = track.lines[base] ? shortPlatforms(linesById[base], track.lines[base], railService.lines[base]) : [];
+    const gradeOf = (sid) => {
+      const on = tracks.find(([, S]) => S.some((x) => x.from === sid || x.to === sid));
+      if (on) return stationGrade(on[1], sid);
+      const [q, k] = String(sid).split(':'); // (on an extension open only in part)
+      return plans.get(q) ? evalOf(plans.get(q)).stations[+k].grade : 'surface';
+    };
+    const others = plan?.project ? [] : plans.plans.filter((q) => q !== plan && q.id !== plan?.id && q.kind === 'change' && building_(q)).map((q) => partOf(q, 'platforms')).filter(Boolean);
+    return {
+      kinds: [...(s.mode === 'lrt' ? ['high'] : []), ...(short.length ? ['longer'] : [])],
+      more: tracks.filter(([q]) => q !== id).flatMap(([, S]) => S.units),
+      list: (kind) => s.run.stops.map(([sid]) => {
+        const at = planCtx.stations.find((x) => x.id === sid) ?? s.run.stopDefs.find((x) => x.id === sid);
+        return { id: sid, name: stationName(sid), lon: at?.lon, lat: at?.lat, grade: gradeOf(sid),
+          // (a line that runs light metro trains: its new stations are built for them)
+          state: (kind === 'high' ? railService.high[sid] || railService.offStreet(base) : !short.includes(sid)) ? 'ready' : others.some((c) => c.kind === kind && c.at.includes(sid)) ? 'busy' : 'todo' };
+      }).filter((x) => x.lon !== undefined),
+    };
   };
   const changeName = (p) => p.frozen?.title ?? changeTitle(p, stretchesFor(p.line), stationName);
   const busInfo = (r) => {
@@ -2331,6 +2357,11 @@ async function boot() {
   };
   const changeEditor = new ChangeEditor(map, document.getElementById('palette'), {
     ctx: planCtx,
+    fit: (coords) => {
+      const bb = new maplibregl.LngLatBounds();
+      coords.forEach((c) => bb.extend(c));
+      map.fitBounds(bb, { padding: { top: 90, bottom: 260, left: fitLeft(), right: 80 }, maxZoom: 14, duration: 700 });
+    },
     closed: (id) => (wholeOf(id)?.pieces ?? [id]).flatMap((q) => railService.lines[q]?.closed ?? []),
     team: teamText,
     stationName,
@@ -2877,8 +2908,7 @@ async function boot() {
       const short = line && !m.high ? shortPlatforms(line, track.lines[s.id], railService.lines[s.id], m.lengthM) : [];
       const low = m.high ? s.run.stops.map(([sid]) => sid).filter((sid) => !railService.high[sid]) : [];
       const wait = works ? 'After the work on the line' : m.high && km > 0.005 ? `${km.toFixed(1)} km still at street level${!parts.length && s.street?.at ? ` (${s.street.at})` : ''}`
-        : low.length ? `Light metro platforms first: ${low.length === s.run.stops.length ? 'every station' : low.map(stationName).join(', ')}`
-          : short.length ? `Longer platforms first: ${short.map(stationName).join(', ')}` : '';
+        : low.length || short.length ? `${low.length ? 'Light metro' : 'Longer'} platforms first: ${low.length + short.length} station${low.length + short.length > 1 ? 's' : ''} (Build → Change → Platforms)` : '';
       return { code, m, up, n, stored: q.stored, cost: q.cost, days: q.days, cap: s.capOf(code), wait };
     });
   };
@@ -3153,6 +3183,11 @@ async function boot() {
       const { shapes, ...t } = evalOf(p).takes ?? {};
       p.takes = t.n ? t : null;
     }
+    const platforms = p.kind === 'change' && partOf(p, 'platforms');
+    if (platforms) { // (its own from now on: other plans leave these stations out)
+      platforms.at = evalOf(p).parts[p.parts.indexOf(platforms)].at ?? [];
+      for (const q of plans.plans) if (q.kind === 'change' && !q.project) planEvals.delete(q.id);
+    }
     p.project = { order, cuts: p.kind === 'change' ? [] : [...(p.cuts ?? [])], phase: 0, worked: 0, spent: 0,
       paused: false, stalled: false, age: 0, due: 0, built: false, busId: null };
     // A change that closes track: its replacement bus joins the network (your buses) while the work is done.
@@ -3299,7 +3334,11 @@ async function boot() {
           const was = partOf(p, 'convert') ? serviceOf(p.line) : null;
           applyChange(p, ev);
           if (was) railService.retire(p.line, was.code, was.owned); // (an LRT's trains, once it is a subway)
-          for (const pe of ev.parts ?? []) for (const sid of pe.raised ?? []) railService.high[sid] = true;
+          p.parts.forEach((c, j) => { // new platforms (kept by station: they may be on an extension)
+            if (c.type !== 'platforms') return;
+            if (c.kind === 'high') for (const sid of ev.parts[j].at ?? []) railService.high[sid] = true;
+            else railService.st(plans.get(p.line)?.extend?.line ?? p.line).platforms.push(...ev.parts[j].at ?? []);
+          });
           railService.save();
           trackChanged();
           for (const sid of partOf(p, 'stations')?.close ?? []) if (removed(sid) && groupOf(sid).length > 1) separate(sid); // (its interchange goes on without it)

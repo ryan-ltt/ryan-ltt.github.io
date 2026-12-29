@@ -8,6 +8,8 @@ const EMPTY = { type: 'FeatureCollection', features: [] };
 const width = (extra = 0) => ['interpolate', ['exponential', 1.4], ['zoom'], ...[[9, 1.6], [12, 3.4], [14, 6], [17, 11]]
   .flatMap(([z, w]) => [z, w + extra])];
 const STATION_R = ['interpolate', ['linear'], ['zoom'], 9, 2.5, 13, 5, 17, 9];
+const PLATFORM_STATES = ['ready', 'busy', 'todo', 'skip'];
+const PLATFORM_STATE = ['in', ['get', 'state'], ['literal', PLATFORM_STATES]]; // (Change → Platforms: css .plat-sw)
 export const PLAN_LAYER = 'rail-plans';
 export const PLAN_STATIONS = 'rail-plan-stations';
 export const DRAFT_TRACK = ['plan-draft-solid', 'plan-draft-tunnel'];
@@ -161,13 +163,13 @@ export function addPlanLayers(map, before) {
   });
   map.addLayer({
     id: CHANGE_STATIONS, type: 'circle', source: 'change-stations',
-    paint: { 'circle-radius': STATION_R,
-      'circle-color': ['match', ['get', 'state'], 'closed', '#e6ded2', 'shut', '#d8d0c4', 'new', ['get', 'colour'], '#fffaf2'],
-      'circle-stroke-color': ['match', ['get', 'state'], 'closed', '#d63a2f', 'shut', '#9a8f80', 'reopen', '#2f6b3a', '#2f2a24'],
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], ...[[9, 2.5, 4], [13, 5, 8.5], [17, 9, 13]].flatMap(([z, r, big]) => [z, ['case', PLATFORM_STATE, big, r]])],
+      'circle-color': ['match', ['get', 'state'], 'closed', '#e6ded2', 'shut', '#d8d0c4', 'new', ['get', 'colour'], 'ready', '#4c9a5d', 'busy', '#f3dfae', 'todo', '#f0a21e', '#fffaf2'],
+      'circle-stroke-color': ['match', ['get', 'state'], 'closed', '#d63a2f', 'shut', '#9a8f80', 'reopen', '#2f6b3a', 'busy', '#b8770c', 'skip', '#9a8f80', '#2f2a24'],
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 15, 2.5] },
   });
   map.addLayer({
-    id: 'change-names', type: 'symbol', source: 'change-stations', minzoom: 11,
+    id: 'change-names', type: 'symbol', source: 'change-stations', minzoom: 10,
     layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'],
       'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11, 15, 13.5],
       'text-variable-anchor': ['left', 'right', 'top', 'bottom'], 'text-radial-offset': 1.1, 'text-optional': true },
@@ -225,18 +227,20 @@ export function setPlanDraft(map, plan, ev) {
 }
 
 // A line being changed: its stretches (from stretchesOf) with which parts are selected and which stretches closed, its stations (and
-// those added or closed by the change). Null clears it.
+// those added or closed by the change); more: parts of its other pieces, only drawn. Null clears it.
 export function setChangeView(map, view) {
   const t = map.getSource('change-track');
   const st = map.getSource('change-stations');
+  map.getContainer().classList.toggle('platforms', !!view?.stations.some((x) => PLATFORM_STATES.includes(x.state))); // (fades the vehicles off them)
   if (!view) {
     t.setData(EMPTY);
     st.setData(EMPTY);
     return;
   }
-  const { stretches, colour, sel, closed, stations } = view;
-  t.setData({ type: 'FeatureCollection', features: stretches.units.map((p) =>
-    line(p.coords, { u: p.u, k: p.k, grade: p.grade, colour, sel: sel.includes(p.u), closed: closed.includes(p.k) })) });
+  const { stretches, more = [], colour, sel, closed, stations } = view;
+  t.setData({ type: 'FeatureCollection', features: [...stretches.units.map((p) =>
+    line(p.coords, { u: p.u, k: p.k, grade: p.grade, colour, sel: sel.includes(p.u), closed: closed.includes(p.k) })),
+    ...more.map((p) => line(p.coords, { grade: p.grade, colour, sel: false, closed: false }))] });
   st.setData({ type: 'FeatureCollection', features: stations.map((x) =>
     point([x.lon, x.lat], { id: x.id, state: x.state, colour,
       label: `${x.name}${{ closed: ' (closing)', shut: ' (closed)', reopen: ' (reopening)' }[x.state] ?? ''}` })) });
