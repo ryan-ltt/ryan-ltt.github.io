@@ -1922,7 +1922,7 @@ export class Trains {
     this.queues = new Map(); // route node -> riders waiting there for that service direction
     // The day's counts (the books; the worker keeps the last 24 hours from them, by the hour).
     this.boardings = new Float64Array(net.lines.length); // people, today
-    this.leftBehind = new Float64Array(net.lines.length); // people left on the platform at least once, today
+    this.leftBehind = new Float64Array(net.lines.length); // people left on the platform at least once, each wait of a trip on its own, today
     // By route stop (so by line): people boarding; of them, those who came out of a development and start their ride here; and
     // those who end it here, bound for one (a rider's fromDev and toDev, set by the worker).
     this.stopOn = new Float64Array(net.routeStops);

@@ -169,7 +169,7 @@ export function renderStats(el, v) {
       note: now ? `${big(now.inTr)} came in by transit (GO, UP Express, the subway’s ends) and ${big(now.inCar)} by car on the latest weekday.` : '',
       chart: lineChart(days, [{ label: 'By transit', value: inShare }], { base: base && inShare(base), fmtY: (x) => pct(x, 0), minZero: false }) });
     html += headline('People left behind', now?.left ?? null, { base: base?.left, week: week?.left,
-      note: 'Times someone waiting was passed by a full vehicle.',
+      note: 'People who couldn’t board a full vehicle, once each wait.',
       chart: lineChart(days.filter((d) => d.left != null), [{ label: 'Left behind', value: (d) => d.left }], { base: base?.left }) });
     if (now?.worst?.length) html += `<div class="st-card"><div class="st-title">Most crowded lines</div>${table(now.worst.map(([id, l]) => [v.name(id), l, null]), { heads: ['', 'Left behind'] })}</div>`;
   } else if (v.sub === 'roads') {

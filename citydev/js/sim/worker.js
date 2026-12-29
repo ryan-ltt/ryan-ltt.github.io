@@ -1484,6 +1484,7 @@ function nextLeg(trip, time) {
     [trip.px, trip.py] = pointAt(sv, dir.pos[l.from]);
     trip.readyAt = time;
     trip.joinAt = time;
+    trip.leftBehind = false; // (each wait counts on its own line)
     trip.wt0 = -1;
     const prev = trip.legs[trip.leg - 1];
     if (prev?.ride) { // changing lines in the station: walk from where the vehicle let it off, then wait
