@@ -572,7 +572,7 @@ async function boot() {
     if (!r) return;
     (r.s ?? r.add).name = name;
     if (r.add) {
-      const a = railService.lines[r.p.line]?.added.find((x) => x.id === id);
+      const a = Object.values(railService.lines).flatMap((st) => st.added).find((x) => x.id === id); // (on the line, or an extension of it)
       if (a) { a.name = name; railService.save(); }
     }
     planEvals.delete(r.p.id);
@@ -2210,7 +2210,7 @@ async function boot() {
     if (ownCache.has(id)) return ownCache.get(id);
     const ev = evalOf(p);
     let run = newLine(p, ev, ev.m.at(-1));
-    const base = p.extend && (linesById[p.extend.line] ? lineFor(p.extend.line) : ownLine(p.extend.line)?.line); // (a line of yours: as it is, not whole)
+    const base = p.extend && (linesById[p.extend.line] ? cityNow(p.extend.line) : ownLine(p.extend.line)?.line); // (the line itself, not whole)
     if (p.extend) {
       if (!base) return null;
       const e = extOf(p, true);
@@ -2232,26 +2232,28 @@ async function boot() {
     ownCache.set(id, { line, arr });
     return ownCache.get(id);
   };
+  // A city line as it runs now (an LRT converted to subway is a subway), without its extensions.
+  const cityNow = (id) => ({ ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode });
   const stretchCache = new Map();
-  // A line of yours with built extensions, as one line for Build → Change (player's ask 2026-12-21): its stretches and
+  // A line with built extensions, as one line for Build → Change (player's ask 2026-12-21, the city's lines 12-29): its stretches and
   // its extensions' in order along it as it runs (serviceOf's run, so in its metres), each keeping the piece (plan) it
   // is on and that piece's own metres (pm), so a finished change goes back onto the pieces (applyChange): railService
-  // keeps each piece's changes as before. null for a line with none (or not yours).
+  // keeps each piece's changes as before. null for a line with none.
   const wholeCache = new Map();
-  const extPieces = (id) => (linesById[id] || plans.get(id)?.extend ? [] : railPlans().filter((x) => x.extend?.line === id && x.project?.built));
+  const extPieces = (id) => (plans.get(id)?.extend ? [] : railPlans().filter((x) => x.extend?.line === id && x.project?.built));
   const wholeOf = (id) => {
     if (wholeCache.has(id)) return wholeCache.get(id);
     let W = null;
     wholeCache.set(id, null); // (while it is worked out: its pieces ask for the line)
     const exts = extPieces(id);
-    const s = exts.length && ownLine(id) ? serviceOf(id) : null;
+    const city = !!track.lines[id];
+    const s = exts.length && (city || ownLine(id)) ? serviceOf(id) : null;
     if (s) {
       const at = new Map(s.run.stops.map(([sid, m]) => [sid, m]));
       const pieces = [id, ...exts.map((x) => x.id)];
       const recs = [];
       for (const pid of pieces) {
-        const own = ownLine(pid);
-        for (const r of (own && asBuiltTrack(own.arr, railService.lines[pid])) ?? []) {
+        for (const r of asBuiltTrack(track.lines[pid] ?? ownLine(pid)?.arr, railService.lines[pid]) ?? []) {
           const a = at.get(r.from);
           const b = at.get(r.to);
           if (a === undefined || b === undefined) continue; // (not on the run)
@@ -2264,7 +2266,7 @@ async function boot() {
         }
       }
       recs.sort((x, y) => x.m0 - y.m0);
-      const line = { ...ownLine(id).line, services: [{ path: s.run.path, stops: s.run.stops }], paths: [s.run.path], fixed: [] };
+      const line = { ...(city ? cityNow(id) : ownLine(id).line), services: [{ path: s.run.path, stops: s.run.stops }], paths: [s.run.path], fixed: [] };
       W = { line, pieces, stretches: stretchesOf(line, { lines: { [id]: recs.map((r, k) => ({ ...r, k })) } }) };
     }
     wholeCache.set(id, W);
@@ -2272,10 +2274,11 @@ async function boot() {
   };
   // A finished change takes effect, on a whole line split onto its pieces: an added station on the piece it falls
   // on (in that piece's metres), a station closed or reopened on the piece it belongs to, track work on
-  // each stretch's piece. st (a preview copy) only for a line that is not whole.
-  const applyChange = (p, ev, st = null) => {
+  // each stretch's piece. preview(piece) → a copy of its changes to put them in instead, nothing saved.
+  const applyChange = (p, ev, preview = null) => {
     const W = wholeOf(p.line);
-    if (!W || st) return railService.apply(p, ev, stretchesFor(p.line), st);
+    if (!W) return railService.apply(p, ev, stretchesFor(p.line), preview?.(p.line));
+    const stOf = preview ?? ((q) => railService.st(q));
     const S = W.stretches;
     const local = (s, m) => { const [a, b] = s.pm; const f = (m - s.m0) / ((s.m1 - s.m0) || 1); return s.flip ? b - f * (b - a) : a + f * (b - a); };
     const onAt = (m) => S.find((s) => m >= s.m0 - 0.5 && m <= s.m1 + 0.5) ?? S.at(-1);
@@ -2293,18 +2296,18 @@ async function boot() {
           const s = S[u.k];
           if (c.type === 'convert' && u.grade !== 'surface') continue;
           const [x, y] = [local(s, u.m0), local(s, u.m1)].sort((q, r) => q - r);
-          const st_ = railService.st(s.piece);
+          const st_ = stOf(s.piece);
           if (c.type === 'tracks') st_.quad.push([x, y]); else st_.regrades.push([x, y, c.grade]);
         }
-        if (c.type === 'convert') for (const q of W.pieces) railService.st(q).mode = 'subway';
+        if (c.type === 'convert') for (const q of W.pieces) stOf(q).mode = 'subway';
       }
       if (c.type === 'stations') {
-        c.add.forEach((a, i) => { const s = onAt(a.m); railService.st(s.piece).added.push({ id: `${p.id}s${i}`, name: a.name, lon: a.lon, lat: a.lat, m: local(s, a.m) }); });
-        for (const sid of c.close) railService.st(ownerOf(sid)).closed.push(sid);
-        for (const sid of c.open ?? []) { const st_ = railService.st(ownerOf(sid)); st_.closed = st_.closed.filter((x) => x !== sid); }
+        c.add.forEach((a, i) => { const s = onAt(a.m); stOf(s.piece).added.push({ id: `${p.id}s${i}`, name: a.name, lon: a.lon, lat: a.lat, m: local(s, a.m) }); });
+        for (const sid of c.close) stOf(ownerOf(sid)).closed.push(sid);
+        for (const sid of c.open ?? []) { const st_ = stOf(ownerOf(sid)); st_.closed = st_.closed.filter((x) => x !== sid); }
       }
     });
-    railService.save();
+    if (!preview) railService.save();
   };
   const pieceStretches = (id) => {
     if (!stretchCache.has(id)) {
@@ -2317,9 +2320,9 @@ async function boot() {
   const stretchesFor = (id) => wholeOf(id)?.stretches ?? pieceStretches(id);
   const stationName = (id) => (String(id).includes(':out') ? 'city limits' : null) ?? stationsById[id]?.name ?? planCtx.stations.find((s) => s.id === id)?.name
     ?? Object.values(railService.lines).flatMap((st) => st.added).find((a) => a.id === id)?.name ?? stationNameOf(id) ?? id; // (an infill station on a GO line)
-  // A city line as it runs now (an LRT converted to subway is a subway).
+  // A line as it runs now, with its extensions.
   const lineFor = (id) => {
-    const L = linesById[id] ? { ...linesById[id], mode: railService.lines[id]?.mode ?? linesById[id].mode } : wholeOf(id)?.line ?? ownLine(id)?.line;
+    const L = wholeOf(id)?.line ?? (linesById[id] ? cityNow(id) : ownLine(id)?.line);
     return L && { ...L, offStreet: railService.offStreet(plans.get(id)?.extend?.line ?? id) };
   };
   // Platforms for longer or light metro trains (Build → Change → Platforms), over the whole line as it runs, its extensions
@@ -2393,7 +2396,7 @@ async function boot() {
       replacementFor = { plan, isNew };
       if (plan.replacement) return editor.open(plan.replacement, true);
       const run = ev.closedRuns[0];
-      const pts = run.stations.map((id) => stationsById[id]).filter(Boolean).map((s) => [s.lon, s.lat]);
+      const pts = run.stations.map((id) => planCtx.stations.find((s) => s.id === id)).filter(Boolean).map((s) => [s.lon, s.lat]);
       const step = Math.max(1, Math.ceil(pts.length / 10));
       const waypoints = pts.filter((_, i) => i % step === 0 || i === pts.length - 1);
       const line = linesById[plan.line];
@@ -2405,11 +2408,11 @@ async function boot() {
     changeEditor.open(plan, isNew, lineFor(plan.line), stretchesFor(plan.line));
   };
   const changeList = document.getElementById('change-lines');
-  // The city's subway, LRT and GO lines, and lines of yours once built (stations only), each once: an extension of
-  // a line of yours is changed as part of it; one of a city line on its own.
+  // The city's subway, LRT and GO lines, and lines of yours once built (stations only), each once: an extension is
+  // changed as part of its line (a streetcar line's, which has no track to change, on its own).
   const drawChangeList = () => {
     changeList.innerHTML = [...rail.lines.filter((l) => track.lines[l.id]).map((l) => [l.id, chip(l), l.name]),
-      ...railPlans().filter((p) => ownLine(p.id) && !(p.extend && ownLine(p.extend.line))).map((p) => [p.id, planChip(p), planName(p)])]
+      ...railPlans().filter((p) => ownLine(p.id) && !(p.extend && (track.lines[p.extend.line] || ownLine(p.extend.line)))).map((p) => [p.id, planChip(p), planName(p)])]
       .map(([id, c, name]) => `<button class="extend-line" data-key="${id}">${c}<span>${name}</span></button>`).join('');
   };
   changeList.onclick = (e) => {
@@ -2960,7 +2963,8 @@ async function boot() {
       if (!s.managed && !ks.length) continue;
       if (linesById[id]) suspend.push(id);
       const st = linesById[id] && ks.length ? stretchesFor(id) : null;
-      const ranges = st ? ks.map((k) => [st[k].m0 + s.run.offset, st[k].m1 + s.run.offset]) : [];
+      const off = wholeOf(id) ? 0 : s.run.offset; // (a whole line's stretches are in the run's metres already)
+      const ranges = st ? ks.map((k) => [st[k].m0 + off, st[k].m1 + off]) : [];
       const tph_ = s.go ? goTph(s.native, s.custom, s.cap, s.scale) : tphOf(s.native, s.custom ?? (s.native ? null : s.headways), s.cap, s.scale);
       lines.push(...railDefs(id, s.name, s.colour, s.run, tph_, ranges, s.express));
     }
@@ -3073,8 +3077,10 @@ async function boot() {
     if (p.kind === 'change') {
       if (!partOf(p, 'convert') || !track.lines[p.line]) return [];
       const line = linesById[p.line];
-      const st = structuredClone(railService.lines[p.line] ?? { regrades: [], quad: [], added: [], closed: [], mode: null, platforms: [] });
-      railService.apply(p, evalOf(p), stretchesFor(p.line), st);
+      const copies = {};
+      const copyOf = (q) => (copies[q] ??= structuredClone(railService.lines[q] ?? { regrades: [], quad: [], added: [], closed: [], mode: null, platforms: [] }));
+      applyChange(p, evalOf(p), copyOf);
+      const st = copyOf(p.line);
       const exts = extsOf(line.id);
       const run = cityLine(line, track.lines[line.id], st, exts);
       const need = trainsNeeded(run, tphOf(line.tripsPerHour, railService.timetables[line.id] ?? null, trackLimit('subway', run.built)));

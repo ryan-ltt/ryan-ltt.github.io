@@ -145,6 +145,9 @@ export function blankPart(type, line) {
 // Whether the plan has tunnelling in it (the team's tunnel crews, team.js).
 export const tunnels = (plan) => plan.parts.some((x) => (x.type === 'regrade' || x.type === 'convert') && x.grade === 'tunnel');
 
+// Whether a part of a line (u) can be re-graded: an extension joined to a city line (stretches' piece) keeps the grade it was built at.
+export const canRegrade = (line, stretches, u) => (stretches[stretches.units[u].k].piece ?? line.id) === line.id;
+
 // Everything the tool shows about a change: what it costs, how long, what it closes and for how long; `parts`
 // has each part's own evaluation, in plan order. Parts with nothing to do are left out of the sums.
 export function evaluateChange(plan, line, stretches, ctx) {
@@ -194,7 +197,7 @@ function evaluatePart(c, plan, line, stretches, ctx) {
   const units = stretches.units;
   const byId = Object.fromEntries(ctx.stations.map((s) => [s.id, s]));
   const name = (id) => byId[id]?.name ?? id;
-  const sel = c.type === 'convert' ? units.map((x) => x.u) : c.sel.filter((u) => units[u]);
+  const sel = c.type === 'convert' ? units.map((x) => x.u) : c.sel.filter((u) => units[u] && (c.type !== 'regrade' || canRegrade(line, stretches, u)));
   const runs = runsOf(sel);
   // work: the parts worked on ({u, open: in the open air rather than a tunnel}); boxes: [lon, lat] of stations
   // dug or rebuilt (construction sites, projects.js).

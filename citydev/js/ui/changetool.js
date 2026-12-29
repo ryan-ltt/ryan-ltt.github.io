@@ -10,7 +10,7 @@
 // and the closures it would cause, and can carry a replacement bus route for them.
 
 import { CHANGE_STATIONS, CHANGE_TRACK, setChangeView } from '../map/railplans.js';
-import { blankPart, CHANGE_LABEL, changeTitle, evaluateChange, nearestM, partOf, tunnels } from '../game/railchange.js';
+import { blankPart, canRegrade, CHANGE_LABEL, changeTitle, evaluateChange, nearestM, partOf, tunnels } from '../game/railchange.js';
 import { GRADE_LABEL, GRADES } from '../game/railplan.js';
 import { chip } from './panels.js';
 import { money } from '../game/finance.js';
@@ -130,7 +130,8 @@ export class ChangeEditor {
   partAt(e) {
     const box = [[e.point.x - 7, e.point.y - 7], [e.point.x + 7, e.point.y + 7]];
     const f = this.map.queryRenderedFeatures(box, { layers: CHANGE_TRACK })[0];
-    return f ? f.properties.u : null;
+    const u = f?.properties.u;
+    return u === undefined || (this.type === 'regrade' && !canRegrade(this.line, this.stretches, u)) ? null : u;
   }
 
   click(e) {
@@ -186,7 +187,7 @@ export class ChangeEditor {
     if (e.originalEvent?.shiftKey && this.lastK !== null) {
       const [a, b] = [Math.min(k, this.lastK), Math.max(k, this.lastK)];
       const whole = new Set(Array.from({ length: b - a + 1 }, (_, i) => with_(a + i)).flat());
-      for (const j of whole) if (!d.sel.includes(j)) d.sel.push(j);
+      for (const j of whole) if (!d.sel.includes(j) && (c.type !== 'regrade' || canRegrade(this.line, this.stretches, j))) d.sel.push(j);
     } else if (d.sel.includes(k)) d.sel = d.sel.filter((x) => !with_(k).includes(x));
     else d.sel.push(...with_(k).filter((x) => !d.sel.includes(x)));
     this.lastK = k;
@@ -203,7 +204,7 @@ export class ChangeEditor {
   hover(e) {
     if (this.type === 'platforms') { this.map.getCanvas().style.cursor = this.platformAt(e) ? 'pointer' : ''; return; }
     const box = [[e.point.x - 7, e.point.y - 7], [e.point.x + 7, e.point.y + 7]];
-    const on = this.map.queryRenderedFeatures(box, { layers: [...CHANGE_TRACK, CHANGE_STATIONS] }).length;
+    const on = this.type === 'regrade' ? this.partAt(e) !== null : this.map.queryRenderedFeatures(box, { layers: [...CHANGE_TRACK, CHANGE_STATIONS] }).length;
     this.map.getCanvas().style.cursor = on && this.type !== 'convert' ? 'pointer' : '';
   }
 
@@ -303,6 +304,7 @@ export class ChangeEditor {
     q('[data-hint]').textContent = this.type !== 'stations' ? HINTS[this.type] : this.line.mode === 'regional'
       ? 'To add a station, select a stretch, then click it again (1 km or more from the next). Click a station to close it.'
       : this.line.own ? 'Click a station to close it. To add one, select stretches, then click the selected track.' : HINTS[this.type];
+    if (this.type === 'regrade' && this.stretches.units.some((x) => !canRegrade(this.line, this.stretches, x.u))) q('[data-hint]').append(' Extensions keep the grade they were built at.');
     if (this.type === 'platforms') {
       const c = this.part();
       const n = { ready: 0, busy: 0, todo: 0, skip: 0 };
