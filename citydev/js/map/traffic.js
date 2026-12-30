@@ -1,5 +1,5 @@
-// Traffic overlay (SPEC §5.7): cars are not drawn; instead the simulated roads are coloured by how much slower
-// than free flow the worker expects them to be this period. streets.json is fetched the first time the
+// Traffic overlay (SPEC §5.7): the simulated roads are coloured by how much slower
+// than free flow the worker expects them to be this period (the cars drawn on them: cars.js). streets.json is fetched the first time the
 // overlay is shown. The colour is a feature state, set only on streets whose band changed.
 
 const BANDS = [ // slowdown (times free-flow travel time) from which each colour applies

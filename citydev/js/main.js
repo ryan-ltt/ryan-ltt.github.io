@@ -286,6 +286,17 @@ async function boot() {
   });
 
   const linesById = Object.fromEntries(rail.lines.map((l) => [l.id, l]));
+  // A line's track between two places on it (a contract's run: contracts.js), as drawn.
+  const runLine = ({ line, from, to }) => {
+    const near = (path, [lon, lat]) => path.reduce((b, p, i) => { const m = Math.hypot((p[0] - lon) * 80, (p[1] - lat) * 111); return m < b[0] ? [m, i] : b; }, [Infinity, 0]);
+    let best = [from, to];
+    let off = 0.3; // (km)
+    for (const path of linesById[line]?.paths ?? []) {
+      const [a, b] = [near(path, from), near(path, to)];
+      if (a[1] !== b[1] && a[0] + b[0] < off) { off = a[0] + b[0]; best = path.slice(Math.min(a[1], b[1]), Math.max(a[1], b[1]) + 1); }
+    }
+    return best;
+  };
   const stationsById = Object.fromEntries(rail.stations.map((s) => [s.id, s]));
   const stationCount = {};
   for (const s of rail.stations) for (const l of s.lines) stationCount[l] = (stationCount[l] || 0) + 1;
@@ -3379,7 +3390,7 @@ async function boot() {
             if (per) for (const [who, d] of Object.entries(per)) contracts.adjust(who, Math.max(-L.max, Math.min(L.max, Math.round(d * km * 10) / 10)), `${titleOf(p)} on ${ev.name}`);
             if (p.type === 'remove') contracts.streetsGone(new Set(ev.edges));
             contracts.note(p.type === 'remove' ? `${ev.name} is gone there: ${p.land === 'clear' ? 'the land is clear to build on' : 'people walk and cycle along the green strip'}.`
-              : p.type === 'buslane' ? `${titleOf(p)} is open: buses on ${ev.name} have their own lane there${p.hours === 'rush' ? ' in the weekday rush hours' : ''}.`
+              : p.type === 'buslane' ? `${titleOf(p)} is open: ${p.lane === 'middle' ? 'streetcars' : 'buses'} on ${ev.name} have their own lane there${p.hours === 'rush' ? ' in the weekday rush hours' : ''}.`
               : p.type === 'transit' ? `${titleOf(p)} is open: ${ev.name} is transit-only there, and through traffic goes elsewhere.`
               : p.type === 'priority' ? `${titleOf(p)} is on: buses and streetcars get priority at ${ev.signals} signals on ${ev.name}.`
               : p.type === 'bikelane' ? `${titleOf(p)} is open: ${ev.name} has a ${p.bike === 'protected' ? 'protected' : 'painted'} bike lane there${p.bike === 'protected' && p.take !== 'parking' ? ', in what was a traffic lane' : ''}.`
@@ -3875,6 +3886,7 @@ async function boot() {
   // Arcs (stage 7): neighbourhood stories, moved on at each weekly check.
   contracts.arcs = new Arcs(contracts, arcDefs, arcTemplates);
   window.citydev.arcs = contracts.arcs;
+  watchTraffic(); // (with the arcs' runs)
   drawDistricts(map, contracts.arcs.districts);
   // An arc's finale: its district's skyline, towers over homes and shops (bigger for a strong finish), announced
   // and built like any development, and its name on the map.
@@ -4248,7 +4260,7 @@ async function boot() {
       pinned = { areas, link: null, hubs: [] };
       for (const p of c.places) b.extend([p.lon, p.lat]);
     } else if (c.family === 'traffic' || c.family === 'transitway') { // its stretch, from end to end, and the zones along it
-      const line = waysLine(c.ways);
+      const line = c.run ? runLine(c.run) : waysLine(c.ways);
       const areas = [[[...new Set(line.filter((_, i) => i % 4 === 0).map(([lon, lat]) => developments.zoneOf(lon, lat)).filter((z) => z >= 0))], 'area']];
       const link = line.length >= 2 ? line : null; // (drawn along the road)
       showContractAreas(map, areas, link, []);
@@ -4336,6 +4348,16 @@ async function boot() {
     traffic.show(trafficOn);
   };
   btnTraffic.onclick = toggleTraffic;
+
+  // Cars on the streets, up close (map/cars.js).
+  const btnCars = document.getElementById('overlay-cars');
+  let carsOn = true;
+  btnCars.onclick = () => {
+    carsOn = !carsOn;
+    btnCars.setAttribute('aria-pressed', String(carsOn));
+    movers?.cars.show(carsOn);
+    movers?.draw();
+  };
 
   // People on and off at stops, as vehicles call (zoomed in; N).
   const btnCalls = document.getElementById('overlay-calls');
@@ -4620,6 +4642,8 @@ async function boot() {
       movers = new Movers(map, m, 'station-connectors-outline');
       setUpLegend(document.getElementById('map-legend'), m.k);
       movers.three = is3D;
+      movers.askCars = () => sim.postMessage({ type: 'cars' });
+      movers.cars.show(carsOn);
       window.citydev.movers = movers;
       traffic = new Traffic(map, m.trafficEdges, 'bus-routes-casing', m.playerFrom, m.playerGeom);
       window.citydev.traffic = traffic;
@@ -4781,6 +4805,8 @@ async function boot() {
       setTracks(m.tracks.map(([k, ids]) => [k, ids.map(nameOf)]));
       recheckRemovals();
       for (const p of plans.plans) if (p.type === 'oneway' && !p.opened) planEvals.delete(p.id);
+    } else if (m.type === 'cars') {
+      movers?.cars.set(m);
     } else if (m.type === 'trafficEdges') {
       traffic?.reset(m.edges, m.playerFrom, m.playerGeom);
     } else if (m.type === 'signals') {

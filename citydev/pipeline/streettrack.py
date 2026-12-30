@@ -7,7 +7,8 @@ own way, so the track is drawn where it really runs: in the street's middle lane
 Platforms: at each stop of a streetcar or LRT line (rail.json), each surface track passing within STOP_M gets a
 platform beside it, on the side away from the other track of the pair. A streetcar stop gets one only where its track
 runs in a reserved right-of-way (more than ROW_M from every street's centre line: Spadina, St Clair, Queens Quay);
-elsewhere riders board from the curb.
+elsewhere riders board from the curb. Track without a line has none, and a platform never lies across a street: one
+that would is moved to the near side of the crossing, as a car arrives there (else the far side).
 
 Lines on the track: each track way takes the line of its mode (rail.json) whose route runs along it, so up close a
 line's colour is drawn along its real tracks, both of a double track, instead of the schematic route. Underground
@@ -24,6 +25,7 @@ from collections import defaultdict
 STOP_M = 20
 ROW_M = 4.5
 PLATFORM_M = {0: 40, 1: 60}
+CROSS_M = 11  # a platform ends this far from the middle of a crossing street
 GRID = 100
 
 
@@ -126,11 +128,79 @@ def build_street_track(raw, rail, streets, to_xy, from_xy):
         if not s.get("outside"):
             stops.append((0, to_xy(s["lon"], s["lat"])))
 
+    def crossings(pts, s0, s1):
+        """Where streets cross a track between s0 and s1 metres along it."""
+        found = []
+        s = s0
+        while s <= s1:
+            q, r = point_at(pts, s), point_at(pts, s + 2)
+            L = math.dist(q, r)
+            if L > 0:
+                for a, b in grid.get((int(q[0] // GRID), int(q[1] // GRID)), ()):
+                    D = math.dist(a, b)
+                    if D < 1 or nearest_on([a, b], q)[0] > 4:
+                        continue
+                    if abs((b[0] - a[0]) * (r[0] - q[0]) + (b[1] - a[1]) * (r[1] - q[1])) / (D * L) < 0.8:
+                        found.append(s)
+                        break
+            s += 2
+        return found
+
+    ends = defaultdict(list)
+    for t, (tk, pts) in enumerate(tracks):
+        for e in (0, -1):
+            ends[(tk, round(pts[e][0], 1), round(pts[e][1], 1))].append((t, e))
+
+    def carried_on(t, more=90):
+        """A track way and those it carries on into, straight on: (points, metres added before it)."""
+        kind, pts = tracks[t]
+        pts = list(pts)
+        before = 0.0
+        for back in (False, True):
+            if back:
+                pts.reverse()
+            used, added = {t}, 0.0
+            while added < more:
+                u = (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1])
+                best = None
+                for o, e in ends[(kind, round(pts[-1][0], 1), round(pts[-1][1], 1))]:
+                    if o in used:
+                        continue
+                    q = tracks[o][1] if e == 0 else tracks[o][1][::-1]
+                    v = (q[1][0] - q[0][0], q[1][1] - q[0][1])
+                    dot = (u[0] * v[0] + u[1] * v[1]) / ((math.hypot(*u) * math.hypot(*v)) or 1)
+                    score = dot + (1 if lines_on[o] else 0)
+                    if dot > 0.9 and (best is None or score > best[0]):
+                        best = (score, o, q)
+                if best is None:
+                    break
+                used.add(best[1])
+                L = sum(math.dist(a, b) for a, b in zip(best[2], best[2][1:]))
+                pts += best[2][1:]
+                added += L
+            if back:
+                pts.reverse()
+                before = added
+        return pts, before
+
+    def place(pts, s, way, half):
+        """(from, to) metres of a platform for a stop at s, for a car going `way` (1 along the track, -1 against)."""
+        total = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+        cs = crossings(pts, max(0.0, s - 4 * half), min(total, s + 4 * half))
+        clear = lambda a, b: a >= 0 and b <= total and all(c < a - CROSS_M + 1 or c > b + CROSS_M - 1 for c in cs)
+        hit = [c for c in cs if s - half - CROSS_M < c < s + half + CROSS_M]
+        if not hit:
+            return max(0.0, s - half), min(total, s + half)
+        lo, hi = min(hit) - CROSS_M, max(hit) + CROSS_M
+        sides = [(lo - 2 * L, lo) if (way > 0) == near else (hi, hi + 2 * L) for L in (half, 0.7 * half) for near in (True, False)]
+        return next((x for x in sides if clear(*x)), None)
+
+    lines_on, covered = match_lines(tracks + under, rail, to_xy)
     platforms = []
     for kind, p in stops:
         near = []
         for t, (tk, pts) in enumerate(tracks):
-            if tk != kind:
+            if tk != kind or not lines_on[t]:
                 continue
             hit = nearest_on(pts, p)
             if hit and hit[0] <= STOP_M:
@@ -138,8 +208,6 @@ def build_street_track(raw, rail, streets, to_xy, from_xy):
         for t, (d, s, i, u) in near:
             pts = tracks[t][1]
             q = point_at(pts, s)
-            if kind == 0 and street_dist(q) <= ROW_M:
-                continue
             side = 1
             for o, _ in near:
                 if o == t:
@@ -149,12 +217,17 @@ def build_street_track(raw, rail, streets, to_xy, from_xy):
                     cross = u[0] * (oy - q[1]) - u[1] * (ox - q[0])
                     side = 1 if cross > 0 else -1  # (the other track on the left: the platform on the right)
                     break
-            half = PLATFORM_M[kind] / 2
-            piece = cut(pts, max(0.0, s - half), s + half)
-            if len(piece) >= 2:
-                platforms.append((kind, piece, side))
+            whole, before = carried_on(t)
+            at = place(whole, s + before, side, PLATFORM_M[kind] / 2)
+            piece = at and cut(whole, *at)
+            if piece and len(piece) >= 2:
+                m = point_at(piece, (at[1] - at[0]) / 2)
+                if kind == 0 and street_dist(m) <= ROW_M:
+                    continue
+                if not any(k == kind and math.dist(m, point_at(o, sum(math.dist(a, b) for a, b in zip(o, o[1:])) / 2)) < 3 for k, o, _ in platforms[-6:]):
+                    platforms.append((kind, piece, side))
 
-    q = lambda v: round(v * 1e5)
+    q = lambda v: round(v * 1e5, 1)  # (to 10 cm: whole units make a curve zigzag)
 
     def flat(pts):
         out = []
@@ -163,7 +236,6 @@ def build_street_track(raw, rail, streets, to_xy, from_xy):
             out += [q(lon), q(lat)]
         return out
 
-    lines_on, covered = match_lines(tracks + under, rail, to_xy)
     out = {
         "tracks": [{"kind": k, "c": flat(pts), "under": 1 if i >= len(tracks) else 0,
                     "lines": lines_on[i][0] if lines_on[i] else [], "colour": lines_on[i][1] if lines_on[i] else None}
@@ -221,7 +293,7 @@ def match_lines(tracks, rail, to_xy):
                     near.add(lid)
             for lid in near:
                 votes[lid] += 1
-        ids = sorted((l for l, v in votes.items() if v >= 0.8 * len(ss)), key=lambda l: -votes[l])
+        ids = sorted((l for l, v in votes.items() if v >= 0.8 * len(ss)), key=lambda l: (-votes[l], l))
         out.append((ids, routes[ids[0]][0]["colour"]) if ids else None)
     # Covered: nearly all of a line's route lies along track that took it.
     tgrid = defaultdict(list)

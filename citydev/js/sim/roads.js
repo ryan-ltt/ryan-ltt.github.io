@@ -549,7 +549,7 @@ export function freightFlows(R, zones, gateways) {
 // Trucks each pair of freightFlows stands for, in a kind of day and period.
 export const trucksPer = (kind, period) => (FREIGHT.trips / FREIGHT.pairs) * FREIGHT.share[period] * (kind === 'weekday' ? 1 : FREIGHT.weekend);
 
-export function laneArcs(R, st, kind, period) {
+export function laneArcs(R, st, kind, period, holds = null) {
   if (!st?.n) return null;
   const cap = new Float32Array(R.A).fill(1);
   const block = new Float32Array(R.A);
@@ -561,11 +561,18 @@ export function laneArcs(R, st, kind, period) {
       const k = edges[i];
       if (k >= st.only.length) continue;
       if (st.only[k]) { block[a] = TRANSIT_ONLY_MIN; any = true; continue; }
-      const f = laneCapShare(st, R.E, k, fwd[i] === 1, kind, period);
+      const f = laneCapShare(st, R.E, k, fwd[i] === 1, kind, period) * (1 - (holds?.get(2 * k + (fwd[i] ? 0 : 1)) ?? 0));
       if (f < cap[a]) { cap[a] = f; any = true; }
     }
   }
   return any ? { cap, block } : null;
+}
+
+// Vehicles an hour on each arc in a period, for the cars on the map: what its slowdown (ratio) says is on it, by the
+// volume–delay curve turned round, and never less than the background.
+export function arcFlows(R, ratio, period, lanes = null) {
+  return Float32Array.from(R.cap, (cap, a) => (lanes?.block[a] ? 0 : Math.max(PERIODS[period].background * cap,
+    cap * (lanes ? lanes.cap[a] : 1) * (Math.max(0, ratio[a] - 1) * R.t0[a] / (R.tb[a] * BPR_ALPHA)) ** (1 / BPR_BETA))));
 }
 
 // What skimJob reads of the roads, for running it in another worker (skimworker.js): with its own scratch arrays.

@@ -214,6 +214,9 @@ function fill(x, vars) {
   return x;
 }
 
+// A transit-priority template's run, as the worker measures it (Contracts.trafficWatch).
+const runOf = (t) => ({ id: `run:${t.line}:${t.from.at}:${t.to.at}`, line: t.line, from: t.from.at, to: t.to.at });
+
 export class Arcs {
   constructor(contracts, defs, templates = []) {
     this.C = contracts;
@@ -243,6 +246,12 @@ export class Arcs {
     for (const c of [...contracts.board, ...contracts.held]) {
       if (c.family === 'jobs' && c.centre?.startsWith('arc:')) this.centres.set(c.centre, { key: c.centre, name: c.title.replace(/^Reach the jobs in /, ''), zone: c.zone, jobs: c.jobs, core: c.core });
     }
+  }
+
+  // The streetcar runs the arcs not yet finished ask to be faster (measured from the start, so the ask is ready).
+  runs() {
+    return [...this.defs.values()].filter((d) => this.state[d.id]?.status !== 'done')
+      .flatMap((d) => Object.values(d.steps).flatMap((s) => (s.contracts ?? []).filter((t) => t.family === 'transitway').map(runOf)));
   }
 
   // An arc's file into the engine: its areas as neighbourhood indexes.
@@ -410,7 +419,7 @@ export class Arcs {
   // Is all the step asks for there already? Only a step of commutes, each with too little left to gain.
   already(id) {
     const { latest } = this.C;
-    return !!latest && this.defs.get(id).steps[this.state[id].step].contracts.every((t) => t.family === 'commute'
+    return !!latest && this.defs.get(id).steps[this.state[id].step].contracts.every((t) => (t.family === 'commute' || t.family === 'transitway')
       && this.candidate(t, this.areas.get(id), latest, id)?.already);
   }
 
@@ -582,6 +591,15 @@ export class Arcs {
         free: s.free, at: s.at, widen: !!t.widen, build, title: `Traffic relief: ${s.name} ${s.dir}` },
         start: now, target, lower: true, gapOf: (tg) => (lost * (now - tg)) / delay + build / FAMILIES.traffic.unit, vars: { free: s.free, lost },
         deadline: weeks, difficulty: t.widen ? 4 : 3 };
+    }
+    if (t.family === 'transitway') { // a line's evening-rush run between two of its stops (measured from the day after the game opens)
+      const run = runOf(t);
+      const now = d.roads?.watch?.[run.id];
+      if (!now) return null;
+      const km = Math.round((Math.hypot((run.from[0] - run.to[0]) * C.kx, (run.from[1] - run.to[1]) * C.ky) / 1000) * 10) / 10;
+      const name = C.rail.lines.find((l) => l.id === t.line)?.name ?? t.line;
+      return { c: { family: 'transitway', issuer: 'community', run, line: t.line, from: t.from.name, to: t.to.name, km, title: `A faster ${name}` },
+        start: now, target: FN.round(now * 0.9, 0.5), lower: true, already: km / (now / 60) > ARCS.fastKmh, vars: {}, difficulty: 2 };
     }
     if (t.family === 'gateway') { // people driving in across a side of the city
       const side = C.sides.find((x) => x.name.toLowerCase().includes(t.side.toLowerCase())); // "Mississauga" names "the Mississauga boundary"

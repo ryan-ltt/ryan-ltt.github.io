@@ -11,13 +11,13 @@ export const VERGE_M = 0.6; // between the kerb and the sidewalk
 
 // streets.json's lane fields for edge k, as section() takes them.
 export function edgeSection(E, k) {
-  return { f: E.lanesF[k], b: E.lanesB[k], busF: E.busF[k], busB: E.busB[k], centre: E.centre[k], walk: E.walk[k],
+  return { f: E.lanesF[k], b: E.lanesB[k], busF: E.busF[k], busB: E.busB[k], mid: E.mid?.[k] ?? 0, centre: E.centre[k], walk: E.walk[k],
     curb: E.curb?.[k] ?? 10, bike: E.bikeSide[k] || (E.bike[k] >= 2 && E.bike[k] <= 3 ? (E.oneway[k] ? (E.oneway[k] === 2 ? 2 : 1) : 3) : 0),
     medSide: E.medSide?.[k] ?? 0, medGap: E.medGap?.[k] ?? 0, carfree: E.carfree?.[k] ?? 0, shift: (E.shift?.[k] ?? 0) * LANE_M };
 }
 
 // The cross-section of a street: [{t, o (offset, m), w (width, m), trim}] from its lanes each way.
-// d: {f, b (lanes each way; b 0 one-way), busF, busB, centre, walk, bike (bits 1 right, 2 left),
+// d: {f, b (lanes each way; b 0 one-way), busF, busB, mid (a streetcar lane inside: bits 1 forward, 2 back), centre, walk, bike (bits 1 right, 2 left),
 //     curb (right + 4 × left: 0 no parking, 1 outside rush hours, 2 parking), medSide (the side facing the other half of
 //     a divided road, 0 none) and medGap (metres to that half's centre line), carfree (1 a pedestrian street of yours,
 //     2 a cycling street: paved from kerb to kerb, with a bikeway down the middle of a cycling street)}.
@@ -41,7 +41,7 @@ export function section(d) {
     const from = two ? dir * mid : mid; // the inside edge of this side's lanes
     for (let i = 0; i < n; i++) {
       const o = from + dir * (i + 0.5) * LANE_M;
-      if (i >= n - bus) out.push({ t: 'bus', o, w: LANE_M });
+      if (i >= n - bus || (i === 0 && (d.mid ?? 0) & bit)) out.push({ t: 'bus', o, w: LANE_M });
       if (i > 0) out.push({ t: 'line', o: from + dir * i * LANE_M, w: 0.15 });
     }
     kerb[bit] = from + dir * n * LANE_M;

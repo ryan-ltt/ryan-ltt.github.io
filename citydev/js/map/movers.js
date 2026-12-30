@@ -13,6 +13,7 @@
 // inside the train). Trains are drawn in their line's colour, outlined from white to red as they fill; trains are
 // large dots, streetcars small ones, buses small rounded squares.
 
+import { Cars } from './cars.js';
 import { decksNow } from './decks.js';
 
 export const MODE_STYLE = {
@@ -504,6 +505,7 @@ export class Movers {
     this.pulseN = 0;
     this.pulsedLast = new Set(); // stops still in progress at the end of the last frame: "row:metres"
     this.epoch = performance.now();
+    this.cars = new Cars(map, gl, program, () => this.askCars?.(), this);
     this.clock = [0, 0]; // game minutes at the frame's start and end, for the signals
     if (ready.signals) this.setSignals(ready.signals);
     this.resize();
@@ -611,6 +613,8 @@ export class Movers {
   setSignals(m) {
     const gl = this.gl;
     this.signals.n = m.n;
+    this.signals.timing = m.timing;
+    this.signals.called = [];
     gl.bindBuffer(gl.ARRAY_BUFFER, this.signals.pos);
     gl.bufferData(gl.ARRAY_BUFFER, m.pos, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.signals.time);
@@ -620,9 +624,26 @@ export class Movers {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
+  // Lights called for by a bus or streetcar with priority (worker.js calledNow): [light, green start, length, …]; the rest
+  // as planned.
+  callLights(list) {
+    const S = this.signals;
+    if (!S.timing || (!list.length && !S.called.length)) return;
+    if (list.length === S.called.length && list.every((x, i) => x === S.called[i])) return;
+    S.called = list;
+    const now = S.timing.slice();
+    for (let q = 0; q < list.length; q += 3) if (list[q] < S.n) now.set([1200, list[q + 1], list[q + 2]], 4 * list[q]);
+    const { gl } = this;
+    gl.bindBuffer(gl.ARRAY_BUFFER, S.time);
+    gl.bufferData(gl.ARRAY_BUFFER, now, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
   // A frame from the worker.
   update(m) {
     const gl = this.gl;
+    this.callLights(m.called?.lights ?? []);
+    this.cars.callLights(m.called?.ways ?? []);
     const people = m.people;
     const pc = new Uint8Array(8 * people.n);
     const pk = new Uint8Array(people.n);
@@ -664,10 +685,36 @@ export class Movers {
       tk[i] = this.lineKind[t.lines[i]] + 4 * (t.dirs?.[i] ?? 0);
     }
     this.upload('trains', t.n, t.pos, tc, tk);
+    this.hung = new Set();
     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.lenBuf);
     this.gl.bufferData(this.gl.ARRAY_BUFFER, Float32Array.from({ length: t.n }, (_, i) => this.lineLen[t.lines[i]]), this.gl.DYNAMIC_DRAW);
     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
     this.findHeights();
+  }
+
+  // Vehicles hanging back behind the cars drawn (map/amongcars.js lags): their pieces of motion moved back along their paths.
+  hangBack() {
+    const t = this.trains;
+    const { lags } = this.cars.transit;
+    if (!t || (!lags.size && !this.hung?.size)) return;
+    const { gl } = this;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.sets.trains.pos);
+    const hung = new Set();
+    for (let i = 0; i < t.running; i++) {
+      const lag = lags.get(t.ids[i])?.lag ?? 0;
+      if (!lag && !this.hung.has(i)) continue;
+      const o = VEHICLE_FLOATS * i;
+      const rec = t.pos.slice(o, o + VEHICLE_FLOATS);
+      const back = t.dirs?.[i] ? -lag : lag;
+      for (let k = 0; k < MAX_PIECES && rec[4 + 4 * k] <= 1; k++) {
+        const m = rec[5 + 4 * k];
+        rec[5 + 4 * k] = m < 0 ? -1 - Math.max(0, -1 - m - back) : Math.max(0, m - back);
+      }
+      gl.bufferSubData(gl.ARRAY_BUFFER, 4 * o, rec);
+      if (lag) hung.add(i);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.hung = hung;
   }
 
   // The vehicle whose panel is open (its number; 0: none), outlined.
@@ -692,7 +739,7 @@ export class Movers {
       if ((t.fade?.[i] ?? 255) < 128) continue; // (not faded in yet)
       const o = VEHICLE_FLOATS * i;
       const row = t.pos[o];
-      const m = t.pos[o + 2];
+      const m = t.pos[o + 2] - (t.dirs?.[i] ? -1 : 1) * (this.cars.transit.lags.get(t.ids[i])?.lag ?? 0);
       const j = Math.min(W - 2, Math.max(0, Math.floor(m / this.pathStep)));
       const f = Math.min(1, Math.max(0, m / this.pathStep - j));
       const a = 2 * (row * W + j);
@@ -849,7 +896,7 @@ export class Movers {
   drawSignals(u, z, dpr, f) {
     const gl = this.gl;
     const [a, b] = this.clock;
-    const secs = ((a + (b - a) * f) * 60) % 1200;
+    const secs = (this.cars.lightTime() ?? (a + (b - a) * f) * 60) % 1200; // (the cars stop at the lights shown)
     const px = ramp([[15, 4], [18, 9]], z); // CSS px from the middle at least
     gl.useProgram(this.signalProgram);
     gl.uniformMatrix4fv(this.sloc.u_matrix, false, u);
@@ -923,6 +970,8 @@ export class Movers {
     gl.uniform2f(this.loc.view, this.canvas.width, this.canvas.height);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    this.cars.draw(u, z, dpr, { moving: this.moving, speed: this.speed, clock: this.clock[0] + (this.clock[1] - this.clock[0]) * f, f, up: this.upOf(z), anchor: this.anchor });
+    this.hangBack();
     if (this.signals.n && z >= SIGNAL_ZOOM) this.drawSignals(u, z, dpr, f);
     if (this.pulseN && z >= PULSE_ZOOM) this.drawPulses(u, z, dpr);
     gl.useProgram(this.program);

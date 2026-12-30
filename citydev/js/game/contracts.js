@@ -591,7 +591,7 @@ export class Contracts {
     if (c.family === 'share') return d.destAll[c.area] ? d.destTransit[c.area] / d.destAll[c.area] : 0;
     if (c.family === 'relief') return d.lines[c.line]?.leftBehind ?? 0;
     if (c.family === 'gateway') return c.gates.reduce((a, g) => a + (d.gates?.get(g)?.[0] ?? 0), 0);
-    if (c.family === 'traffic' || c.family === 'transitway') return d.roads?.watch?.[c.key] ?? null; // (the day's evening-peak drive or bus run, minutes)
+    if (c.family === 'traffic' || c.family === 'transitway') return d.roads?.watch?.[c.run?.id ?? c.key] ?? null; // (the day's evening-peak drive or bus run, minutes)
     if (c.family === 'weekend') return c.zones.reduce((a, z) => a + d.transit[z], 0);
     if (c.family === 'connect' || c.family === 'civic') { // a park and school: its visits not by car or lift
       const t = d.devs?.get(c.dev);
@@ -1357,8 +1357,9 @@ export class Contracts {
 
   // The stretches the worker measures: traffic relief offers and contracts.
   trafficWatch() {
-    return [...this.board, ...this.held].filter((c) => c.family === 'traffic' || c.family === 'transitway')
-      .map((c) => ({ id: c.key, ways: c.ways, bus: c.family === 'transitway' }));
+    const all = [...this.board, ...this.held].filter((c) => c.family === 'traffic' || c.family === 'transitway');
+    const runs = new Map([...all.flatMap((c) => c.run ?? []), ...(this.arcs?.runs() ?? [])].map((r) => [r.id, r])); // (a line between two stops)
+    return [...all.filter((c) => c.ways).map((c) => ({ id: c.key, ways: c.ways, bus: c.family === 'transitway' })), ...runs.values()];
   }
 
   // Weekend places (destinations.json): a park, beach, mall, stadium or attraction, with the zones within reach of it.
@@ -1672,6 +1673,7 @@ export class Contracts {
     if (c.family === 'gateway') return `At most ${fmt(c.target)} people a weekday driving into the city across ${c.side} (${c.gates.length} crossings, by car or lift)`;
     if (c.family === 'traffic' && c.widen) return `A road project: ${c.road} widened ${c.dir}${c.from && c.to ? ` between ${c.from} and ${c.to}` : ''} (Build → Street → Widen a road), open, and then the weekday evening-peak drive along it (${c.km} km) down to ${c.target.toFixed(1)} min (${c.free.toFixed(1)} min on empty roads)`;
     if (c.family === 'traffic' && c.keep) return `The weekday evening-peak drive along ${c.road} ${c.dir}${c.from && c.to ? ` from ${c.from} to ${c.to}` : ''} (${c.km} km) no slower than ${c.target.toFixed(1)} min (${c.start.toFixed(1)} min now): keep its lanes for traffic`;
+    if (c.family === 'transitway' && c.run) return `The weekday evening-rush ${c.line} between ${c.from} and ${c.to} (${c.km} km, stops included, both ways averaged) down to ${c.target.toFixed(1)} min. Signal priority or a transit-only street (Build → Street)`;
     if (c.family === 'transitway') return `The weekday evening-peak bus run along ${c.road} ${c.dir}${c.from && c.to ? ` from ${c.from} to ${c.to}` : ''} (${c.km} km) down to ${c.target.toFixed(1)} min (${c.free.toFixed(1)} min clear of traffic). Any way counts: a bus lane, a transit-only street, signal priority (Build → Street)`;
     if (c.family === 'traffic') return `The weekday evening-peak drive along ${c.road} ${c.dir}${c.from && c.to ? ` from ${c.from} to ${c.to}` : ''} (${c.km} km) down to ${c.target.toFixed(1)} min (${c.free.toFixed(1)} min on empty roads). Any way counts: transit that takes drivers off it, a widening, a grade separation`;
     if (c.family === 'weekend') return `${fmt(c.target)} transit trips a day to ${c.place} on weekends${c.season === undefined ? '' : ` in ${['spring', 'summer', 'fall', 'winter'][c.season]}`} (Saturday and Sunday averaged)`;

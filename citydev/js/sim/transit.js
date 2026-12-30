@@ -54,14 +54,14 @@ export const MODE = {
   subway: { cruiseKmh: 40, dwellMin: 0.5, accessM: 1200, label: 'train', rampMin: 0.35, topKmh: 80, lengthM: 145, gapM: 7, berths: 1, passes: false, tracks: 2 },
   // LRT legs at street level (Line 5 east of Laird, Line 6) run on their street's signals, in their own lanes: see
   // street in addLine. Other legs keep cruiseKmh or the line's given leg times.
-  lrt: { cruiseKmh: 28, dwellMin: 0.4, accessM: 1000, label: 'train', rampMin: 0.3, topKmh: 80, road: { maxKmh: 60, accelMin: 0.25 },
+  lrt: { cruiseKmh: 28, dwellMin: 0.4, accessM: 1000, label: 'train', rampMin: 0.3, topKmh: 80, road: { maxKmh: 60, accelMin: 0.25, cruise: 0.85 },
     lengthM: 64, gapM: 4, berths: 1, passes: false, tracks: 2 },
   // Streetcars and buses on streets run at the congested road speed (see profileOf) when their streets are known;
   // cruiseKmh is the fallback.
-  streetcar: { cruiseKmh: 16, dwellMin: 0.35, accessM: 600, label: 'streetcar', rampMin: 0.25, topKmh: 50, road: { maxKmh: 50, accelMin: 0.25 },
+  streetcar: { cruiseKmh: 16, dwellMin: 0.35, accessM: 600, label: 'streetcar', rampMin: 0.25, topKmh: 50, road: { maxKmh: 50, accelMin: 0.25, cruise: 0.75 },
     lengthM: 34, gapM: 4, berths: 1, passes: false, tracks: 1 },
   regional: { cruiseKmh: 70, dwellMin: 1, accessM: 1500, label: 'train', rampMin: 0.6, topKmh: 130, lengthM: 305, gapM: 5, berths: 1, passes: false, tracks: 2 },
-  bus: { cruiseKmh: 20, dwellMin: 0.3, accessM: 500, label: 'bus', rampMin: 0.25, topKmh: 60, road: { maxKmh: 60, accelMin: 0.25 },
+  bus: { cruiseKmh: 20, dwellMin: 0.3, accessM: 500, label: 'bus', rampMin: 0.25, topKmh: 60, road: { maxKmh: 60, accelMin: 0.25, cruise: 0.95 },
     lengthM: 16, gapM: 4, berths: 2, passes: true, tracks: 1 },
 };
 // Metres of the vehicles the city's lines came with (rail.json); others bring theirs (vehicle.lengthM).
@@ -76,7 +76,6 @@ const accelOf = (mode) => (mode.topKmh * 1000) / 60 / mode.rampMin;
 // the turns.
 const TURN = { kmh: 15, extraMin: 0.3 };
 export const WALK_M_PER_MIN = 80;
-const ROAD_CRUISE = 0.85; // share of the speed limit kept between stops (signals, merging, pulling out)
 const DEFAULT_KMH = 40; // streets with no speed limit in the data
 export const PADDING = { tight: 1.05, normal: 1.12, generous: 1.25 }; // scheduled ÷ expected run time
 // Random variation of driving times (log-normal, 1 sd): the street's traffic today against its usual for the hour
@@ -89,6 +88,17 @@ export const ON_TIME = [-1, 5]; // minutes early and late that count as on time 
 const BUNCHED = 0.25; // a vehicle this share of the headway or less behind the one ahead is bunched
 export const LATE_MIN = 5; // late enough to show
 const LOST_SEC = 4; // amber and all-red between the two greens of a signal
+// Cars queue at lights (2026-12-30): a street's traffic, for what its lights let through (load: the volume–delay curve
+// turned round, roads.js), arrives evenly and stands from the start of red; on green, sat cars a minute a lane go. A bus or
+// streetcar among them waits behind those there before it, carM metres each, a green or more if they are many: near
+// and over what the green lets through, some are left from the last one (over: the usual delay formula of the Highway
+// Capacity Manual, for a quarter of an hour), more in some cycles than others. share: how much of a street's slowdown is
+// left for between the lights. Set with the TTC's timetabled speeds (SPEC §12.2).
+const QUEUE = { sat: 30, carM: 7.5, alpha: 0.15, beta: 4, maxLoad: 0.9, maxCars: 20, share: 0.15, few: 0.3, nearM: 150, day: [0.8, 1.1, 1, 1.15] };
+// How fast buses and streetcars among cars go between the lights, by road period (roads.js PERIODS), of the pace they
+// keep in a lane of their own: parked and turning cars, deliveries and people crossing are fewest in the morning.
+const FRICTION = [1, 0.65, 0.9, 0.7];
+const TURN_SEC = 15; // the left-turn arrow, before the green of tracks of their own down the middle of a street
 const WAVE_MS = 40 / 3.6; // signals along an arterial are timed for this speed towards downtown
 const DOWNTOWN = [-79.383, 43.652];
 const SERVICE_TO_ROAD = [3, 0, 1, 2, 3]; // service period -> road period (roads.js PERIODS)
@@ -421,7 +431,7 @@ export function attachRoads(net, roads) {
     sv.dirs.forEach((dir, d) => {
       dir.roadAt = d === 0 ? sv.road.stopAt : Float64Array.from(sv.road.stopAt).reverse();
       dir.prof = null;
-      dir.lights = null;
+      dir.stand = null;
     });
     freeProfiles(net, sv);
   }
@@ -454,21 +464,25 @@ export function roadFwd(net, road) {
 // {F, B} (per street edge, each way, 1 where a bus lane frees it), or null for free flow.
 function edgeRatio(rr, road, i, back) {
   if (!rr) return 1;
-  return ((road.fwd[i] === 1) !== back ? rr.F : rr.B)[road.edges[i]];
+  return slowed(rawRatio(rr, road, i, back), rr.period);
 }
+const slowed = (raw, period) => (1 + QUEUE.share * (raw - 1)) / (raw > 1.0005 ? FRICTION[period] ?? 1 : 1);
+// The pace a street's buses or streetcars keep (of `cruise`), as its routes' timetables have it (data pace.json).
+const paceOn = (net, mode, e) => (mode === 'bus' ? net.streets.pace?.bus : net.streets.pace?.rail)?.[e] ?? 1;
+const rawRatio = (rr, road, i, back) => ((road.fwd[i] === 1) !== back ? rr.F : rr.B)[road.edges[i]];
 
 // Minutes to the end of each of a road's edges for a vehicle of `mode` going along it (back: the other way; minutes
 // still counted from the road's start). rr: see edgeRatio.
 function roadClock(net, road, mode, rr, back = false) {
   const { kmh } = net.streets;
-  const max = MODE[mode].road.maxKmh;
+  const { maxKmh: max, cruise } = MODE[mode].road;
   const T = new Float64Array(road.edges.length);
   roadFwd(net, road);
   let t = 0;
   let prev = 0;
   for (let i = 0; i < road.edges.length; i++) {
     const e = road.edges[i];
-    const v = Math.min(max, (kmh[e] || DEFAULT_KMH) * ROAD_CRUISE);
+    const v = Math.min(max, (kmh[e] || DEFAULT_KMH) * cruise) * paceOn(net, mode, e);
     t += ((road.ends[i] - prev) / 1000 / v) * 60 * edgeRatio(rr, road, i, back);
     prev = road.ends[i];
     T[i] = t;
@@ -476,14 +490,22 @@ function roadClock(net, road, mode, rr, back = false) {
   return T;
 }
 
-// Minutes from the road's start to metres x along it, with the expected wait at each signal before x (the road's
-// signals must be found first: roadSignals).
-function clockAt(road, T, x) {
+// Expected minutes of waiting before each of a road's signals (a last one: in all), going along it (back: the other way),
+// with the queues of rr's traffic.
+function waitsAlong(net, road, mode, rr, back, turn = 0) {
+  const sig = roadSignals(net, road);
+  const cum = new Float64Array(sig.m.length + 1);
+  for (let i = 0; i < sig.m.length; i++) cum[i + 1] = cum[i] + signalMeanQueued(net.signals, sig, i, back, lineAt(net, road, sig, i, rr, back), turn);
+  return cum;
+}
+
+// Minutes from the road's start to metres x along it, with the expected wait at each signal before x (cum: waitsAlong).
+function clockAt(road, T, x, cum) {
   const { ends } = road;
   const sig = road.sig;
   let n = 0;
   while (sig && n < sig.m.length && sig.m[n] < x) n++;
-  const wait = sig ? sig.cum[n] : 0;
+  const wait = sig ? cum[n] : 0;
   let lo = 0;
   let hi = ends.length - 1;
   if (x <= 0) return 0;
@@ -496,15 +518,16 @@ function clockAt(road, T, x) {
 
 // Arrival and departure minutes at each stop of a direction on its road.
 function roadTimes(net, sv, dir, rr) {
-  roadSignals(net, sv.road);
   const mode = net.lines[sv.line].mode;
   const m = MODE[mode];
-  const T = roadClock(net, sv.road, mode, rr, dir.roadAt.length > 1 && dir.roadAt[0] > dir.roadAt[dir.roadAt.length - 1]);
+  const back = dir.roadAt.length > 1 && dir.roadAt[0] > dir.roadAt[dir.roadAt.length - 1];
+  const T = roadClock(net, sv.road, mode, rr, back);
+  const cum = waitsAlong(net, sv.road, mode, rr, back, ownWay(net.lines[sv.line]) ? TURN_SEC : 0);
   const arrive = [0];
   const depart = [0];
   for (let k = 1; k < dir.stops.length; k++) {
     const f = dir.fixed?.[k - 1];
-    const run = f >= 0 ? f : Math.abs(clockAt(sv.road, T, dir.roadAt[k]) - clockAt(sv.road, T, dir.roadAt[k - 1])) + m.road.accelMin;
+    const run = f >= 0 ? f : Math.abs(clockAt(sv.road, T, dir.roadAt[k], cum) - clockAt(sv.road, T, dir.roadAt[k - 1], cum)) + m.road.accelMin;
     arrive.push(depart[k - 1] + run);
     depart.push(arrive[k] + m.dwellMin);
   }
@@ -515,12 +538,30 @@ function roadTimes(net, sv, dir, rr) {
 // route tool's estimates.
 export function roadRunMinutes(net, mode, road, kind, period) {
   const r = roadOf(road);
-  roadSignals(net, r);
   const rr = net.transitRatio?.(kind, SERVICE_TO_ROAD[period], mode) ?? null;
   const T = roadClock(net, r, mode, rr);
+  const cum = waitsAlong(net, r, mode, rr, false);
   const m = MODE[mode];
   const n = r.stopAt.length;
-  return Math.abs(clockAt(r, T, r.stopAt[n - 1]) - clockAt(r, T, r.stopAt[0])) + (n - 1) * m.road.accelMin + Math.max(0, n - 2) * m.dwellMin;
+  return Math.abs(clockAt(r, T, r.stopAt[n - 1], cum) - clockAt(r, T, r.stopAt[0], cum)) + (n - 1) * m.road.accelMin + Math.max(0, n - 2) * m.dwellMin;
+}
+
+// Minutes a line's vehicles take between two of its stops ([lon, lat] each) at a time, on average both ways, stops and lights
+// included; null if it doesn't run between them.
+export function lineRunMinutes(net, id, from, to, kind, period) {
+  const near = (dir, [lon, lat]) => dir.stops.findIndex((s) => Math.hypot((net.stops[s].lon - lon) * 80, (net.stops[s].lat - lat) * 111) < 0.15);
+  const ways = [[], []];
+  net.services.forEach((sv, v) => {
+    if (net.lines[sv.line].id !== id) return;
+    sv.dirs.forEach((dir, d) => {
+      const [i, j] = [near(dir, from), near(dir, to)];
+      if (i < 0 || j < 0 || i === j) return;
+      const p = profileOf(net, v, d, kind, period);
+      ways[i < j ? 0 : 1].push(p.arrive[Math.max(i, j)] - p.depart[Math.min(i, j)]);
+    });
+  });
+  const runs = ways.filter((w) => w.length).map((w) => w.reduce((a, b) => a + b, 0) / w.length);
+  return runs.length ? runs.reduce((a, b) => a + b, 0) / runs.length : null;
 }
 
 // Free-flow times become the default timetable (used when no congestion is known).
@@ -556,13 +597,16 @@ export function profileOf(net, v, d, kind, period) {
 // pedestrian crossing (or a signal with no crossing road found) gives the road 80% of a 60 s cycle. Returns
 // {C, off, gMaj, gMin, ped, majName, majB, x, y (metres), minB, nodeSig: Map node -> cluster, edgeSig: Map edge ->
 // [[metres from its a end, cluster], …]}.
+const CROSS_ANGLE = Math.PI / 9; // two named roads meeting at more than this cross, each with its own green
+const PHASE_M = 25;
 export function signalPlan(streets, sig, kx, ky) {
   const E = streets.edges;
   const N = streets.nodes;
   const n = sig.ped.length;
   const P = { C: new Float32Array(n), off: new Float32Array(n), gMaj: new Float32Array(n), gMin: new Float32Array(n),
     ped: Uint8Array.from(sig.ped), majName: new Int32Array(n), majB: new Float32Array(n), minB: new Float32Array(n),
-    x: new Float64Array(n), y: new Float64Array(n), nodeSig: new Map(), edgeSig: new Map(), E, N, kx, ky };
+    x: new Float64Array(n), y: new Float64Array(n), nodeSig: new Map(), edgeSig: new Map(), E, N, kx, ky, geom: streets.geom,
+    minName: new Int32Array(n), phases: new Map() };
   const cand = Array.from({ length: n }, () => []);
   const cnt = new Float64Array(n);
   sig.cluster.forEach((c, i) => {
@@ -610,7 +654,11 @@ export function signalPlan(streets, sig, kx, ky) {
       else if (E.len[k] - at < 35 && deg(E.b[k]) > 2) node[c] = E.b[k];
     }
   }
+  P.node = node; // (the junction each cluster is at, -1: partway along a street)
   const same = new Int32Array(n).fill(-1);
+  P.adj = adj; // node -> the streets at it (no trails)
+  P.root = Int32Array.from(same, (_, c) => c); // the cluster that works out each one's plan
+  P.juncOf = new Map(); // node -> its junction's first cluster
   const first = new Map();
   for (let c = 0; c < n; c++) {
     if (node[c] < 0) continue;
@@ -623,8 +671,9 @@ export function signalPlan(streets, sig, kx, ky) {
       }
     }
     const key = Math.min(...group);
-    if (first.has(key)) { same[c] = first.get(key); continue; }
+    if (first.has(key)) { same[c] = P.root[c] = first.get(key); continue; }
     first.set(key, c);
+    for (const g of group) P.juncOf.set(g, c);
     for (const g of group) for (const k of adj.get(g)) if (!cand[c].includes(k)) cand[c].push(k);
   }
   const rank = (k) => E.cls[k] * 10 - E.lanes[k];
@@ -636,11 +685,11 @@ export function signalPlan(streets, sig, kx, ky) {
     for (const k of cand[c]) if (best < 0 || rank(k) < rank(best)) best = k;
     if (best < 0) { P.C[c] = 60; P.gMaj[c] = 0.8 * (60 - 2 * LOST_SEC); P.gMin[c] = 0.2 * (60 - 2 * LOST_SEC); continue; }
     P.majName[c] = E.name[best];
-    P.majB[c] = bearingOf(P, best);
+    P.majB[c] = headingAt(P, c, best);
     let minor = -1;
     for (const k of cand[c]) {
       if (P.majName[c] && E.name[k] === P.majName[c]) continue;
-      if (angleApart(bearingOf(P, k), P.majB[c]) < Math.PI / 5) continue;
+      if (angleApart(headingAt(P, c, k), P.majB[c]) < (E.name[k] ? CROSS_ANGLE : Math.PI / 5)) continue;
       if (minor < 0 || rank(k) < rank(minor)) minor = k;
     }
     let C = 60;
@@ -648,7 +697,8 @@ export function signalPlan(streets, sig, kx, ky) {
     if (minor >= 0 && !P.ped[c]) {
       const mc = E.cls[minor];
       [C, share] = mc <= 3 ? [120, 0.55] : mc === 4 ? [100, 0.6] : [80, 0.65];
-      P.minB[c] = bearingOf(P, minor);
+      P.minB[c] = headingAt(P, c, minor);
+      P.minName[c] = E.name[minor];
     } else {
       P.ped[c] = 1;
       P.minB[c] = P.majB[c] + Math.PI / 2;
@@ -666,7 +716,7 @@ export function signalPlan(streets, sig, kx, ky) {
   for (let c = 0; c < n; c++) {
     const o = same[c];
     if (o < 0) continue;
-    for (const f of ['C', 'off', 'gMaj', 'gMin', 'ped', 'majName', 'majB', 'minB']) P[f][c] = P[f][o];
+    for (const f of ['C', 'off', 'gMaj', 'gMin', 'ped', 'majName', 'minName', 'majB', 'minB']) P[f][c] = P[f][o];
   }
   return P;
 }
@@ -676,52 +726,274 @@ function bearingOf(P, k) {
   const { E, N, kx, ky } = P;
   return Math.atan2((N[2 * E.b[k] + 1] - N[2 * E.a[k] + 1]) * ky, (N[2 * E.b[k]] - N[2 * E.a[k]]) * kx);
 }
+// Its direction where it meets signal c: over its last PHASE_M there, whatever way it bends further on.
+function headingAt(P, c, k) {
+  const { E, N, kx, ky } = P;
+  const [a, b] = [E.a[k], E.b[k]];
+  const v = P.node[c];
+  const [x, y] = v >= 0 ? [(N[2 * v] / 1e5) * kx, (N[2 * v + 1] / 1e5) * ky] : [P.x[c], P.y[c]];
+  const off = (o) => Math.hypot((N[2 * o] / 1e5) * kx - x, (N[2 * o + 1] / 1e5) * ky - y);
+  const g = P.geom?.[k];
+  if (!g?.length || a === b) return bearingOf(P, k);
+  const pts = [[N[2 * a], N[2 * a + 1]]];
+  for (let j = 0; j < g.length; j += 2) pts.push([pts.at(-1)[0] + g[j], pts.at(-1)[1] + g[j + 1]]);
+  pts.push([N[2 * b], N[2 * b + 1]]);
+  if (off(b) < off(a)) pts.reverse();
+  const to = (p) => [((p[0] - pts[0][0]) / 1e5) * kx, ((p[1] - pts[0][1]) / 1e5) * ky];
+  const p = to(pts.find((q, i) => i && Math.hypot(...to(q)) >= PHASE_M) ?? pts.at(-1));
+  return Math.atan2(p[1], p[0]);
+}
 function angleApart(a, b) {
   const d = Math.abs(a - b) % Math.PI;
   return Math.min(d, Math.PI - d);
 }
 
 // Which green a vehicle arriving at signal c along street edge k waits for: 0 the major road's, 1 the minor's.
-function phaseOf(P, c, k) {
+export function phaseOf(P, c, k) {
   if (P.ped[c]) return 0;
-  if (P.majName[c] && P.E.name[k] === P.majName[c]) return 0;
-  return angleApart(bearingOf(P, k), P.majB[c]) < Math.PI / 4 ? 0 : 1;
+  const name = P.E.name[k];
+  if (name && name === P.majName[c]) return 0;
+  if (name && name === P.minName[c]) return 1;
+  const key = c * 1e6 + k;
+  let ph = P.phases.get(key);
+  if (ph === undefined) {
+    const h = headingAt(P, c, k);
+    P.phases.set(key, (ph = angleApart(h, P.majB[c]) <= angleApart(h, P.minB[c]) ? 0 : 1));
+  }
+  return ph;
 }
 
 // Minutes a vehicle reaching signal c on green `ph` at game minute t waits (0 on green).
-export function signalWait(P, c, ph, t) {
+// turn: seconds of that green it waits first (turnOf).
+export function signalWait(P, c, ph, t, turn = 0) {
+  const called = P.calls?.get(P.root[c]);
+  if (called) {
+    const x = t * 60;
+    const [from, to] = greenAt(P, called, c, ph, x);
+    return Math.max(0, from + Math.min(turn, to - from - 1) - x) / 60;
+  }
   const C = P.C[c];
   const into0 = (((t * 60 - P.off[c]) % C) + C) % C - (ph ? P.gMaj[c] + LOST_SEC : 0);
   const into = into0 < 0 ? into0 + C : into0;
   const green = ph ? P.gMin[c] : P.gMaj[c];
-  return into < green ? 0 : (C - into) / 60;
+  return into < green ? Math.max(0, turn - into) / 60 : (C - into + turn) / 60;
 }
 
-// The average of that wait over a cycle, for timetables.
-function signalMean(P, c, ph) {
+// Signal priority, live (2026-12-30, player's ask; applyPriority): at a junction on a stretch with priority, a bus or streetcar
+// calls for the light as it sets off towards it. Its green is held until it is through, or else comes early: the crossing
+// street keeps leastShare of its own green, leastSec at the fewest. P.calls: junction -> {pri (the greens with priority: 1, 2 or
+// both), d: Map switch -> seconds it is moved by, lo and hi: how far it can be, for those already on their way across}. The
+// switches are counted along: 2n ends the major green of cycle n, 2n + 1 its minor.
+const CALL = { leastShare: 0.4, leastSec: 14, holdSec: 30, clearSec: 2, earlySec: 3 };
+
+// The green `ph` under way at game second x, or else the next: [from, to, its cycle].
+function greenAt(P, called, c, ph, x) {
   const C = P.C[c];
-  const red = C - (ph ? P.gMin[c] : P.gMaj[c]);
+  const base = P.off[c] + (ph ? P.gMaj[c] + LOST_SEC : 0);
+  const len = ph ? P.gMin[c] : P.gMaj[c];
+  for (let n = Math.floor((x - base) / C) - 1; ; n++) {
+    const to = base + n * C + len + (called.d.get(2 * n + ph) ?? 0);
+    if (x < to) return [base + n * C + (called.d.get(2 * n + ph - 1) ?? 0), to, n];
+  }
+}
+
+// One coming to signal c on green `ph` calls for it at game minute now: it would be there at minute at, behind n cars.
+function callLight(P, c, ph, at, now, n = 0) {
+  const called = P.calls?.get(P.root[c]);
+  if (!called || !(called.pri & (1 << ph))) return;
+  const x = at * 60;
+  const nowS = now * 60;
+  const least = Math.max(CALL.leastSec, CALL.leastShare * (ph ? P.gMaj[c] : P.gMin[c]));
+  const need = x + (60 / QUEUE.sat) * n + CALL.clearSec; // (green until then)
+  const [from, to, k] = greenAt(P, called, c, ph, x);
+  const hold = (n0, end) => { // the green of cycle n0 (to `end` as it is) held until `need`
+    const b = 2 * n0 + ph;
+    const by = need - end;
+    const has = called.d.get(b) ?? 0;
+    const [f2, t2] = greenAt(P, called, c, 1 - ph, end + LOST_SEC + 1); // (the crossing street's, after it)
+    if (by <= 0) return true;
+    if (end <= nowS || has < 0 || has + by > CALL.holdSec || t2 - f2 - by < least || has + by > (called.hi.get(b) ?? Infinity)) return false;
+    called.d.set(b, has + by);
+    called.n++; called.sec += by;
+    return true;
+  };
+  if (x >= from) { hold(k, to); return; }
+  const before = greenAt(P, called, c, ph, from - P.C[c]); // (the one before; its end may still be ahead)
+  if (before[2] === k - 1 && hold(k - 1, before[1])) return;
+  // Early: the crossing street's green, under way or still to come, cut short.
+  const b = 2 * k + ph - 1;
+  const has = called.d.get(b) ?? 0;
+  if (has > 0) return;
+  const other = greenAt(P, called, c, 1 - ph, from - LOST_SEC - 1);
+  const start = Math.max(x - (60 / QUEUE.sat) * n - CALL.earlySec, other[0] + least + LOST_SEC, nowS + LOST_SEC, from - has + (called.lo.get(b) ?? -Infinity));
+  if (start >= from - 0.5) return;
+  called.d.set(b, has + start - from);
+  called.n++; called.sec += from - start;
+  if (called.d.size > 24) for (const m of [called.d, called.lo, called.hi]) for (const q of m.keys()) if (q < b - 8) m.delete(q);
+}
+
+// One will go through signal c on green `ph` at game minute t: the light is kept for it.
+function keepLight(P, c, ph, t) {
+  const called = P.calls?.get(P.root[c]);
+  if (!called) return;
+  const x = t * 60;
+  const [from, to, n] = greenAt(P, called, c, ph, x);
+  if (x < from) return;
+  const b = 2 * n + ph;
+  called.hi.set(b - 1, Math.min(called.hi.get(b - 1) ?? Infinity, x - from + (called.d.get(b - 1) ?? 0)));
+  called.lo.set(b, Math.max(called.lo.get(b) ?? -Infinity, x + 1 - to + (called.d.get(b) ?? 0)));
+}
+
+// The lights called for, as they are about game minute t, for the map: a light's green (clusters and greens as c × 2 + ph in
+// `lights`, −1 none) as [its place there, the second it starts (mod 1200), its length], where it isn't the usual one.
+export function calledNow(P, lights, t) {
+  const out = [];
+  if (!P.calls?.size) return out;
+  const x = t * 60;
+  if (lights.calls !== P.calls) { // (those that can be called for, looked up once)
+    lights.calls = P.calls;
+    lights.on = [...lights.keys()].filter((i) => lights[i] >= 0 && P.calls.has(P.root[lights[i] >> 1]));
+  }
+  for (const i of lights.on) {
+    const c = lights[i] >> 1;
+    const called = P.calls.get(P.root[c]);
+    if (!called.d.size) continue;
+    const [from, to] = greenAt(P, called, c, lights[i] & 1, x - LOST_SEC);
+    out.push(i, ((from % 1200) + 1200) % 1200, to - from);
+  }
+  return out;
+}
+
+// The traffic coming up to signal c on green `ph` where its street is `ratio` times slower than free: {q (cars a minute
+// a lane), over (those left from the last green, on average)}, or null: next to none.
+function traffic(P, c, ph, ratio, period) {
+  if (!(ratio > 1.0005)) return null;
+  const load = Math.min(QUEUE.maxLoad, (QUEUE.day[period] ?? 1) * ((ratio - 1) / QUEUE.alpha) ** (1 / QUEUE.beta));
+  const cap = (QUEUE.sat * (ph ? P.gMin[c] : P.gMaj[c])) / P.C[c];
+  const x = load - 1;
+  return { q: Math.min(0.98, load) * cap, over: Math.min(QUEUE.maxCars, 3.75 * (x + Math.sqrt(x * x + load / (3.75 * cap))) * cap) };
+}
+// The same at signal i of a road (sig: roadSignals), by the street it is come to on, going along the road or back.
+function lineAt(net, road, sig, i, rr, back) {
+  return rr ? traffic(net.signals, sig.c[i], back ? sig.phB[i] : sig.ph[i], rawRatio(rr, road, back ? sig.inB[i] : sig.in[i], back), rr.period) : null;
+}
+
+// The cars standing in a lane at signal c on green `ph` at game minute t (tr: traffic).
+function carsWaiting(P, c, ph, tr, t) {
+  if (!tr) return 0;
+  const C = P.C[c];
+  const called = P.calls?.get(P.root[c]);
+  let cycle;
+  let into; // (green, then red)
+  let red;
+  let since; // minutes since it turned red
+  if (called) {
+    const x = t * 60;
+    const [from, , n] = greenAt(P, called, c, ph, x);
+    red = x < from;
+    cycle = red ? n - 1 : n;
+    into = red ? 0 : x - from;
+    since = Math.max(0, x - (P.off[c] + (ph ? P.gMaj[c] + LOST_SEC + P.gMin[c] : P.gMaj[c]) + (n - 1) * C + (called.d.get(2 * (n - 1) + ph) ?? 0))) / 60;
+  } else {
+    const x = t * 60 - P.off[c] - (ph ? P.gMaj[c] + LOST_SEC : 0);
+    const green = ph ? P.gMin[c] : P.gMaj[c];
+    cycle = Math.floor(x / C);
+    into = x - cycle * C;
+    red = into >= green;
+    since = (red ? into - green : into + C - green) / 60;
+  }
+  const over = tr.over * 2 * uniform(c * 2 + ph, red ? cycle : cycle - 1, 7);
+  return Math.min(QUEUE.maxCars, Math.max(0, over + tr.q * since - (red ? 0 : (QUEUE.sat * into) / 60)));
+}
+
+// Minutes until n cars have gone through signal c on green `ph` from game minute t, and it is green (0: now).
+function clearWait(P, c, ph, n, t) {
+  const called = P.calls?.get(P.root[c]);
+  if (called) {
+    for (let x = t * 60, guard = 0; ; guard++) {
+      const [from, to] = greenAt(P, called, c, ph, x);
+      const at = Math.max(x, from);
+      if ((60 / QUEUE.sat) * n < to - at || guard > 50) return (at + (60 / QUEUE.sat) * n) / 60 - t;
+      n -= ((to - at) * QUEUE.sat) / 60;
+      x = to;
+    }
+  }
+  const C = P.C[c] / 60;
+  const green = (ph ? P.gMin[c] : P.gMaj[c]) / 60;
+  let w = signalWait(P, c, ph, t);
+  if (n <= 0) return w;
+  // (what is left of the green under way, then whole ones)
+  let left = green;
+  if (w === 0) {
+    const x = ((((t * 60 - P.off[c]) % P.C[c]) + P.C[c]) % P.C[c]) - (ph ? P.gMaj[c] + LOST_SEC : 0);
+    left = green - (x < 0 ? x + P.C[c] : x) / 60;
+  }
+  for (let guard = 0; guard < 50; guard++) {
+    if (n / QUEUE.sat < left) return w + n / QUEUE.sat;
+    n -= left * QUEUE.sat;
+    w += left + C - green;
+    left = green;
+  }
+  return w;
+}
+
+// How many cars go through signal c on green `ph` between game minutes t0 and t1.
+function carsThrough(P, c, ph, t0, t1) {
+  const called = P.calls?.get(P.root[c]);
+  if (called) {
+    let sec = 0;
+    for (let x = t0 * 60; x < t1 * 60;) {
+      const [from, to] = greenAt(P, called, c, ph, x);
+      sec += Math.max(0, Math.min(to, t1 * 60) - Math.max(x, from));
+      x = to;
+    }
+    return (sec * QUEUE.sat) / 60;
+  }
+  const C = P.C[c] / 60;
+  const green = (ph ? P.gMin[c] : P.gMaj[c]) / 60;
+  const from = (P.off[c] + (ph ? P.gMaj[c] + LOST_SEC : 0)) / 60;
+  const G = (t) => { const n = Math.floor((t - from) / C); return n * green + Math.min(green, t - from - n * C); };
+  return Math.max(0, G(t1) - G(t0)) * QUEUE.sat;
+}
+
+// The average wait at signal i of a road behind its queue (tr: traffic), for timetables: with priority, CALL_LEFT of it.
+const CALL_LEFT = 0.5; // (as measured: SPEC §12.2)
+function signalMeanQueued(P, sig, i, back, tr, turn = 0) {
+  const c = sig.c[i];
+  const ph = back ? sig.phB[i] : sig.ph[i];
+  const plain = signalMean(P, c, ph, turnOf(P, c, ph, turn));
+  const cap = (QUEUE.sat * (ph ? P.gMin[c] : P.gMaj[c])) / P.C[c];
+  return (tr ? plain / (1 - tr.q / QUEUE.sat) + tr.over / cap : plain) * (callsFor(P, c, ph) ? CALL_LEFT : 1);
+}
+
+// Whether one on green `ph` of signal c has priority there.
+const callsFor = (P, c, ph) => ((P.calls?.get(P.root[c])?.pri ?? 0) & (1 << ph)) !== 0;
+// Seconds of its green one on tracks of its own waits for the left-turn arrow: none at a pedestrian crossing, or with priority.
+const turnOf = (P, c, ph, turn) => (P.ped[c] || callsFor(P, c, ph) ? 0 : turn);
+// The average of that wait over a cycle, for timetables.
+function signalMean(P, c, ph, turn = 0) {
+  const C = P.C[c];
+  const red = C - (ph ? P.gMin[c] : P.gMaj[c]) + turn;
   return (red * red) / (2 * C) / 60;
 }
 
-// The same for traffic at a junction with signal priority (P.tsp, carPriority): the green the buses and streetcars
-// on the priority road call for is taken from the crossing road, so its traffic waits longer and the priority road's less.
-function signalMeanTsp(P, c, ph) {
+// What other traffic waits on average (signalDelays): at a junction with your signal priority (P.tsp, carPriority) with
+// the green its buses and streetcars call for taken from the crossing road.
+function signalMeanCars(P, c, ph) {
   const t = P.tsp?.get(c);
-  if (!t) return signalMean(P, c, ph);
   const C = P.C[c];
-  const g = (ph ? P.gMin[c] : P.gMaj[c]) + (ph === t.ph ? t.d : -t.d);
+  const g = (ph ? P.gMin : P.gMaj)[c] + (t ? (ph === t.ph ? t.d : -t.d) : 0);
   return ((C - g) ** 2) / (2 * C) / 60;
 }
 
-// Signal priority (M7 stage 2, player's choice 2026-12-21): along a stretch you give it, buses and streetcars wait
-// half as long at each signal (an early or held green as they come). priority: [{edges}] → P.priority: Map cluster ->
-// Set of the stretch's edges at it.
-export const PRIORITY_WAIT = 0.5;
-const PRIORITY_EXT_SEC = 10; // green moved to the priority road per bus or streetcar calling for it
+// Signal priority (M7 stage 2, player's choice 2026-12-21; live since 2026-12-30): along a stretch you give it, buses and
+// streetcars call for the light (callLight). priority: [{edges}] → P.priority: Map cluster -> Set of the stretch's edges
+// at it; P.calls.
+const PRIORITY_EXT_SEC = 14; // green moved to the priority road per bus or streetcar calling for it, on average
 export function applyPriority(P, streets, priority) {
   P.priority = new Map();
   P.tsp = new Map();
+  P.calls = new Map();
   const E = streets.edges;
   const add = (c, k) => {
     if (c === undefined) return;
@@ -736,30 +1008,40 @@ export function applyPriority(P, streets, priority) {
       add(P.nodeSig.get(E.b[k]), k);
     }
   }
+  for (const [c, ks] of P.priority) {
+    const r = P.root[c];
+    if (!P.calls.has(r)) P.calls.set(r, { pri: 0, d: new Map(), lo: new Map(), hi: new Map(), n: 0, sec: 0 });
+    for (const k of ks) P.calls.get(r).pri |= 1 << phaseOf(P, c, k);
+  }
 }
-const hasPriority = (P, c, k) => !!P.priority?.get(c)?.has(k);
 
 // Minutes a bus takes along a stretch of road (ways: city edge × 2 + 1 going against a->b, in order) at a period's
-// transit slowdowns (rr: the worker's transitRatio, null for empty roads), with the signals' average waits (halved
-// where it has priority). [now, on empty roads].
+// transit slowdowns (rr: the worker's transitRatio, null for empty roads), with the signals' average waits. [now, on empty roads].
 export function busStretchMinutes(net, rr, ways) {
   const { len, kmh, a, b } = net.streets;
   const P = net.signals;
-  const max = MODE.bus.road.maxKmh;
+  const { maxKmh: max, cruise } = MODE.bus.road;
   let now = 0;
   let free = 0;
   for (const w of ways) {
     const k = w >> 1;
     const fwd = (w & 1) === 0;
-    const run = (len[k] / 1000 / Math.min(max, (kmh[k] || DEFAULT_KMH) * ROAD_CRUISE)) * 60;
+    const run = (len[k] / 1000 / (Math.min(max, (kmh[k] || DEFAULT_KMH) * cruise) * paceOn(net, 'bus', k))) * 60;
+    const slow = rr ? (fwd ? rr.F : rr.B)[k] : 1;
     let sig = 0;
+    let queued = 0;
     if (P) {
-      const wait = (c) => (freeAt(P, c, k) ? 0 : hasPriority(P, c, k) ? signalMean(P, c, phaseOf(P, c, k)) * PRIORITY_WAIT : signalMeanTsp(P, c, phaseOf(P, c, k)));
-      for (const [, c] of P.edgeSig.get(k) ?? []) sig += wait(c);
+      const wait = (c) => {
+        if (freeAt(P, c, k)) return;
+        const at = { c: [c], ph: [phaseOf(P, c, k)] };
+        sig += signalMeanQueued(P, at, 0, false, null);
+        queued += signalMeanQueued(P, at, 0, false, traffic(P, c, at.ph[0], slow, rr?.period));
+      };
+      for (const [, c] of P.edgeSig.get(k) ?? []) wait(c);
       const c = P.nodeSig.get(fwd ? b[k] : a[k]);
-      if (c !== undefined) sig += wait(c);
+      if (c !== undefined) wait(c);
     }
-    now += run * (rr ? (fwd ? rr.F : rr.B)[k] : 1) + sig;
+    now += run * slowed(slow, rr?.period) + queued;
     free += run + sig;
   }
   return [now, free];
@@ -767,7 +1049,7 @@ export function busStretchMinutes(net, rr, ways) {
 
 // What signal priority costs other traffic, junction by junction: each bus or streetcar on the priority road moves
 // PRIORITY_EXT_SEC of green to it when it comes (calls a cycle: weekday daytime trips through the junction), up to
-// leaving the crossing road 10 s. Sets P.tsp: Map cluster -> {ph (the priority road's green), d (seconds moved)}.
+// leaving the crossing road what callLight does. Sets P.tsp: Map cluster -> {ph (the priority road's green), d (seconds moved)}.
 export function carPriority(net) {
   const P = net.signals;
   if (!P?.priority) return;
@@ -790,7 +1072,7 @@ export function carPriority(net) {
     if (!n) continue;
     const ph = phaseOf(P, c, ks.values().next().value);
     const other = ph ? P.gMaj[c] : P.gMin[c];
-    const d = Math.max(0, Math.min(PRIORITY_EXT_SEC * Math.min(1, (n * P.C[c]) / 3600), other - 10));
+    const d = Math.max(0, Math.min(PRIORITY_EXT_SEC * Math.min(1, (n * P.C[c]) / 3600), other - Math.max(CALL.leastSec, CALL.leastShare * other)));
     if (d > 0) P.tsp.set(c, { ph, d });
   }
 }
@@ -834,7 +1116,7 @@ export function signalDelays(R, P) {
     const meet = (c, k, at) => {
       if (at < 35 || met.has(c) || freeAt(P, c, k)) return;
       met.add(c);
-      wait += signalMeanTsp(P, c, phaseOf(P, c, k));
+      wait += signalMeanCars(P, c, phaseOf(P, c, k));
     };
     for (const k of R.arcEdges[a]) {
       const ab = E.a[k] === cur;
@@ -850,7 +1132,7 @@ export function signalDelays(R, P) {
 }
 
 // The signals along a road, found once: {m (metres along, ascending), c (cluster), ph and phB (the green
-// waited for going forwards and backwards), cum (expected minutes of waiting before each)}. Two signals of one
+// waited for going forwards and backwards), in and inB (the road's edge it is come to on, each way)}. Two signals of one
 // intersection in a row count once. Empty when the city has no signal data.
 export function roadSignals(net, road) {
   if (road.sig) return road.sig;
@@ -875,24 +1157,26 @@ export function roadSignals(net, road) {
         if (freeAt(P, c, k)) continue; // (over or under it)
         const f = Math.min(1, at / (E.len[k] || 1));
         const ph = phaseOf(P, c, k);
-        out.push([start + (ends[i] - start) * (ab ? f : 1 - f), c, ph, ph, hasPriority(P, c, k)]);
+        out.push([start + (ends[i] - start) * (ab ? f : 1 - f), c, ph, ph, i, i]);
       }
       if (i + 1 < edges.length) {
         const c = P.nodeSig.get(endNode);
         if (c !== undefined && !(freeAt(P, c, k) && freeAt(P, c, edges[i + 1]))) {
-          out.push([ends[i], c, phaseOf(P, c, k), phaseOf(P, c, edges[i + 1]), hasPriority(P, c, k) || hasPriority(P, c, edges[i + 1])]);
+          out.push([ends[i], c, phaseOf(P, c, k), phaseOf(P, c, edges[i + 1]), i, i + 1]);
         }
       }
     }
     out.sort((a, b) => a[0] - b[0]);
   }
-  const keep = out.filter((s, i) => !i || s[1] !== out[i - 1][1]);
+  // (of one intersection's, each way takes the first it comes to: its street in, not the one it turns onto)
+  const keep = [];
+  for (const x of out) {
+    const o = keep[keep.length - 1];
+    if (o?.[1] === x[1]) { o[3] = x[3]; o[5] = x[5]; } else keep.push(x);
+  }
   const sig = { m: Float64Array.from(keep, (s) => s[0]), c: Int32Array.from(keep, (s) => s[1]),
-    ph: Uint8Array.from(keep, (s) => s[2]), phB: Uint8Array.from(keep, (s) => s[3]), pri: Uint8Array.from(keep, (s) => (s[4] ? 1 : 0)),
-    cum: new Float64Array(keep.length + 1) };
-  // (at a signal with priority: half the plain wait; at one where another road has it, the crossing road's longer one)
-  const mean = (s, ph) => (s[4] ? signalMean(P, s[1], ph) * PRIORITY_WAIT : signalMeanTsp(P, s[1], ph));
-  keep.forEach((s, i) => { sig.cum[i + 1] = sig.cum[i] + (mean(s, s[2]) + mean(s, s[3])) / 2; });
+    ph: Uint8Array.from(keep, (s) => s[2]), phB: Uint8Array.from(keep, (s) => s[3]),
+    in: Int32Array.from(keep, (s) => s[4]), inB: Int32Array.from(keep, (s) => s[5]) };
   road.sig = sig;
   return sig;
 }
@@ -901,7 +1185,7 @@ export function roadSignals(net, road) {
 function driveMin(net, road, mode, rr, a, b, back = false) {
   const { kmh } = net.streets;
   roadFwd(net, road);
-  const max = MODE[mode].road.maxKmh;
+  const { maxKmh: max, cruise } = MODE[mode].road;
   const { edges, ends } = road;
   let lo = 0;
   let hi = ends.length - 1;
@@ -912,40 +1196,152 @@ function driveMin(net, road, mode, rr, a, b, back = false) {
     if (s >= b) break;
     const e = edges[i];
     const over = Math.min(b, ends[i]) - Math.max(a, s);
-    if (over > 0) t += (over / 1000 / Math.min(max, (kmh[e] || DEFAULT_KMH) * ROAD_CRUISE)) * 60 * edgeRatio(rr, road, i, back);
+    if (over > 0) t += (over / 1000 / (Math.min(max, (kmh[e] || DEFAULT_KMH) * cruise) * paceOn(net, mode, e))) * 60 * edgeRatio(rr, road, i, back);
   }
   return t;
 }
 
-// A street leg's lights, found once per direction and leg: {p0, p1 (the stops' metres along the drawn path), r0,
-// r1 (along the road), lights: [{p (drawn path metres, nearest point to the light), r (road metres), s (the
-// road's signal index)}] in the order met}. The sim times the leg on the drawn path's own metres (the road's only
-// for congestion, between the same points), so the map shows a vehicle covering the distance the sim gave it time
-// for. An intersection met at two points a few metres apart (its stop lines) is one place to wait.
-function legLights(net, sv, dir, k) {
-  const cache = (dir.lights ??= []);
-  if (cache[k]) return cache[k];
-  const p0 = dir.pos[k];
-  const p1 = dir.pos[k + 1];
-  const r0 = dir.roadAt[k];
-  const r1 = dir.roadAt[k + 1];
+// Where a street direction's vehicles stand, clear of the junctions (a vehicle's metres are its middle, but its front
+// waits at the stop line, and at a stop on a corner the whole of it stands before or after the junction): {at (each
+// stop's metres along the drawn path), r (metres along the road, between the lights met before the stop and after it),
+// lights (each leg's: legLights)}. Kept until its signals or the vehicles' length change. The ends of a
+// rail line, and LRT stops (their platforms are drawn), stay where they are.
+// boxM: a junction's stop line back from the edge of the street across (as the lines drawn, on average), at a signal and
+// elsewhere; nearM: how far from a stop junctions count; farM: a stop this far past the middle is a far-side one.
+const STAND = { boxM: [14, 3], nearM: 90, farM: 15, maxM: 70, orderM: 5 };
+function standsOf(net, sv, dir) {
   const sig = roadSignals(net, sv.road);
+  const line = net.lines[sv.line];
+  if (dir.stand?.sig === sig && dir.stand.len === line.lengthM) return dir.stand;
+  const at = dir.pos.slice();
+  const r = Float64Array.from(dir.roadAt);
+  const n = at.length;
+  const st = (dir.stand = { sig, len: line.lengthM, at, r, lights: [], boxes: null });
+  if (!net.signals) return st;
+  const boxes = (st.boxes = junctionBoxes(net, sv, dir));
+  const sp = Math.sign(dir.pos[n - 1] - dir.pos[0]) || 1;
+  const sr = Math.sign(dir.roadAt[n - 1] - dir.roadAt[0]) || 1;
+  const h = line.lengthM / 2 + 0.5;
+  for (let k = 0; k < n; k++) {
+    const p = dir.pos[k];
+    // (metres past the stop, the way it goes)
+    const by = boxes.filter((b) => Math.abs(b.r - dir.roadAt[k]) < STAND.nearM).map((b) => ({ a: (b.a - p) * sp, b: (b.b - p) * sp, c: b.c }));
+    let x = 0;
+    if (k > 0 && (k < n - 1 || sv.turn) && line.mode !== 'lrt') {
+      const lo = Math.max(-STAND.maxM, (at[k - 1] - p) * sp + STAND.orderM);
+      const hi = k < n - 1 ? Math.min(STAND.maxM, (dir.pos[k + 1] - p) * sp - STAND.orderM) : 0;
+      let best = Infinity;
+      for (const y of [0, ...by.map((b) => b.a - h), ...by.map((b) => b.b + h)]) {
+        if (y !== 0 && (y < lo || y > hi)) continue;
+        let cost = Math.abs(y);
+        for (const b of by) {
+          if (y + h > b.a + 0.01 && y - h < b.b - 0.01) cost += b.c >= 0 ? 1000 : 30;
+          else if (y > 0 && b.c >= 0 && b.b <= y && (b.a + b.b) / 2 > -STAND.farM) cost += 40; // (before the lights, unless the stop is well past them)
+        }
+        if (cost < best - 0.01) { best = cost; x = y; }
+      }
+    }
+    at[k] = p + sp * x;
+    r[k] = dir.roadAt[k] + sr * x;
+    // Every light of a junction it stands before comes after the stop, and the other way round.
+    for (const b of by) {
+      if (b.c < 0) continue;
+      const before = x < (b.a + b.b) / 2;
+      for (let i = 0; i < sig.m.length; i++) {
+        if (net.signals.root[sig.c[i]] !== b.c || Math.abs(sig.m[i] - dir.roadAt[k]) > STAND.nearM) continue;
+        if (before ? (sig.m[i] - r[k]) * sr <= 0 : (sig.m[i] - r[k]) * sr >= 0) r[k] = sig.m[i] + (before ? -0.1 : 0.1) * sr;
+      }
+    }
+    if (k > 0 && (r[k] - r[k - 1]) * sr < 0) r[k] = r[k - 1];
+  }
+  return st;
+}
+
+// The junctions along a street direction in the order met, each from its first stop line to clear of its far side:
+// {a, b (metres along the drawn path), r (the road's, its first node), c (its signals' cluster, −1: none)}. The nodes
+// of one with signals (a divided road's two) are one.
+function junctionBoxes(net, sv, dir) {
+  const P = net.signals;
+  const { E, N } = P;
+  const { road } = sv;
+  const n = dir.pos.length;
+  const sp = Math.sign(dir.pos[n - 1] - dir.pos[0]) || 1;
+  const back = dir.roadAt[n - 1] < dir.roadAt[0];
+  const out = [];
+  let k = 0;
+  for (let j = 0; j + 1 < road.edges.length; j++) {
+    const i = back ? road.edges.length - 2 - j : j;
+    const e = road.edges[i];
+    const o = road.edges[i + 1];
+    const node = E.a[e] === E.a[o] || E.a[e] === E.b[o] ? E.a[e] : E.b[e];
+    const at = P.adj.get(node);
+    if (!at || at.length < 3) continue;
+    let c = P.juncOf.get(node) ?? -1;
+    if (c >= 0 && freeAt(P, c, e) && freeAt(P, c, o)) continue; // (over or under it)
+    const m = road.ends[i];
+    while (k < n - 2 && (back ? m < dir.roadAt[k + 1] : m > dir.roadAt[k + 1])) k++;
+    const [ra, rb, pa, pb] = [dir.roadAt[k], dir.roadAt[k + 1], dir.pos[k], dir.pos[k + 1]];
+    const p = nearPath(net, sv, pa + ((pb - pa) * (m - ra)) / (rb - ra || 1), (N[2 * node] / 1e5) * P.kx, (N[2 * node + 1] / 1e5) * P.ky);
+    // Half the street across: its widest edge here that isn't this one's.
+    let half = 0;
+    for (const x of at) {
+      if (x === e || x === o || angleApart(bearingOf(P, x), bearingOf(P, e)) < Math.PI / 6) continue;
+      half = Math.max(half, (E.lanes[x] || 1) * (E.oneway[x] ? 1.7 : 3.3));
+    }
+    if (!half) { if (c < 0) continue; half = 3.3; }
+    const w = half + STAND.boxM[c >= 0 ? 0 : 1];
+    const prev = out[out.length - 1];
+    if (prev && c >= 0 && prev.c === c && Math.abs(prev.r - m) < 60) { if ((p + sp * w - prev.b) * sp > 0) prev.b = p + sp * w; continue; }
+    out.push({ a: p - sp * w, b: p + sp * w, r: m, c });
+  }
+  return out;
+}
+
+// A street leg's lights, found once per direction and leg: {p0, p1 (where vehicles stand at its stops, metres along
+// the drawn path), r0, r1 (along the road), lights: [{p (drawn path metres of a vehicle waiting at it, its front at
+// the stop line), r (road metres), s (the road's signal index)}] in the order met}. The sim times the leg on the drawn
+// path's own metres (the road's only for congestion, between the same points), so the map shows a vehicle covering the
+// distance the sim gave it time for. An intersection met at two points a few metres apart (its stop lines) is one place
+// to wait.
+const OFF_PATH_M = 70;
+function legLights(net, sv, dir, k) {
+  const st = standsOf(net, sv, dir);
+  const cache = st.lights;
+  if (cache[k]) return cache[k];
+  const p0 = st.at[k];
+  const p1 = st.at[k + 1];
+  const r0 = st.r[k];
+  const r1 = st.r[k + 1];
+  const { sig } = st;
   const lights = [];
   if (net.signals && sig.m.length) {
+    const P = net.signals;
+    const h = st.len / 2 + 0.5;
     const fwd = r1 >= r0;
     let i = 0;
     while (i < sig.m.length && sig.m[i] <= Math.min(r0, r1)) i++;
     let j = i;
     while (j < sig.m.length && sig.m[j] < Math.max(r0, r1)) j++;
     const sgn = Math.sign(p1 - p0) || 1;
+    const end = Math.max(1, Math.abs(p1 - p0) - 1);
     for (let n = 0; n < j - i; n++) {
       const s = fwd ? i + n : j - 1 - n;
+      const c = P.root[sig.c[s]];
       const prev = lights[lights.length - 1];
-      if (prev && sig.c[prev.s] === sig.c[s] && Math.abs(sig.m[s] - prev.r) < 60) continue;
-      let p = nearLight(net, sv, p0 + ((p1 - p0) * (sig.m[s] - r0)) / (r1 - r0 || 1), sig.c[s], p0, p1);
-      if (prev && (p - prev.p) * sgn < 0) p = prev.p; // (in the order met)
-      lights.push({ p, r: sig.m[s], s });
+      if (prev && P.root[sig.c[prev.s]] === c && Math.abs(sig.m[s] - prev.m) < 60) continue;
+      // The stop line of its junction, or (a crossing on its own) just before it.
+      const box = st.boxes.find((b) => b.c === c && Math.abs(b.r - sig.m[s]) < 60);
+      const line = box ? box.a : nearPath(net, sv, p0 + ((p1 - p0) * (sig.m[s] - r0)) / (r1 - r0 || 1), P.x[sig.c[s]], P.y[sig.c[s]], p0, p1) - sgn * 3;
+      const x = Math.min(end, Math.max(1, (line - p0) * sgn - h, prev ? (prev.p - p0) * sgn : 0));
+      // Where the road and the drawn path part, a light may be nowhere near the path, or two land on one spot: the nearer.
+      const [lon, lat] = pointAt(sv, p0 + sgn * (x + h));
+      const off = Math.hypot(lon * net.kx - P.x[sig.c[s]], lat * net.ky - P.y[sig.c[s]]);
+      if (off > OFF_PATH_M) continue;
+      const l = { p: p0 + sgn * x, r: 0, m: sig.m[s], s, off };
+      if (prev && Math.abs(prev.p - l.p) < 1) { if (off < prev.off) lights[lights.length - 1] = l; } else lights.push(l);
     }
+    // (the road's metres there: its share of the way, as the stops at both ends stand back from their junctions too)
+    for (const l of lights) l.r = r0 + ((r1 - r0) * (l.p - p0)) / (p1 - p0 || 1);
   }
   return (cache[k] = { p0, p1, r0, r1, lights });
 }
@@ -1073,6 +1469,8 @@ function plan(s0, t0, v0, pts, caps, stand, stopEnd, endCap, A) {
   return { P, at, t, v: v[m] };
 }
 
+const AT_STOP_M = 5; // a light within this far past a stop is at it
+
 // A street leg as a vehicle sets off along it (SPEC §12.4, motion rewrite): from metres p0 of its path at game minute
 // t at speed v0 to p1 (its next stop; `leg` its lights: legLights). Its fixed limits, in metres from p0: the points it
 // may stand at, in the order met (pts, from 0 to the leg's length S; what: each one's signal, −2 the incident, −1 the
@@ -1080,13 +1478,13 @@ function plan(s0, t0, v0, pts, caps, stand, stopEnd, endCap, A) {
 // speed between lights as timetables have it, never past top. It is stuck `incident` minutes halfway (inc: where,
 // how long, and the game minute it got there once it has), and stops at p1 if stopEnd, else goes through no faster
 // than endCap. `fixed` (minutes): a leg off the street (LRT in a tunnel), driven to take that long.
-function legModel(net, sv, leg, p0, p1, t, v0, noise, incident, stopEnd, endCap, A, fixed) {
+function legModel(net, sv, leg, p0, p1, t, v0, noise, incident, stopEnd, endCap, A, fixed, near) {
   const line = net.lines[sv.line];
   const mode = MODE[line.mode];
   const top = (mode.topKmh * 1000) / 60;
   const S = Math.abs(p1 - p0);
   const M = { S, A, top, stopEnd, endCap, fixed, lengthM: lenOf(line), pts: [0, S], what: [-1, -1], caps: [top],
-    inc: null, incAt: -1, sig: null, fwd: true, SIG: net.signals };
+    inc: null, incAt: -1, sig: null, fwd: true, SIG: net.signals, tr: [], over: 0, joined: new Map(), calledAt: new Map(), turn: ownWay(line) ? TURN_SEC : 0 };
   if (fixed >= 0) return M;
   const rr = ownWay(line) ? null
     : net.transitRatio?.(kindOf(t), SERVICE_TO_ROAD[servicePeriodOf(Math.floor(t / 60) % 24)], line.mode) ?? null;
@@ -1109,13 +1507,30 @@ function legModel(net, sv, leg, p0, p1, t, v0, noise, incident, stopEnd, endCap,
     caps.push(d > 1e-6 && min > 0 ? Math.min(top, d / min) : top);
   }
   const incAt = what.indexOf(-2);
-  return Object.assign(M, { pts, what, caps, incAt, sig: roadSignals(net, sv.road), fwd: leg.r1 >= leg.r0,
+  const sig = roadSignals(net, sv.road);
+  const fwd = leg.r1 >= leg.r0;
+  // The cars at each light, and at one just past the end of the leg (near: {s, m: how far past}): its queue may reach back over the stop.
+  M.tr = what.map((s) => (s >= 0 ? lineAt(net, sv.road, sig, s, rr, !fwd) : null));
+  if (near) { what[what.length - 1] = near.s; M.over = near.m; M.tr[M.tr.length - 1] = lineAt(net, sv.road, sig, near.s, rr, !fwd); }
+  return Object.assign(M, { pts, what, caps, incAt, sig, fwd,
     inc: incAt >= 0 ? { s: pts[incAt], min: incident, at: NaN } : null });
 }
 
 // Minutes a vehicle reaching light i of a leg (legModel; what[i] a signal) at game minute x waits there (0 on green).
-const lightWait = (M, i, x) => signalWait(M.SIG, M.sig.c[M.what[i]], M.fwd ? M.sig.ph[M.what[i]] : M.sig.phB[M.what[i]], x)
-  * (M.sig.pri[M.what[i]] ? PRIORITY_WAIT : 1);
+const lightWait = (M, i, x) => signalWait(M.SIG, M.sig.c[M.what[i]], phOf(M, i), x, turnOf(M.SIG, M.sig.c[M.what[i]], phOf(M, i), M.turn));
+// It calls for light i, if it has priority there: it would be there at game minute at, behind n cars; now: the minute it is.
+const call = (M, i, at, now, n = 0) => callLight(M.SIG, M.sig.c[M.what[i]], phOf(M, i), at, now, n);
+const phOf = (M, i) => (M.fwd ? M.sig.ph : M.sig.phB)[M.what[i]];
+// The cars between a vehicle at metres s of the leg and light i's stop line (the leg's end, for the light past it) at game
+// minute t: those there when it joined them that haven't gone since (M.joined: light -> {t, n}); before that, all that
+// have room.
+function carsBefore(M, i, t, s) {
+  const j = M.joined.get(i);
+  const c = M.sig.c[M.what[i]];
+  if (j && j.t <= t) return Math.max(0, j.n - carsThrough(M.SIG, c, phOf(M, i), j.t, t));
+  const past = i === M.pts.length - 1 ? M.over : 0;
+  return Math.max(0, Math.min(carsWaiting(M.SIG, c, phOf(M, i), M.tr[i], t) - past / QUEUE.carM, (M.pts[i] - s) / QUEUE.carM));
+}
 
 // The incident on a leg for a vehicle at metres s at game minute t: minutes it still has to stand there (Infinity:
 // it is still ahead, and it will stand there inc.min once there), or 0 (past, or none).
@@ -1151,30 +1566,112 @@ function planFrom(M, s0, t0, v0) {
   let v = v0;
   const stand = new Map();
   const passed = new Set(); // lights too close to stop for, or the one it stands at now
+  const called = new Set(); // lights with priority it has called for
   // Standing at the incident, or at a light on red: it waits there first.
   const inc = incidentLeft(M, s, tt);
   if (inc === Infinity) stand.set(M.incAt, M.inc.min);
-  let wait = inc;
-  if (v < 1) {
-    for (let i = 1; i + 1 < pts.length; i++) {
-      if (what[i] < 0 || Math.abs(pts[i] - s) > 0.5) continue;
-      passed.add(i);
-      wait = Math.max(wait, lightWait(M, i, tt + wait));
+  if (inc > 0 && inc < Infinity) { P.push(tt, s, 0, 0, 0); tt += inc; v = 0; }
+  // Where it stands, the lights there (two junctions may share a stop line): on until all are green at once.
+  const allGreen = () => {
+    for (let guard = 0; guard < 8; guard++) {
+      let wait = 0;
+      for (let i = 1; i + 1 < pts.length; i++) {
+        if (what[i] < 0 || Math.abs(pts[i] - s) > 0.5) continue;
+        passed.add(i);
+        if (!guard) call(M, i, tt, tt);
+        wait = Math.max(wait, lightWait(M, i, tt));
+      }
+      if (!wait) return;
+      P.push(tt, s, 0, 0, 0);
+      tt += wait + 1e-6;
+      v = 0;
     }
-  }
-  if (wait > 0 && wait < Infinity) { P.push(tt, s, 0, 0, 0); tt += wait; v = 0; }
+  };
+  if (v < 1) allGreen();
   // The first light ahead of metres s, before point `upto`, it reaches on red in plan r.
   const red = (r, s, upto) => {
     for (let i = 1; i < upto; i++) {
       if (what[i] < 0 || pts[i] <= s + 1e-6 || passed.has(i) || stand.has(i) || r.at[i] === undefined) continue;
-      if (lightWait(M, i, r.at[i]) > 0) return i;
+      if (lightWait(M, i, r.at[i]) > 0 || (M.tr[i] && carsBefore(M, i, r.at[i], s) > QUEUE.few)) return i;
     }
+    return -1;
+  };
+  // Behind the n cars waiting at light j (or over the stop at the end: n those to clear) for one that would get there at
+  // minute tc: it stops at the back of them, moves up with each green they need, and goes on once they have gone. false:
+  // one before it is on red.
+  const behind = (j, n, tc) => {
+    const line = pts[j];
+    const brake = (v * v) / (2 * A);
+    const hold = Math.min(line, Math.max(line - n * QUEUE.carM, s + brake));
+    const c = M.sig.c[what[j]];
+    const ph = phOf(M, j);
+    const go = tc + clearWait(M.SIG, c, ph, n, tc);
+    const start = (d) => { const C = caps[j - 1]; return d < (C * C) / (2 * A) ? Math.sqrt((2 * d) / A) : d / C + C / (2 * A); };
+    let q = { P: [], t: tt };
+    if (hold > s + 1e-3) {
+      let m = 1;
+      while (pts[m] < hold - 1e-6) m++;
+      q = plan(s, tt, v, [...pts.slice(0, m), hold], caps.slice(0, m), stand, true, Infinity, A);
+      if (red(q, s, m) >= 0) return red(q, s, m);
+    }
+    M.joined.set(j, { t: Math.max(tc, q.t), n: Math.max(0, n - carsThrough(M.SIG, c, ph, tc, Math.max(tc, q.t))) });
+    // The greens before the one it goes on, moving up in each.
+    let at = hold;
+    let t = q.t;
+    const gone = go - start(line - at);
+    const out = [];
+    const C = M.SIG.C[c] / 60;
+    for (let g = t + signalWait(M.SIG, c, ph, t); g + C <= go + 1e-6 && out.length < 40 * PIECE; g += C) {
+      const n1 = n - carsThrough(M.SIG, c, ph, tc, g + C - 1e-6);
+      const to = Math.min(line, line - n1 * QUEUE.carM);
+      if (to < at + 1) continue;
+      const set = Math.max(t, g + (line - at) / QUEUE.carM / 60);
+      out.push(t, at, 0, 0, 0);
+      t = set + stretch(out, set, at, 0, 0, caps[j - 1], to - at, A);
+      at = to;
+    }
+    const free = out.length ? go - start(line - at) : gone;
+    passed.add(j);
+    if (!out.length && free < q.t) { // they go before it has stopped: it speeds up again
+      if (free <= tt) return -1;
+      let o = 0;
+      while (o < q.P.length && q.P[o] < free) o += PIECE;
+      P.push(...q.P.slice(0, o));
+      const b = o - PIECE;
+      const dt = free - q.P[b];
+      s = q.P[b + 1] + q.P[b + 2] * dt + 0.5 * q.P[b + 3] * dt * dt;
+      v = Math.max(0, q.P[b + 2] + q.P[b + 3] * dt);
+      tt = free;
+      return -1;
+    }
+    P.push(...q.P, ...out, t, at, 0, 0, 0);
+    s = at;
+    v = 0;
+    tt = Math.max(t, free);
+    if (at > line - 0.5) allGreen();
     return -1;
   };
   for (let guard = 0; guard < 4 * pts.length + 8; guard++) {
     const r = plan(s, tt, v, pts, caps, stand, stopEnd, endCap, A);
     let j = red(r, s, pts.length - 1);
+    const last = pts.length - 1;
+    if (j < 0 && M.tr[last] && !passed.has(last) && pts[last] > s + 1 && carsBefore(M, last, r.at[last], s) > QUEUE.few) j = last;
     if (j < 0 || guard === 4 * pts.length + 7) { P.push(...r.P); return { P, T: r.t, v: r.v }; }
+    if (!called.has(j) && callsFor(M.SIG, M.sig.c[what[j]], phOf(M, j))) {
+      called.add(j);
+      if (r.at[j] !== undefined) call(M, j, r.at[j], tt, M.tr[j] ? carsBefore(M, j, r.at[j], s) : 0);
+      continue;
+    }
+    let n = 0;
+    for (let k = j; k >= 0 && M.tr[k] && (v * v) / (2 * A) <= pts[k] - s + 1e-6;) {
+      n = carsBefore(M, k, (r.at[k] ?? tt), s);
+      if (n <= QUEUE.few) { j = k; break; }
+      k = behind(k, n, r.at[k]);
+      if (k < 0) break;
+      j = k;
+      n = 0;
+    }
+    if (n > QUEUE.few || j === last) { if (j === last) passed.add(last); continue; }
     // Braking for it may bring it to one before it on red: then it stops for that one first.
     let tc = r.at[j];
     let q = null;
@@ -1196,7 +1693,7 @@ function planFrom(M, s0, t0, v0) {
     let o = 0;
     while (o < q.P.length && q.P[o] < go) o += PIECE;
     P.push(...q.P.slice(0, o));
-    if (go >= q.at[j]) { s = pts[j]; tt = go; v = 0; continue; }
+    if (go >= q.at[j]) { s = pts[j]; tt = go; v = 0; P.push(q.at[j], s, 0, 0, 0); allGreen(); continue; }
     const b = o - PIECE;
     const dt = go - q.P[b];
     s = q.P[b + 1] + q.P[b + 2] * dt + 0.5 * q.P[b + 3] * dt * dt;
@@ -1410,19 +1907,21 @@ function legCross(net, v, L, key) {
   return out;
 }
 
-// Where on a service's drawn path (metres) a vehicle waits at signal c: the nearest point to the light within
-// 150 m of `m` (its share of the way between the stops at metres lo and hi, which is off where track and street
-// differ), kept between the two stops.
-function nearLight(net, sv, m, c, lo, hi) {
-  const P = net.signals;
+// Where a service's drawn path (metres) passes nearest a point (x, y in metres), within 150 m of `m` (its share of the
+// way between two stops, which is off where track and street differ), kept between path metres lo and hi.
+function nearPath(net, sv, m, x, y, lo = 0, hi = sv.cum[sv.cum.length - 1]) {
   const [a, b] = [Math.min(lo, hi), Math.max(lo, hi)];
   let best = m;
   let bd = Infinity;
-  for (let x = Math.max(a, m - 150); x <= Math.min(b, m + 150); x += 5) {
-    const [lon, lat] = pointAt(sv, x);
-    const d = (lon * net.kx - P.x[c]) ** 2 + (lat * net.ky - P.y[c]) ** 2;
-    if (d < bd) { bd = d; best = x; }
-  }
+  const look = (from, to, step) => {
+    for (let q = Math.max(a, from); q <= Math.min(b, to); q += step) {
+      const [lon, lat] = pointAt(sv, q);
+      const d = (lon * net.kx - x) ** 2 + (lat * net.ky - y) ** 2;
+      if (d < bd) { bd = d; best = q; }
+    }
+  };
+  look(m - 150, m + 150, 6);
+  look(best - 5, best + 5, 1);
   return best;
 }
 
@@ -2421,17 +2920,29 @@ export class Trains {
     }
     const p0 = this.stopM(tr, dir, k);
     const p1 = this.stopM(tr, dir, next);
-    // Going straight through, no faster than it can still stop at the stop or light after.
+    // Going straight through, no faster than it can still stop at the stop or light after. A light right at the stop
+    // (a stop before the lights) counts only if it would reach it on red.
     let endCap = Infinity;
+    let atRed = null;
+    let near = null; // the light just past the stop
     if (next < last) {
-      let ahead = Math.abs(dir.pos[next + 1] - dir.pos[next]);
+      const capTo = (x) => Math.sqrt(2 * A * x);
+      endCap = capTo(Math.abs(dir.pos[next + 1] - dir.pos[next]));
       if (tr.live && !(dir.fixed?.[next] >= 0)) {
-        for (const l of legLights(net, sv, dir, next).lights) {
-          const x = Math.abs(l.p - dir.pos[next]);
-          if (x > 0.5) { ahead = Math.min(ahead, x); break; }
+        const on = legLights(net, sv, dir, next);
+        const [l, after] = on.lights;
+        const x = (y) => Math.abs(y.p - on.p0);
+        if (l && x(l) < QUEUE.nearM) near = { s: l.s, m: x(l) };
+        if (l && x(l) > AT_STOP_M) endCap = Math.min(endCap, capTo(x(l)));
+        else if (l) {
+          if (after) endCap = Math.min(endCap, capTo(x(after)));
+          const P = net.signals;
+          const c = sv.road.sig.c[l.s];
+          const ph = (on.r1 >= on.r0 ? sv.road.sig.ph : sv.road.sig.phB)[l.s];
+          const red = (t) => signalWait(P, c, ph, t, turnOf(P, c, ph, ownWay(net.lines[sv.line]) ? TURN_SEC : 0)) > 0;
+          atRed = { cap: Math.min(endCap, capTo(x(l))), wait: (t, now) => { if (red(t)) callLight(P, c, ph, t, now); return red(t); } };
         }
       }
-      endCap = Math.sqrt(2 * A * ahead);
     }
     const leg = f >= 0 ? null : legLights(net, sv, dir, k);
     const v0 = stopped ? 0 : tr.vNow;
@@ -2439,12 +2950,14 @@ export class Trains {
     const endKey = next === last && mode.tracks === 1 && this.partner(tr.v, tr.d);
     const L = { p0, p1, sgn: Math.sign(p1 - p0) || 1, leg, model: null, end: endKey ? endKey[0] * 2 + endKey[1] : -1 };
     const drive = () => {
-      L.model = legModel(net, sv, leg, p0, p1, when, v0, noise, incident, stop, endCap, A, f);
+      L.model = legModel(net, sv, leg, p0, p1, when, v0, noise, incident, stop, endCap, A, f, near);
       // (where it may stop behind another: its berths; at the end of the line, behind one still there)
       L.model.zone = next === last ? (L.end >= 0 ? L.model.lengthM : 0) : stop ? (mode.berths - 1) * L.model.lengthM : 0;
       return this.driveLeg(tr, L, when, 0, v0);
     };
     let r = drive();
+    if (!stop && atRed?.wait(r.T, when)) { endCap = atRed.cap; r = drive(); }
+    L.atRed = stop ? null : atRed;
     if (!stop && tr.live && isTimepoint(net, dir, next) && r.T - tr.t0 < tr.s0 + tr.sched[next] * tr.pad - tr.t0) {
       stop = true; // early: it stops to wait
       r = drive();
@@ -2654,14 +3167,25 @@ export class Trains {
       let wb = Infinity; // must stop at (xf)
       let xf = Infinity;
       const stopAt = (X) => { const w = gippsV(s, v, X, 0, A, h); if (w < hard) { hard = w; who = null; xf = X; } };
+      const stopBehind = (i, n) => {
+        const X = Math.max(pts[i] - n * QUEUE.carM, s + (v * v) / (2 * A));
+        stopAt(X);
+        if (!M.joined.has(i) || M.joined.get(i).t > t1) if (X - s < (v * v) / (2 * A) + QUEUE.carM) M.joined.set(i, { t: t1, n });
+      };
       if (stopEnd) stopAt(S);
       const inc = incidentLeft(M, s, t);
       if (inc === Infinity) stopAt(M.inc.s);
       else if (inc > 0) { if (!(M.inc.at >= 0)) M.inc.at = t; stopAt(s); }
       for (let i = 1; i + 1 < pts.length; i++) {
         if (what[i] < 0 || pts[i] < s - 0.01 || s + (v * v) / (2 * A) > pts[i] + 0.5) continue;
-        if (lightWait(M, i, t1) > 0) stopAt(pts[i]);
+        const eta = t1 + (pts[i] - s) / Math.max(v, 0.6 * caps[i - 1]);
+        if (!(M.calledAt.get(i) > t1 - 3 / 60) && eta < t1 + 0.5) { M.calledAt.set(i, t1); if (callsFor(M.SIG, M.sig.c[what[i]], phOf(M, i))) call(M, i, eta, t, M.tr[i] ? carsBefore(M, i, eta, s) : 0); }
+        const n = M.tr[i] ? carsBefore(M, i, t1, s) : 0;
+        if (n > QUEUE.few) stopBehind(i, n);
+        else if (lightWait(M, i, t1) > 0) stopAt(pts[i]);
       }
+      const le = pts.length - 1;
+      if (M.tr[le] && s < S - 0.5) { const n = carsBefore(M, le, t1, s); if (n > QUEUE.few) stopBehind(le, n); }
       for (const Ld of leaders) {
         const b = Ld.bound(t1, s);
         if (b === null) continue;
@@ -2717,10 +3241,23 @@ export class Trains {
     const M = tr.motion;
     const P = r.P;
     for (let i = 0; i < P.length; i += PIECE) M.push(P[i] - tr.t0, L.p0 + L.sgn * P[i + 1], L.sgn * P[i + 2], L.sgn * P[i + 3], 0);
+    // The lights it goes through on a street with signal priority are kept for it.
+    const G = L.model;
+    if (G.sig && G.SIG?.calls?.size) {
+      for (let i = 1, o = 0; i + 1 < G.pts.length; i++) {
+        if (G.what[i] < 0 || !G.SIG.calls.has(G.SIG.root[G.sig.c[G.what[i]]])) continue;
+        const x = G.pts[i] + 0.5;
+        while (o + PIECE < P.length && P[o + PIECE + 1] < x) o += PIECE;
+        if (o + PIECE >= P.length || P[o + 1] > x) continue;
+        const [s0, v, a] = [P[o + 1], P[o + 2], P[o + 3]];
+        const root = Math.sqrt(Math.max(0, v * v + 2 * a * (x - s0)));
+        keepLight(G.SIG, G.sig.c[G.what[i]], phOf(G, i), P[o] + (v + root > 1e-9 ? (2 * (x - s0)) / (v + root) : 0));
+      }
+    }
     const at = L.p0 + L.sgn * r.s;
     M.push(r.T - tr.t0, at, L.model.stopEnd ? 0 : L.sgn * r.v, 0, 0); // (there: standing, or going through)
-    if (Math.abs(at - this.net.services[tr.v].dirs[tr.d].pos[next]) > 0.01) (tr.stands ??= new Map()).set(next, at);
-    else tr.stands?.delete(next);
+    tr.stands?.delete(next);
+    if (Math.abs(at - this.stopM(tr, this.net.services[tr.v].dirs[tr.d], next)) > 0.01) (tr.stands ??= new Map()).set(next, at);
     tr.vNow = r.v;
     tr.cont = r.cont;
     tr.waits = r.waits ?? null; // (the one it stands behind: waitsFor)
@@ -2738,7 +3275,15 @@ export class Trains {
     let n = M.length;
     while (n > 0 && M[n - PIECE] >= rel) n -= PIECE;
     M.length = n;
-    this.commit(tr, L, this.driveLeg(tr, L, c, (m - L.p0) * L.sgn, Math.max(0, vel * L.sgn)), tr.k);
+    const drive = () => this.driveLeg(tr, L, c, (m - L.p0) * L.sgn, Math.max(0, vel * L.sgn));
+    const joined = new Map(L.model.joined);
+    let r = drive();
+    // (got there later than it first would have: the light at the stop it goes through may be red by now)
+    if (!L.model.stopEnd && L.atRed && L.model.endCap > L.atRed.cap && L.atRed.wait(r.T, c)) {
+      Object.assign(L.model, { endCap: L.atRed.cap, joined });
+      r = drive();
+    }
+    this.commit(tr, L, r, tr.k);
   }
 
   // A timepoint departure `late` minutes behind schedule.
@@ -2915,7 +3460,9 @@ export class Trains {
   // Where (metres along its path) a vehicle stands at stop k: the stop, or where it stopped short of it (tr.stands:
   // behind another at the stop, or its place in the line at the end of the line).
   stopM(tr, dir, k) {
-    return tr.stands?.get(k) ?? dir.pos[k];
+    if (tr.stands?.has(k)) return tr.stands.get(k);
+    const sv = this.net.services[tr.v];
+    return sv.road && tr.live ? standsOf(this.net, sv, dir).at[k] : dir.pos[k];
   }
 
   // How a vehicle on `run` (the vehicle, or the run it ended: drawnRun) moves between game minutes a and b, for

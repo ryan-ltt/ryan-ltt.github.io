@@ -580,7 +580,8 @@ export function waysLine(ways) {
 // Bus lanes, transit-only streets and signal priority (M7 stage 2): plans of kind 'street', types 'buslane',
 // 'transit' and 'priority', whose two points pick a stretch of one road as a widening's do (any street but highways).
 // A bus lane runs both ways or one (plan.way: 'both', 'with' from the first point to the second, 'against'), in the
-// curb traffic lane (cars lose it) or the parking lane (plan.lane: 'curb' | 'parking'), all day or in the weekday rush
+// curb traffic lane (cars lose it), the middle one over streetcar tracks (for streetcars only; cars lose it) or the
+// parking lane (plan.lane: 'curb' | 'middle' | 'parking'), all day or in the weekday rush
 // hours (plan.hours: 'all' | 'rush'). Paint and signs: built overnight.
 export const LANE_WORK = {
   buslane: { perKm: 1e6, days: 1 }, // a km of lane one way
@@ -604,13 +605,17 @@ export function evaluateBusLane(plan, opened, E) {
   const have = new Set();
   for (const q of opened) for (const [k, f] of q.opened?.ways ?? []) have.add(2 * k + (f ? 0 : 1));
   const ways = [];
-  const skip = { lane: 0, park: 0, have: 0 };
+  const skip = { lane: 0, park: 0, have: 0, tracks: 0, one: 0 };
+  const mid = plan.lane === 'middle';
   let m = 0;
   for (const [k, f, w] of all) {
     if (way !== 'both' && w !== (way === 'with' ? 1 : 0)) continue;
     const h = E.busHrs?.[k] ?? 0;
     const real = f ? h & 15 : (h >> 4) & 15;
-    if (have.has(2 * k + (f ? 0 : 1)) || real === 15) { skip.have++; continue; }
+    const more = real && h & (f ? 512 : 1024) && plan.hours !== 'rush'; // (the city's rush-hour middle lane, made all day)
+    if (have.has(2 * k + (f ? 0 : 1)) || real === 15 || (mid && real && !more)) { skip.have++; continue; }
+    if (mid && !streetcarWays.has(2 * k + (f ? 0 : 1))) { skip.tracks++; continue; }
+    if (mid && E.oneway?.[k]) { skip.one++; continue; }
     if (plan.lane === 'parking') {
       const curb = E.curb?.[k] ?? 10;
       if (!(f ? curb & 3 : (curb >> 2) & 3)) { skip.park++; continue; }
@@ -618,13 +623,14 @@ export function evaluateBusLane(plan, opened, E) {
     ways.push([k, f]);
     m += E.len[k];
   }
-  const skipped = [skip.lane && `${skip.lane} with one lane that way (a parking lane or a transit-only street can be used there)`,
-    skip.park && `${skip.park} with no parking on that side`, skip.have && `${skip.have} with a bus lane already`].filter(Boolean);
+  const skipped = [skip.lane && `${skip.lane} with one lane that way (${mid ? '' : 'a parking lane or '}a transit-only street can be used there)`,
+    skip.park && `${skip.park} with no parking on that side`, skip.tracks && `${skip.tracks} with no streetcars`,
+    skip.one && `${skip.one} one-way or divided`, skip.have && `${skip.have} with a transit lane already`].filter(Boolean);
   const lengthKm = st.main.reduce((t, k) => t + E.len[k], 0) / 1000;
   const laneKm = m / 1000;
   return { ll: st.ll, joins: st.ll.map(() => null), edges: [...st.main, ...st.other.keys()], ways, name: st.name, lengthKm, laneKm,
     cost: laneKm * LANE_WORK.buslane.perKm, days: LANE_WORK.buslane.days,
-    problems: ways.length ? [] : [`No block here can take a bus lane${skipped.length ? `: ${skipped.join(', ')}` : ''}`], joined: 2, skipped };
+    problems: ways.length ? [] : [`No block here can take ${mid ? 'a middle lane' : 'a bus lane'}${skipped.length ? `: ${skipped.join(', ')}` : ''}`], joined: 2, skipped };
 }
 
 // A transit-only street: cars may cross it, and drive a block of it only to reach a place on it; buses and streetcars

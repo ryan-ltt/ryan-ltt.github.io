@@ -253,6 +253,7 @@ export const INFILL = {
 
 export const ARCS = {
   maxActive: 3, // arcs running at once (one per home area)
+  fastKmh: 13, // a streetcar run (as the crow flies) already this quick needs no contract
   strong: 1.2, // a step is strong when its result closes this much of the gap from start to target
   offerChecks: 3, // weekly checks an arc's offer stays on the board
   dormantChecks: 8, // an arc whose first offer expired unanswered can start again after this many

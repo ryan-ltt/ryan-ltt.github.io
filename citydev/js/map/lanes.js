@@ -16,8 +16,9 @@
 import { setTrackLines } from './layers.js';
 import { applyRules, removedStreets, RULE_FIELDS } from '../sim/playerstreets.js';
 import { drawnLanes, laneState } from '../sim/buslanes.js';
+import { insideOf, joinHalves, joinRamps, joinStubs } from '../sim/stubs.js';
 import { deckPlatforms, deckTracks, quadTracks } from './decks.js';
-import { edgeSection, LANE_M, section, VERGE_M, WALK_M } from './section.js';
+import { CENTRE_M, edgeSection, LANE_M, section, VERGE_M, WALK_M } from './section.js';
 
 export const LANES_MIN_Z = 16;
 const TRIM_M = 9; // lane lines stop short of a junction (your streets; the city's stop at the crossing road's curb)
@@ -137,6 +138,7 @@ function load() {
     if (st.n) {
       const X = s.edges;
       X.carfree = st.carfree;
+      X.mid = new Uint8Array(X.a.length);
       for (let k = 0; k < X.a.length; k++) {
         if (st.hrs[2 * k] || st.hrs[2 * k + 1] || st.only[k]) {
           const d = drawnLanes(st, X, k, { f: X.lanesF[k], b: X.lanesB[k], busF: X.busF[k], busB: X.busB[k], curb: X.curb?.[k] ?? 10 });
@@ -144,6 +146,7 @@ function load() {
           X.lanesB[k] = d.b;
           X.busF[k] = d.busF;
           X.busB[k] = d.busB;
+          X.mid[k] = d.mid ?? 0;
           if (X.curb) X.curb[k] = d.curb;
         }
         // (your bike lanes: on that side, in a traffic lane taken or the parking; along a->b, forward is the right side)
@@ -176,7 +179,7 @@ function load() {
       const g = s.geom[k];
       for (let j = 0; j < g.length; j += 2) { x += g[j]; y += g[j + 1]; pts.push([x / 1e5, y / 1e5]); }
       pts.push([s.nodes[2 * E.b[k]] / 1e5, s.nodes[2 * E.b[k] + 1] / 1e5]);
-      lines[k] = simplify(pts, 2);
+      lines[k] = pts;
       const seen = new Set();
       for (const [lon, lat] of pts) {
         const key = `${Math.floor(lon / CELL)},${Math.floor(lat / CELL)}`;
@@ -186,6 +189,25 @@ function load() {
         cells.get(key).push(k);
       }
     }
+    // A stub at a junction is part of the street it leads to.
+    const skip = (k) => !lines[k];
+    const J0 = joinStubs(E, skip);
+    for (const [k, [o, end, same, mid]] of J0.into) {
+      const own = same ? lines[k] : lines[k].slice().reverse();
+      lines[o] = end ? [...lines[o], ...own.slice(1)] : [...own, ...lines[o].slice(1)];
+      deg[mid] = 0;
+      lines[k] = undefined;
+      for (const [lon, lat] of own) {
+        const key = `${Math.floor(lon / CELL)},${Math.floor(lat / CELL)}`;
+        const list = cells.get(key);
+        if (!list) cells.set(key, [o]); else if (!list.includes(o)) list.push(o);
+      }
+    }
+    const whole = { a: E.a, b: E.b, len: E.len };
+    Object.assign(E, { a: J0.a, b: J0.b, len: J0.len });
+    for (let k = 0; k < lines.length; k++) if (lines[k]) lines[k] = simplify(lines[k], 2);
+    const spots = signalsData.edges.map((k, i) => (k >= 0 ? J0.spot(k, signalsData.at[i]) : [k, signalsData.at[i]]));
+    const signals = { ...signalsData, edges: spots.map((x) => x[0]), at: spots.map((x) => x[1]) };
     // Divided roads (Spadina, University): each half is its own one-way edge, or near a junction a one-way piece
     // runs beside the two-way street (a turn lane, a streetcar platform). The side facing the other half is the
     // median: no sidewalk, parking or bike lane there, and the median itself filled in.
@@ -218,7 +240,36 @@ function load() {
     }
     E.medSide = medSide;
     E.medGap = medGap;
-    const J = await junctions(s, E, lines, deg, signalsData, cells);
+    for (const [k, [o,, same]] of [...J0.into].reverse()) {
+      medSide[k] = same ? medSide[o] : [0, 2, 1][medSide[o]];
+      medGap[k] = medGap[o];
+    }
+    curbState.edges = { ...E, ...whole };
+    // A divided road's halves join into one street side by side, and ramps leave and join at the outside lanes: no
+    // junction there, and nothing between the two where they still touch.
+    const noses = [];
+    const at = new Map();
+    for (let k = 0; k < lines.length; k++) if (lines[k] && E.a[k] !== E.b[k]) for (const v of [E.a[k], E.b[k]]) { if (!at.has(v)) at.set(v, []); at.get(v).push(k); }
+    const lineFrom = (k, v) => (E.a[k] === v ? lines[k] : lines[k].slice().reverse());
+    const halfLanes = (k) => { const d = edgeSection(E, k); return Math.max(1, d.f || d.b) * LANE_M / 2; };
+    const joins = joinHalves(E, at, lineFrom, halfLanes, (k) => (E.centre[k] ? CENTRE_M / 2 : 0), KX, 111132);
+    const ramps = joinRamps(E, at, lineFrom, halfLanes, KX, 111132);
+    for (const [v, { halves, long, ramp, main, side }] of [...joins, ...ramps]) {
+      for (const [k, bend] of halves) lines[k] = E.a[k] === v ? bend(lines[k]) : bend(lines[k].slice().reverse()).reverse();
+      if (!long) continue;
+      deg[v] = 2;
+      const two = ramp === undefined ? halves.map(([k]) => k) : [ramp, main];
+      const [p, q] = two.map((k) => lineFrom(k, v));
+      const [half, other] = two.map((k) => section(edgeSection(E, k))[0].w / 2);
+      const L = Math.min(lengthM(p), lengthM(q)) - 1;
+      let m = 4; // (how far on the two roads still touch)
+      while (m < Math.min(L, 60) && Math.hypot(...toM(along(p, m)[0], nearest(q, along(p, m)[0])[0])) < half + other + 1.5) m += 2;
+      m = Math.min(m, L);
+      // (each one's side towards the other: 0 right, 1 left, along its line)
+      const inner = two.map((k) => [k, (ramp !== undefined && (k === main) === side > 0 ? 0 : 1) ^ (E.oneway[k] === 2 ? 1 : 0)]);
+      noses.push({ v, m, inner, ring: [...sub(p, 0, m), ...sub(q, 0, m).reverse(), p[0]] });
+    }
+    const J = await junctions(s, E, lines, deg, signals, cells, noses);
     return { s, E, lines, cells, deg, ...J, trackData, strips: new Map(), motorway: s.classes.indexOf('motorway') };
   });
   return data;
@@ -243,6 +294,21 @@ function along(pts, m) {
   return [pts[pts.length - 1], [1, 0]];
 }
 
+// The shape round some points.
+function hull(pts) {
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const side = (list) => {
+    const h = [];
+    for (const q of list) {
+      while (h.length > 1 && (h.at(-1)[0] - h.at(-2)[0]) * (q[1] - h.at(-2)[1]) - (h.at(-1)[1] - h.at(-2)[1]) * (q[0] - h.at(-2)[0]) <= 0) h.pop();
+      h.push(q);
+    }
+    return h.slice(0, -1);
+  };
+  const r = [...side(p), ...side(p.reverse())];
+  return [...r, r[0]];
+}
+
 // An arc around c (metres) of radius r from angle a0 to a1 the short way, as points.
 function arc(c, r, a0, a1, n = 8) {
   let d = a1 - a0;
@@ -260,12 +326,20 @@ function arc(c, r, a0, a1, n = 8) {
 // street's strips stop at its corner's end on that side (trims), and its markings before a crosswalk.
 // Returns trims (per edge end and side: index 4k + 2·end + side, side 0 right 1 left along a→b), stops (markings, per
 // edge end: 2k + end), shapes [{v, ring, arcs: [{t, pts}], cross: [[p, q]]}] and a cell index of the shapes.
-async function junctions(s, E, lines, deg, signals, cells) {
+async function junctions(s, E, lines, deg, signals, cells, noses) {
   const nE = E.a.length;
   const trims = new Float32Array(4 * nE);
   const stops = new Float32Array(2 * nE);
   const at = new Map();
-  const inside = (k) => E.len[k] < INSIDE_M && (deg[E.a[k]] > 2 || deg[E.b[k]] > 2);
+  const marks = []; // each junction node's signals
+  signals.nodes.forEach((v, i) => {
+    const k = signals.edges[i];
+    if (v >= 0) marks.push([v, signals.cluster[i]]);
+    else if (k >= 0 && signals.at[i] < NEAR_SIGNAL_M) marks.push([E.a[k], signals.cluster[i]]);
+    else if (k >= 0 && E.len[k] - signals.at[i] < NEAR_SIGNAL_M) marks.push([E.b[k], signals.cluster[i]]);
+  });
+  const between = insideOf(E, (v) => deg[v], marks);
+  const inside = (k) => between(k) || (E.len[k] < INSIDE_M && (deg[E.a[k]] > 2 || deg[E.b[k]] > 2));
   for (let k = 0; k < nE; k++) {
     if (!lines[k] || E.a[k] === E.b[k]) continue;
     for (const v of [E.a[k], E.b[k]]) if (deg[v] > 2) { if (!at.has(v)) at.set(v, []); at.get(v).push(k); }
@@ -433,7 +507,8 @@ async function junctions(s, E, lines, deg, signals, cells) {
         cross.push([[lo * n[0] + m * u[0], lo * n[1] + m * u[1]], [hi * n[0] + m * u[0], hi * n[1] + m * u[1]]].map((q) => toLL(q, c)));
       }
     }
-    const sh = { ring: null, arcs: [], cross };
+    // (the middle of a wide one, between its halves, is road)
+    const sh = { ring: vs.length > 2 ? hull(vs.map((v) => nodeRoads.get(v).o)) : null, arcs: [], cross };
     shapes.push(sh);
     file(sh, c);
   }
@@ -454,6 +529,12 @@ async function junctions(s, E, lines, deg, signals, cells) {
   // Each strip pairs with the same kind on the same side, in order outward; one with no partner narrows to nothing.
   const seamCut = new Float32Array(2 * nE); // (per edge end: its strips, road surface too, stop short by this)
   const at2 = new Map();
+  for (const { v, m, inner, ring } of noses) {
+    for (const [k, side] of inner) trims[4 * k + (E.a[k] === v ? 0 : 2) + side] = m;
+    const sh = { ring, arcs: [], cross: [] };
+    shapes.push(sh);
+    file(sh, [s.nodes[2 * v] / 1e5, s.nodes[2 * v + 1] / 1e5]);
+  }
   for (let k = 0; k < nE; k++) {
     if (!lines[k] || E.a[k] === E.b[k]) continue;
     for (const v of [E.a[k], E.b[k]]) if (deg[v] === 2) { if (!at2.has(v)) at2.set(v, []); at2.get(v).push(k); }
@@ -496,32 +577,50 @@ async function junctions(s, E, lines, deg, signals, cells) {
     for (const key of new Set([...ga.keys(), ...gb.keys()])) {
       const la = ga.get(key) ?? [];
       const lb = gb.get(key) ?? [];
-      for (let i = 0; i < Math.max(la.length, lb.length); i++) {
-        const a = la[i] ?? { ...lb[i], w: 0 };
-        const b = lb[i] ?? { ...la[i], w: 0 };
-        pairs.push([a.t, a.o, a.w, b.o, b.w]);
-      }
+      for (let i = 0; i < Math.max(la.length, lb.length); i++) pairs.push([la[i], lb[i]]);
     }
-    const sh = { ring: null, arcs: [], cross: [], seam: { path: [...sub(into, L1 - T1, L1), ...sub(out, 0, T2).slice(1)], pairs } };
+    // (one with no partner ends against its neighbour towards the middle, wherever that goes)
+    const ends = (p, to) => {
+      const side = Math.sign(p.o);
+      let by = null;
+      for (const x of pairs) {
+        if (!x[0] || !x[1] || x[0].t === 'asphalt') continue;
+        const [own, far] = to ? x : [x[1], x[0]];
+        if (own.o * side > 0 && own.o * side < p.o * side && (!by || own.o * side > by[0])) by = [own.o * side, far.o + (side * far.w) / 2];
+      }
+      return { ...p, w: 0, o: by ? by[1] : p.o };
+    };
+    const both = pairs.map(([a, b]) => { const [x, y] = [a ?? ends(b, false), b ?? ends(a, true)]; return [x.t, x.o, x.w, y.o, y.w]; });
+    const sh = { ring: null, arcs: [], cross: [], seam: { path: [...sub(into, L1 - T1, L1), ...sub(out, 0, T2).slice(1)], pairs: both } };
     shapes.push(sh);
     file(sh, [s.nodes[2 * v] / 1e5, s.nodes[2 * v + 1] / 1e5]);
   }
-  return { trims, stops, seamCut, shapes, shapeCells };
+  return { trims, stops, seamCut, shapes, shapeCells, inside };
 }
 
 // A seam drawn as short slices along its path, each strip's offset and width eased from one layout to the other.
 function seamSlices(seam) {
   const out = [];
   const L = lengthM(seam.path);
-  const n = Math.max(2, Math.ceil(L / 1.5));
-  for (let i = 0; i < n; i++) {
-    const g = sub(seam.path, (i * L) / n, ((i + 1) * L) / n);
-    if (g.length < 2) continue;
-    const f = (i + 0.5) / n;
-    const e = f * f * (3 - 2 * f);
-    for (const [t, oa, wa, ob, wb] of seam.pairs) {
-      const w = wa + (wb - wa) * e;
-      if (w > 0.05) out.push([t, g, oa + (ob - oa) * e, w]);
+  const n = Math.max(4, Math.ceil(L));
+  const at = [];
+  for (let i = 0; i <= n; i++) {
+    const m = (i * L) / n;
+    const [p] = along(seam.path, m);
+    const d = toM(along(seam.path, Math.min(L, m + 2))[0], along(seam.path, Math.max(0, m - 2))[0]); // (its bends eased)
+    const l = Math.hypot(d[0], d[1]) || 1;
+    at.push([p, [d[1] / l, -d[0] / l]]);
+  }
+  const ease = (f) => f * f * (3 - 2 * f);
+  for (const [t, oa, wa, ob, wb] of seam.pairs) {
+    const pts = at.map(([p, r], i) => { const o = oa + (ob - oa) * ease(i / n); return toLL([r[0] * o, r[1] * o], p); });
+    if (Math.abs(wa - wb) < 0.05) { out.push([t, pts, 0, wa]); continue; }
+    for (let i = 0; i < n; i++) {
+      const w = wa + (wb - wa) * ease((i + 0.5) / n);
+      if (w < 0.05) continue;
+      const [p, q] = [pts[i], pts[i + 1]]; // (each a little into the next: no gaps round a bend)
+      const over = i < n - 1 ? 0.3 : 0;
+      out.push([t, [p, [q[0] + (q[0] - p[0]) * over, q[1] + (q[1] - p[1]) * over]], 0, w]);
     }
   }
   return out;
@@ -767,10 +866,13 @@ function collect(lists) {
 
 // The lanes of the streets in view, drawn again after a move past what is drawn, or when your streets change.
 const AHEAD_M = 250; // drawn this far past the view, so short moves draw nothing
+let decksShown = []; // the elevated track drawn: [{pts [lon, lat], off, half (metres), up (its storey)}]: it hides the cars under it
+export const decksOver = () => decksShown;
 let drawn = null; // {map, data, own, cells} drawn now
 export async function drawLanes(map) {
   if (map.getZoom() < LANES_MIN_Z) {
     drawn = null;
+    decksShown = [];
     if (pending !== 'empty') { map.getSource('lanes')?.setData(EMPTY); pending = 'empty'; }
     return;
   }
@@ -778,7 +880,7 @@ export async function drawLanes(map) {
   const D = await from;
   if (from !== data) return; // (your streets changed meanwhile: drawn again by that)
   if (D.T?.decks !== trackDecks) D.T = Object.assign(trackIndex(D.trackData, trackDecks.get()), { decks: trackDecks });
-  const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, T, strips, motorway } = D;
+  const { E, lines, cells, deg, trims, stops, seamCut, shapeCells, inside, T, strips, motorway } = D;
   if (handed !== map) { setTrackLines(map, T.covered); handed = map; }
   if (map.getZoom() < LANES_MIN_Z) return; // (moved out while they loaded)
   if (drawn?.map === map && drawn.data === data && drawn.own === own && drawn.T === T && drawn.three === three && cellsInView(map, 0).every((c) => drawn.cells.has(c))) return;
@@ -787,7 +889,7 @@ export async function drawLanes(map) {
   const shapes = new Set();
   const tracks = new Set();
   for (const key of drawn.cells) {
-    for (const k of cells.get(key) ?? []) ks.add(k);
+    for (const k of cells.get(key) ?? []) if (lines[k]) ks.add(k);
     for (const sh of shapeCells.get(key) ?? []) shapes.add(sh);
     for (const i of T.cells.get(key) ?? []) tracks.add(i);
   }
@@ -866,15 +968,13 @@ export async function drawLanes(map) {
     features = [];
     all.push(features);
     strips.set(k, features);
-    const a = E.a[k];
-    const bb = E.b[k];
     const sa = seamCut[2 * k];
     const sb = seamCut[2 * k + 1];
     add(lines[k], edgeSection(E, k), [Math.max(trims[4 * k], sa), Math.max(trims[4 * k + 2], sb), Math.max(trims[4 * k + 1], sa),
       Math.max(trims[4 * k + 3], sb), Math.max(stops[2 * k], trims[4 * k], trims[4 * k + 1], sa),
       Math.max(stops[2 * k + 1], trims[4 * k + 2], trims[4 * k + 3], sb), sa, sb],
-    E.len[k] < INSIDE_M && (deg[a] > 2 || deg[bb] > 2));
-    if (E.len[k] >= INSIDE_M) paint(k, Math.max(stops[2 * k], sa) + 4, E.len[k] - Math.max(stops[2 * k + 1], sb) - 4);
+    inside(k));
+    if (E.len[k] >= INSIDE_M && !inside(k)) paint(k, Math.max(stops[2 * k], sa) + 4, E.len[k] - Math.max(stops[2 * k + 1], sb) - 4);
   }
   for (const sh of shapes) {
     if (sh.features) { all.push(sh.features); continue; }
@@ -886,6 +986,7 @@ export async function drawLanes(map) {
     for (const x of sh.arcs) line(x.t, x.pts, 0, x.w);
     for (const c of sh.cross) line('cross', c, 0, CROSS_M);
   }
+  decksShown = [...tracks].map((i) => T.items[i]).filter((it) => it.up && !it.ramp).map((it) => ({ pts: it.pts, off: it.platform * 2.95, half: it.platform ? 2.1 : 3.1, up: it.up }));
   features = [];
   all.push(features);
   for (const i of tracks) {
@@ -917,6 +1018,12 @@ export async function drawLanes(map) {
 // too, if they changed.
 // Parking along the curbs, as your open plans leave it (parkingsupply.js): {nodes, edges, curb0, curb, skip}.
 export const curbs = () => load().then(() => curbState);
+// Where traffic stops at each street's ends, as drawn (short of the crosswalk): metres back from the junction, per edge
+// end (2k at its node a, 2k + 1 at b).
+export const stopLines = () => load().then(({ E, stops }) => ({ a: E.a, b: E.b, stops }));
+// The streetcar platforms in the street: each one's points, [lon, lat].
+export const streetcarPlatforms = () => load().then(({ trackData }) => trackData.platforms.filter((p) => p.kind === 0)
+  .map((p) => Array.from({ length: p.c.length / 2 }, (_, i) => [p.c[2 * i] / 1e5, p.c[2 * i + 1] / 1e5])));
 
 export function setStreetChanges(map, list) {
   if (JSON.stringify(list) === JSON.stringify(changes)) return;

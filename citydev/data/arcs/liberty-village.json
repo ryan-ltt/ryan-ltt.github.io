@@ -8,16 +8,16 @@
   },
   "home": "village",
   "cast": { "ward": "Spadina-Fort York", "place": "Liberty Village", "employer": "Head of people, Northbeam Software" },
-  "trigger": { "yearMin": 1, "crowding": { "lines": ["504", "501"], "leftBehind": 10000 } },
+  "trigger": { "yearMin": 1 },
   "first": "crush",
   "steps": {
     "crush": {
-      "title": "Crush loads",
+      "title": "The slow King car",
       "contracts": [
-        { "family": "relief", "line": "504", "issuer": "community", "title": "Crush loads on the 504 King",
-          "target": "round(now * 0.5, 100)" },
-        { "family": "relief", "line": "501", "issuer": "community", "title": "Crush loads on the 501 Queen",
-          "target": "round(now * 0.5, 100)" }
+        { "family": "transitway", "line": "504", "from": { "name": "Liberty Village", "at": [-79.42126, 43.64017] }, "to": { "name": "Yonge", "at": [-79.37789, 43.64905] },
+          "issuer": "community", "title": "A faster 504 King", "target": "round(now * 0.9, 0.5)" },
+        { "family": "transitway", "line": "501", "from": { "name": "Strachan", "at": [-79.41319, 43.64533] }, "to": { "name": "Yonge", "at": [-79.37939, 43.65275] },
+          "issuer": "community", "title": "A faster 501 Queen", "target": "round(now * 0.9, 0.5)" }
       ],
       "next": { "strong": "station", "met": "station", "poor": "press" }
     },
@@ -25,8 +25,8 @@
       "title": "In the papers",
       "standing": { "community": -5 },
       "contracts": [
-        { "family": "relief", "line": "504", "issuer": "city", "mandate": true, "pay": 0.5, "deadline": 4,
-          "title": "Council motion: fix the King streetcar", "target": "round(now * 0.7, 100)" }
+        { "family": "transitway", "line": "504", "from": { "name": "Liberty Village", "at": [-79.42126, 43.64017] }, "to": { "name": "Yonge", "at": [-79.37789, 43.64905] },
+          "issuer": "city", "mandate": true, "pay": 0.5, "deadline": 4, "title": "Council motion: speed up the King streetcar", "target": "round(now * 0.93, 0.5)" }
       ],
       "next": { "strong": "station", "met": "station", "poor": "station" }
     },
@@ -47,10 +47,10 @@
   "finale": { "landmark": "Liberty Village", "site": { "lon": -79.4205, "lat": 43.6382 }, "skyline": "Liberty Village Centre", "standing": { "community": 15 }, "strongStanding": { "community": 25 },
     "opens": ["etobicoke-lakeshore"] },
   "messages": {
-    "start": { "who": "chair", "text": "Twenty thousand people a day watch full King and Queen cars sail past. We'd like to be on one." },
-    "crush.strong": { "who": "chair", "text": "I got a seat on the 504 this morning. A seat! Don't tell anyone." },
-    "crush.met": { "who": "chair", "text": "Still tight, but the cars stop for us now. Thank you." },
-    "crush.poor": { "who": "councillor", "text": "The residents' association has found a reporter. I'd fix the King car before Thursday's paper." },
+    "start": { "who": "chair", "text": "I jogged downtown beside the King car last night. I stopped for a coffee and still won." },
+    "crush.strong": { "who": "chair", "text": "Yonge Street before my coffee went cold. Who are you and what did you do with the 504?" },
+    "crush.met": { "who": "chair", "text": "The lights turn green when the streetcar comes. We just stood there and watched. Thank you." },
+    "crush.poor": { "who": "councillor", "text": "The residents' association is racing the King car again, with a reporter this time. I'd speed it up before Thursday's paper." },
     "press.start": { "who": "councillor", "text": "Council has voted. The King streetcar is now officially your problem." },
     "station.start": { "who": "executive", "text": "Our people live in Liberty Village and work at King and Bay. Get them there in half an hour and we'll pay for it." },
     "station.strong": { "who": "executive", "text": "Recruiting got easier the week the trains did. Coincidence? We think not." },

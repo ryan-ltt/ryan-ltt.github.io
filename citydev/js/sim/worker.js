@@ -60,20 +60,23 @@
 //                flagged, and the path rows of new services to add to the GPU texture)
 //               {type: 'traffic', period, kind, ratios}  (each period: how much slower than free flow each
 //                simulated street is expected to be, 0..255 = 1×..6×, in the order of `trafficEdges` in `ready`)
+//               {type: 'cars', ways (carflows.js carWays, when the streets are new), vph, slow}  (once asked for with
+//                {type: 'cars'}, then each period: cars an hour and slowdown on each way, for the cars drawn, map/cars.js)
 
 import { buildPopulation, CATEGORIES, K, ROLES } from './population.js';
 import { planDay, planDaySteps } from './trips.js';
 import { accessJob, accessJobSteps } from './access.js';
 import { demolish, develop, makeGrowth, underLot } from './growth.js';
-import { applyGrades, applyPriority, busStretchMinutes, carPriority, freeAt, roadSignals, signalDelays } from './transit.js';
-import { laneFree, laneState } from './buslanes.js';
+import { applyGrades, applyPriority, busStretchMinutes, calledNow, carPriority, lineRunMinutes, freeAt, phaseOf, roadSignals, signalDelays } from './transit.js';
+import { inForce, laneFree, laneState } from './buslanes.js';
 import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, ownWay, roadFwd, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, nameStations, setPlayerLines, setWalkDetours, stopsNear, Trains, walkMetres, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { buildWalkGraph, decodeDetours, FAR_M, walkDetourJob } from './walk.js';
 import { chooseTrip, destCost, KNOBS, linkShare, MODES, setBikeParks, setBikeShare, setHubStops, setLots, setParking, setUpTravel, transitFrom } from './travel.js';
-import { applyWorks, bikeJob, buildRoads, decodeSlowdown, edgeRatios, enterArcs, Flows, freightFlows, inRing, laneArcs, packFlows, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, skimRoads, stretchMinutes,
+import { applyWorks, arcFlows, bikeJob, buildRoads, decodeSlowdown, edgeRatios, enterArcs, Flows, freightFlows, inRing, laneArcs, packFlows, PERIODS, periodOf, remapTimes, roadFigures, roadsKey, skimJob, skimRoads, stretchMinutes,
   tollArcs, trucksPer, worstStretches, unpackFlows } from './roads.js';
 import { CLEARED, edgeCoords, withPlayerStreets } from './playerstreets.js';
+import { carWays } from './carflows.js';
 import { outerAt, TrackSides } from '../map/tracksides.js';
 import { mulberry32 } from './rng.js';
 import { buildBusGraph, withOutside, placeName, refit, roadAlong, routeStops, routeThrough, streetPath, turnaround, waypointMetres } from './busroutes.js';
@@ -472,9 +475,10 @@ function runJob(j, deadline, now = false) {
 }
 
 async function boot() {
-  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside, track, streetTrack, footpaths, walk] = await Promise.all(
+  const [zones, buildings, gateways, rail, streets, bikeshare, signals, outside, track, streetTrack, footpaths, walk, pace] = await Promise.all(
     ['zones.json', 'buildings.json', 'gateways.json', 'rail.json', 'streets.json', 'bikeshare.json', 'signals.json', 'outside.json',
-      'track.json', 'streettrack.json', 'paths.json', 'walk.json'].map(data));
+      'track.json', 'streettrack.json', 'paths.json', 'walk.json', 'pace.json'].map(data));
+  paceData = pace;
   pathsData = footpaths;
   sideTrack = streetTrack;
   markStreetLegs(rail, track);
@@ -513,7 +517,7 @@ async function boot() {
   } else console.warn('traffic.json missing or built for another street graph: roads start at free flow');
   restoreRoads();
   // Streetcars and buses run at the congested road speed of the streets they use.
-  net.streets = { len: busStreets.edges.len, kmh: busStreets.edges.kmh, a: busStreets.edges.a, b: busStreets.edges.b };
+  net.streets = streetsOf(busStreets);
   net.signals = signalPlan(busStreets, signals, city.kx, city.ky);
   applyGrades(net.signals, busStreets, playerStreets.filter((s) => s.type === 'grade'));
   applyPriority(net.signals, busStreets, playerStreets.filter((s) => s.type === 'priority'));
@@ -724,7 +728,7 @@ function transitRatio(kind, period, mode) {
       if (laneFree(lanes, k, false, bus, kind, period)) B[k] = 1;
     }
   }
-  const r = { epoch, F, B };
+  const r = { epoch, F, B, period };
   transitCache.set(key, r);
   return r;
 }
@@ -788,10 +792,15 @@ function markStreetLegs(rail, track) {
 // are sent again on every change).
 const streetCache = new Map();
 const turnCache = new Map();
+const START_M = 40; // a bus route starts this far along its first street: its buses wait there, clear of the junction it starts at
 function withStreets(defs) {
   for (const def of defs) {
     // A bus route's turnarounds: from the end of each direction round to the first stop of the other.
     if (def.mode === 'bus' && def.services.length === 2 && busGraph) {
+      for (const { stops, road } of def.services) {
+        const m = Math.min(START_M, stops[1][1] / 2);
+        if (stops[0][1] < m) { stops[0] = [stops[0][0], m]; if (road) road.stopAt[0] = m; }
+      }
       def.services.forEach((sv, i) => {
         const other = def.services[1 - i];
         const key = JSON.stringify([sv.path.at(-1), sv.road?.edges?.at(-1), other.path.slice(0, 2), other.road?.edges?.[0], other.stops[0]]);
@@ -847,6 +856,33 @@ function setSkimmer(port) {
   };
 }
 
+// The share of an hour cars wait behind streetcars' open doors beside a middle lane of yours, with no lane to go round
+// in: Map way -> share. For a kind of day and road period, by the streetcars that stop on each block.
+const DOORS_SEC = 24; // a stop, and pulling away
+function doorHolds(kind, period) {
+  if (!lanes?.mid.some((x) => x > 1)) return null;
+  const { from, to } = PERIODS[period];
+  const out = new Map();
+  net.services.forEach((sv, v) => {
+    if (!sv.road || sv.retired || net.lines[sv.line].mode !== 'streetcar') return;
+    let tph = 0;
+    for (let h = from; h < to; h++) { const hw = headway(net, v, kind, h % 24); if (hw !== Infinity) tph += 60 / hw / (to - from); }
+    if (!tph) return;
+    const { edges, ends, stopAt } = sv.road;
+    const fwd = roadFwd(net, sv.road);
+    sv.dirs.forEach((_, d) => {
+      for (const m of stopAt) { // (the block it stands on, short of its stop)
+        const at = d ? m + 5 : m - 5;
+        const i = ends.findIndex((x) => x > at);
+        if (i < 0) continue;
+        const w = 2 * edges[i] + ((fwd[i] === 1) === (d === 0) ? 0 : 1);
+        if (lanes.mid[w] > 1 && inForce(lanes.hrs[w], kind, period)) out.set(w, Math.min(0.5, (out.get(w) ?? 0) + (tph * DOORS_SEC) / 3600));
+      }
+    });
+  });
+  return out;
+}
+
 // here: run in this worker (it is wanted at once).
 function startRoadJob(occ, here = false) {
   if (!learned.has(occ.key)) setLearned(occ.key, roads.t0.slice());
@@ -854,7 +890,7 @@ function startRoadJob(occ, here = false) {
   const was = learnedFrom.get(occ.key);
   const from = was?.start === occ.start ? was.times : learned.get(occ.key);
   const last = lastFlows.get(occ.key) ?? null;
-  const lane = laneArcs(roads, lanes, occ.kind, occ.period);
+  const lane = laneArcs(roads, lanes, occ.kind, occ.period, doorHolds(occ.kind, occ.period));
   const tolls = tollArcs(roads, areas, occ.kind, occ.period);
   const per = trucksPer(occ.kind, occ.period);
   roadJob = job(skimJob(roads, from, last, occ.period, lane, tolls, freight && { flows: freight, per }), roads.Z + 1, { occ, from });
@@ -886,7 +922,7 @@ function finishRoadJob(now) {
 // The day's driving for Statistics, a period at a time (each period's figures as its job finds them, before it runs:
 // the night's are in by 19:00), sent with the day's trips.
 const roadDays = new Map(); // day -> {vkm, vh, vh0, lost: Map name -> [vehicle-hours, worst slowdown], pm}
-let watched = []; // stretches traffic relief and transit priority contracts are judged on ('trafficWatch'): [{id, ways, bus}]
+let watched = []; // stretches traffic relief and transit priority contracts are judged on ('trafficWatch'): [{id, ways, bus}], or a line between two stops: {id, line, from, to}
 function noteRoads(occ, result) {
   const day = Math.floor(occ.start / DAY_MIN);
   const f = roadFigures(roads, result.ratio, result.volume);
@@ -901,7 +937,7 @@ function noteRoads(occ, result) {
     const r1 = (x) => Math.round(x * 10) / 10;
     const stretches = worstStretches(roads, result.ratio, result.volume).map((s) => ({ ...s, bus: busStretchMinutes(net, rr, s.ways).map(r1) }));
     d.pm = { stretches,
-      watch: Object.fromEntries(watched.map((w) => [w.id, r1(w.bus ? busStretchMinutes(net, rr, w.ways)[0] : stretchMinutes(roads, result.ratio, w.ways)[0])])) };
+      watch: Object.fromEntries(watched.map((w) => [w.id, r1(w.line ? lineRunMinutes(net, w.line, w.from, w.to, 'weekday', 3) ?? 0 : w.bus ? busStretchMinutes(net, rr, w.ways)[0] : stretchMinutes(roads, result.ratio, w.ways)[0])])) };
   }
   d.vkm += f.vkm;
   d.vh += f.vh;
@@ -1130,11 +1166,23 @@ function startBikeJob() {
   bikeDeadline = minute + BIKE_DEADLINE_MIN;
 }
 
+// What the vehicles on streets go by: each street edge's length, limit, ends and pace (data pace.json: {bus, rail: {percent:
+// [edges]}}; pipeline/pace.mjs).
+let paceData = null;
+function streetsOf({ edges, origin }) {
+  const pace = {};
+  for (const [mode, list] of Object.entries(paceData ?? {})) {
+    const of = new Map(Object.entries(list).flatMap(([pct, ks]) => ks.map((k) => [k, pct / 100])));
+    pace[mode] = Float32Array.from(edges.len, (_, k) => of.get(origin?.[k] ?? k) ?? 1);
+  }
+  return { len: edges.len, kmh: edges.kmh, a: edges.a, b: edges.b, pace };
+}
+
 function rebuildStreets() {
   useWalkStreets();
   const full = withPlayerStreets(withOutside(streetsData, outsideData), playerStreets);
   busGraph = buildBusGraph(full, city.kx, city.ky);
-  net.streets = { len: full.edges.len, kmh: full.edges.kmh, a: full.edges.a, b: full.edges.b };
+  net.streets = streetsOf(full);
   net.signals = signalPlan(full, signalsData, city.kx, city.ky);
   applyGrades(net.signals, full, playerStreets.filter((s) => s.type === 'grade'));
   applyPriority(net.signals, full, playerStreets.filter((s) => s.type === 'priority'));
@@ -1159,11 +1207,30 @@ function rebuildStreets() {
   finishRoadJob(true);
   useRoadJob();
   postMessage({ type: 'trafficEdges', edges: roads.simEdges, playerFrom: full.playerFrom ?? full.edges.a.length, playerGeom: playerGeom(full) });
-  postTraffic();
+  postTraffic(true);
   postTransitWays();
 }
 
-function postTraffic() {
+// The cars on the map (map/cars.js), once it has asked for them: the streets they drive, and each period what is on them.
+let carsWanted = false;
+let carArcs = null; // of each way sent, its arc
+let carLights = null; // and its light (cluster × 2 + green, −1 none), as mapLights for the lights drawn
+let mapLights = null;
+function postCars(streetsToo) {
+  if (!carsWanted || !roads) return;
+  let ways;
+  if (streetsToo) {
+    const { arc, greens, ...rest } = carWays(roads, bikeStreets, lanes, net.signals, (lon, lat) => [(mercX(lon) - AX) * M_MERC, (mercY(lat) - AY) * M_MERC]);
+    carArcs = arc;
+    carLights = greens;
+    ways = rest;
+  }
+  const vph = arcFlows(roads, travel.ratio, occurrence.period, laneArcs(roads, lanes, occurrence.kind, occurrence.period, doorHolds(occurrence.kind, occurrence.period)));
+  postMessage({ type: 'cars', ways, vph: Float32Array.from(carArcs, (a) => vph[a]), slow: Float32Array.from(carArcs, (a) => travel.ratio[a]) });
+}
+
+function postTraffic(streetsToo = false) {
+  postCars(streetsToo);
   postMessage({ type: 'traffic', period: PERIODS[occurrence.period].label, kind: occurrence.kind,
     ratios: edgeRatios(roads, travel.ratio) });
 }
@@ -1641,7 +1708,7 @@ function frame() {
   // offsets at from and to (keeping to the sidewalk or bike lane)]: drawn moving
   // between the two over that part of the frame and not at all outside it, so whatever they did within the frame
   // shows when it happened (a walk finished at the door or the platform, someone getting on as the vehicle pulls
-  // in, off as it stops, a trip begun). Drivers and their passengers are not drawn (SPEC §5.7: traffic shows as
+  // in, off as it stops, a trip begun). Drivers and their passengers are not among them (SPEC §5.7: traffic shows as
   // the road overlay).
   const W = later - from;
   const frac = (t) => (W > 0 ? Math.min(1, Math.max(0, (t - from) / W)) : 0);
@@ -1766,6 +1833,7 @@ function frame() {
   const tfade = new Uint8Array(T).fill(255);
   const tid = new Uint32Array(T); // each one's number (Trains.ids)
   const tdir = new Uint8Array(T); // which way it runs along its path (0 out, 1 back)
+  const trest = new Uint8Array(T); // waiting at the end of its line
   let riding = 0;
   leaving.forEach((g, j) => {
     const o = VEHICLE_FLOATS * (L + j);
@@ -1812,6 +1880,7 @@ function frame() {
     if (s0 || s1) tpos[o + 3] = (Math.round(s0 * 1000) + 2048) * 4096 + Math.round(s1 * 1000) + 2048;
     Object.assign(tr, { drawnM: mEnd, drawnV: run.v, drawnD: run.d });
     tdir[i] = run.d;
+    trest[i] = tr.t0 > later ? 1 : 0;
     tlate[i] = tr.live && tr.t0 !== Infinity && tr.late > LATE_MIN ? 1 : 0;
     const line = net.services[tr.v].line;
     tline[i] = line;
@@ -1822,9 +1891,9 @@ function frame() {
   const calls = stopCalls(later);
   postMessage({
     type: 'frame', minute, span, frameMs, travelling: (moving.length + waiting + riding) * K, onTransit: (waiting + riding) * K,
-    people: { n, pos, modes }, trains: { n: T, running: L, pos: tpos, lines: tline, loads: tload, late: tlate, fade: tfade, ids: tid, dirs: tdir }, calls,
-    from, later,
-  }, [pos.buffer, modes.buffer, tpos.buffer, tline.buffer, tload.buffer, tlate.buffer, tfade.buffer, tid.buffer, tdir.buffer, calls.buffer]);
+    people: { n, pos, modes }, trains: { n: T, running: L, pos: tpos, lines: tline, loads: tload, late: tlate, fade: tfade, ids: tid, dirs: tdir, rest: trest }, calls,
+    from, later, called: net.signals?.calls?.size ? { lights: calledNow(net.signals, mapLights ?? [], from), ways: calledNow(net.signals, carLights ?? [], from) } : null,
+  }, [pos.buffer, modes.buffer, tpos.buffer, tline.buffer, tload.buffer, tlate.buffer, tfade.buffer, tid.buffer, tdir.buffer, trest.buffer, calls.buffer]);
 }
 
 // A vehicle's panel: its line and where it is headed, what it is doing now (moving to a stop, at one, leaving its
@@ -2091,6 +2160,7 @@ function signalsForMap(P) {
   const { E, N, kx, ky } = P;
   const pos = [];
   const timing = [];
+  const lights = [];
   const geo = [];
   const LOST = 4;
   const adj = new Map();
@@ -2119,6 +2189,7 @@ function signalsForMap(P) {
     pos.push(mercX(cx / kx) - AX, mercY(cy / ky) - AY, ux, -uy); // (Mercator y runs south)
     timing.push(P.C[c], ph ? P.off[c] + P.gMaj[c] + LOST : P.off[c], ph ? P.gMin[c] : P.gMaj[c], 0);
     geo.push(along, side);
+    lights.push(2 * c + ph);
   };
   // A junction's signals are often mapped on each road into it, each its own cluster: drawn once, each road's light
   // timed by the cluster on that road (the one its traffic waits for), else the first.
@@ -2132,8 +2203,12 @@ function signalsForMap(P) {
     }
     return group;
   };
-  const onEdge = new Map(); // edge -> cluster signalled on it
-  for (const [k, list] of P.edgeSig) for (const [, c] of list) if (!onEdge.has(k)) onEdge.set(k, c);
+  // The cluster signalled on edge k at its end v (the other end may have its own).
+  const onEdge = (k, v) => {
+    let best = [60, undefined];
+    for (const [at, c] of P.edgeSig.get(k) ?? []) { const m = E.a[k] === v ? at : E.len[k] - at; if (m < best[0]) best = [m, c]; }
+    return best[1];
+  };
   const drawn = new Set();
   for (let c = 0; c < n; c++) {
     if (bare(c)) continue;
@@ -2160,7 +2235,7 @@ function signalsForMap(P) {
         if (group.includes(o)) continue;
         const [ox, oy] = xy(o);
         const d = Math.hypot(ox - pts[gi][0], oy - pts[gi][1]) || 1;
-        pieces.push({ k, p: pts[gi], u: [(ox - pts[gi][0]) / d, (oy - pts[gi][1]) / d] });
+        pieces.push({ k, v: g, p: pts[gi], u: [(ox - pts[gi][0]) / d, (oy - pts[gi][1]) / d] });
         radius = Math.max(radius, Math.hypot(pts[gi][0] - cx, pts[gi][1] - cy) + half(k));
       }
     });
@@ -2182,14 +2257,14 @@ function signalsForMap(P) {
       let side = 0; // (to the left looking out: the right of the traffic coming in)
       for (const p of leg) side = Math.max(side, (p.p[0] - cx + 15 * p.u[0]) * -uy + (p.p[1] - cy + 15 * p.u[1]) * ux + half(p.k));
       const k = leg[0].k;
-      const own = leg.map((p) => onEdge.get(p.k)).find((x) => x !== undefined);
+      const own = leg.map((p) => onEdge(p.k, p.v)).find((x) => x !== undefined);
       const cl = own ?? c;
       if (leg.every((p) => freeAt(P, cl, p.k))) continue; // (a road over or under the junction: no light)
-      const turn = ((((Math.atan2(uy, ux) - P.majB[cl]) % Math.PI) + Math.PI) % Math.PI);
-      const ph = P.ped[cl] || (P.majName[cl] && E.name[k] === P.majName[cl]) || Math.min(turn, Math.PI - turn) < Math.PI / 4 ? 0 : 1; // (as phaseOf)
+      const ph = phaseOf(P, cl, k);
       put(cx, cy, ux, uy, Math.min(30, Math.max(6, radius + 2)), side + 0.5, ph, cl);
     }
   }
+  mapLights = lights;
   return { n: timing.length / 4, pos: Float32Array.from(pos), timing: Float32Array.from(timing), geo: Float32Array.from(geo) };
 }
 
@@ -2434,6 +2509,7 @@ onmessage = (e) => {
     if (roads) applyWorks(roads, works, city.kx, city.ky);
   }
   if (m.type === 'view') view = m;
+  if (m.type === 'cars' && !carsWanted) { carsWanted = true; postCars(true); }
   // A fare policy: from the next midnight, or at once before the game starts (`now`).
   if (m.type === 'fares') {
     const p = normalizeFares(m.policy);
