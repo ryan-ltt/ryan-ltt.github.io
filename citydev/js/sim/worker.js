@@ -69,7 +69,7 @@ import { accessJob, accessJobSteps } from './access.js';
 import { demolish, develop, makeGrowth, underLot } from './growth.js';
 import { applyGrades, applyPriority, busStretchMinutes, calledNow, carPriority, lineRunMinutes, freeAt, phaseOf, roadSignals, signalDelays } from './transit.js';
 import { inForce, laneFree, laneState } from './buslanes.js';
-import { attachRoads, buildNetwork, computePaths, headway, LATE_MIN, ownWay, roadFwd, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
+import { attachRoads, buildNetwork, cityLegMin, computePaths, headway, LATE_MIN, ownWay, roadFwd, signalPlan, kindOf, pathJob, pathJobSteps, pathSearch, zoneTransitJob, pointAt, roadRunMinutes, SERVICE_PERIODS,
   servicePeriodOf, nameStations, setPlayerLines, setWalkDetours, stopsNear, Trains, walkMetres, walkWeights, WALK_M_PER_MIN, WEIGHT } from './transit.js';
 import { buildWalkGraph, decodeDetours, FAR_M, walkDetourJob } from './walk.js';
 import { chooseTrip, destCost, KNOBS, linkShare, MODES, setBikeParks, setBikeShare, setHubStops, setLots, setParking, setUpTravel, transitFrom } from './travel.js';
@@ -709,7 +709,7 @@ function roadRatio(kind, period) {
 }
 
 // The slowdown each way along each street edge for buses (mode 'bus') or streetcars and LRT in a kind of day and road
-// period: the roads' (roadRatio), except where a bus lane in force frees them (1). {epoch, F, B}, or null before
+// period: the roads' (roadRatio), except where a bus lane in force frees them (1). {epoch, F, B, own (by way, 1 where rails have the lane)}, or null before
 // anything is known and with no lanes.
 function transitRatio(kind, period, mode) {
   const bus = mode === 'bus';
@@ -722,13 +722,14 @@ function transitRatio(kind, period, mode) {
   const n = busGraph.streets.edges.a.length;
   const F = rr ? Float32Array.from(rr.F) : new Float32Array(n).fill(1);
   const B = rr ? Float32Array.from(rr.B) : new Float32Array(n).fill(1);
+  const own = bus ? null : new Uint8Array(2 * n);
   if (lanes?.n) {
     for (let k = 0; k < Math.min(n, lanes.only.length); k++) {
-      if (laneFree(lanes, k, true, bus, kind, period)) F[k] = 1;
-      if (laneFree(lanes, k, false, bus, kind, period)) B[k] = 1;
+      if (laneFree(lanes, k, true, bus, kind, period)) { F[k] = 1; if (own) own[2 * k] = 1; }
+      if (laneFree(lanes, k, false, bus, kind, period)) { B[k] = 1; if (own) own[2 * k + 1] = 1; }
     }
   }
-  const r = { epoch, F, B, period };
+  const r = { epoch, F, B, own, period };
   transitCache.set(key, r);
   return r;
 }
@@ -772,7 +773,7 @@ function matchStreets(pts, at, street = null) {
 }
 
 // Lines 5 and 6 (and any city LRT with track): which legs are at street level, from the track's grades: a leg all
-// of whose track is 'surface' (outbound order, as sv.street; sim/transit.js addLine).
+// of whose track is 'surface' (outbound order, as sv.street; sim/transit.js addLine), and the other legs' minutes.
 function markStreetLegs(rail, track) {
   for (const l of rail.lines) {
     if (l.mode !== 'lrt' || !track.lines[l.id]) continue;
@@ -783,6 +784,7 @@ function markStreetLegs(rail, track) {
         const over = grades.filter(([g0, g1]) => g1 > a && g0 < b);
         return over.length > 0 && over.every((g) => g[2] === 'surface');
       });
+      sv.legMin = sv.stops.slice(1).map(([, b], k) => cityLegMin(l.mode, grades, sv.stops[k][1], b));
     }
   }
 }

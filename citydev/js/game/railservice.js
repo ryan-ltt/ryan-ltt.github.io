@@ -12,7 +12,7 @@
 
 import { store } from './store.js';
 import { RAIL_MODES } from './railplan.js';
-import { LAYOVER_MIN, MODE, PADDING, SERVICE_PERIODS } from '../sim/transit.js';
+import { cityLegMin, LAYOVER_MIN, MODE, PADDING, SERVICE_PERIODS } from '../sim/transit.js';
 
 const KEY = 'citydev.railservice.v1';
 export const KINDS = ['weekday', 'saturday', 'sunday'];
@@ -189,7 +189,6 @@ export function cityLine(line, arr, st, exts = []) {
   const built = asBuiltTrack(arr, st) ?? [];
   const og = (arr ?? []).flatMap((s) => s.grades);
   const ng = built.flatMap((s) => s.grades);
-  const cruise = MODE[line.mode].cruiseKmh;
   let stops = sv.stops.filter(([id]) => !st?.closed.includes(id)).map(([id, m]) => [id, m]);
   const stopDefs = [];
   for (const a of openAdded(st)) {
@@ -200,7 +199,7 @@ export function cityLine(line, arr, st, exts = []) {
   const legMin = [];
   for (let k = 1; k < stops.length; k++) {
     const [a, b] = [stops[k - 1][1], stops[k][1]];
-    const base = ((b - a) / 1000 / cruise) * 60;
+    const base = cityLegMin(line.mode, og, a, b);
     const den = weighted(og, a, b, line.mode);
     legMin.push(den > 0 ? (base * weighted(ng, a, b, mode)) / den : base);
   }

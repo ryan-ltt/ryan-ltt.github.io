@@ -53,8 +53,9 @@ import { zoneDetour } from './walk.js';
 export const MODE = {
   subway: { cruiseKmh: 40, dwellMin: 0.5, accessM: 1200, label: 'train', rampMin: 0.35, topKmh: 80, lengthM: 145, gapM: 7, berths: 1, passes: false, tracks: 2 },
   // LRT legs at street level (Line 5 east of Laird, Line 6) run on their street's signals, in their own lanes: see
-  // street in addLine. Other legs keep cruiseKmh or the line's given leg times.
-  lrt: { cruiseKmh: 28, dwellMin: 0.4, accessM: 1000, label: 'train', rampMin: 0.3, topKmh: 80, road: { maxKmh: 60, accelMin: 0.25, cruise: 0.85 },
+  // street in addLine. Other legs keep cruiseKmh or the line's given leg times; offStreetKmh: the city's LRT track in
+  // tunnels and on bridges (Line 5's tunnel as the TTC schedules it: 30 km/h with its stops), see cityLegMin.
+  lrt: { cruiseKmh: 28, offStreetKmh: 39, dwellMin: 0.4, accessM: 1000, label: 'train', rampMin: 0.3, topKmh: 80, road: { maxKmh: 60, accelMin: 0.25, cruise: 0.85 },
     lengthM: 64, gapM: 4, berths: 1, passes: false, tracks: 2 },
   // Streetcars and buses on streets run at the congested road speed (see profileOf) when their streets are known;
   // cruiseKmh is the fallback.
@@ -66,6 +67,12 @@ export const MODE = {
 };
 // Metres of the vehicles the city's lines came with (rail.json); others bring theirs (vehicle.lengthM).
 const LENGTHS = { TR6: 138, T1_6: 138, TR4: 92, LFLRV: 60, LRV48: 48, TTC_LFSC: 30, TTC_BUS: 12, GO_T8: 226, GO_T10: 278, GO_T12: 330, UP_TRAIN: 78 };
+// Minutes a city line's track takes between a and b metres along it, as it was built (grades: [[m0, m1, grade]]).
+export function cityLegMin(mode, grades, a, b) {
+  const { cruiseKmh, offStreetKmh } = MODE[mode];
+  const off = !offStreetKmh ? 0 : grades.reduce((t, [x, y, g]) => t + (g === 'surface' ? 0 : Math.max(0, Math.min(y, b) - Math.max(x, a))), 0);
+  return ((off / (offStreetKmh ?? cruiseKmh) + (b - a - off) / cruiseKmh) * 60) / 1000;
+}
 /** A vehicle's length, metres (v: {code, lengthM}). */
 export const lengthOf = (v, mode) => v.lengthM ?? LENGTHS[v.code] ?? MODE[mode].lengthM - MODE[mode].gapM;
 // The road or track one of a line's vehicles takes up, with the gap left to the one ahead.
@@ -461,7 +468,8 @@ export function roadFwd(net, road) {
 }
 
 // The slowdown on a road's edge i for a vehicle going along the road (back: the other way): rr is net.transitRatio's
-// {F, B} (per street edge, each way, 1 where a bus lane frees it), or null for free flow.
+// {F, B, own} (per street edge, each way, 1 where a bus lane frees it; own: by way, 1 where a streetcar has its own lane), or
+// null for free flow.
 function edgeRatio(rr, road, i, back) {
   if (!rr) return 1;
   return slowed(rawRatio(rr, road, i, back), rr.period);
@@ -469,20 +477,24 @@ function edgeRatio(rr, road, i, back) {
 const slowed = (raw, period) => (1 + QUEUE.share * (raw - 1)) / (raw > 1.0005 ? FRICTION[period] ?? 1 : 1);
 // The pace a street's buses or streetcars keep (of `cruise`), as its routes' timetables have it (data pace.json).
 const paceOn = (net, mode, e) => (mode === 'bus' ? net.streets.pace?.bus : net.streets.pace?.rail)?.[e] ?? 1;
+// How fast they go along street edge e between the lights with no traffic, km/h. own: on rails in a lane of their own, where the
+// street's speed limit isn't theirs (user's rule, 2026-12-30).
+function runKmh(net, mode, e, own) {
+  const { maxKmh, cruise } = MODE[mode].road;
+  return Math.min(maxKmh, own ? maxKmh * cruise : (net.streets.kmh[e] || DEFAULT_KMH) * cruise) * paceOn(net, mode, e);
+}
+const ownLane = (rr, road, i, back) => rr?.own?.[2 * road.edges[i] + ((road.fwd[i] === 1) !== back ? 0 : 1)] === 1;
 const rawRatio = (rr, road, i, back) => ((road.fwd[i] === 1) !== back ? rr.F : rr.B)[road.edges[i]];
 
 // Minutes to the end of each of a road's edges for a vehicle of `mode` going along it (back: the other way; minutes
-// still counted from the road's start). rr: see edgeRatio.
-function roadClock(net, road, mode, rr, back = false) {
-  const { kmh } = net.streets;
-  const { maxKmh: max, cruise } = MODE[mode].road;
+// still counted from the road's start). rr: see edgeRatio. own: its line has its own tracks all the way.
+function roadClock(net, road, mode, rr, back = false, own = false) {
   const T = new Float64Array(road.edges.length);
   roadFwd(net, road);
   let t = 0;
   let prev = 0;
   for (let i = 0; i < road.edges.length; i++) {
-    const e = road.edges[i];
-    const v = Math.min(max, (kmh[e] || DEFAULT_KMH) * cruise) * paceOn(net, mode, e);
+    const v = runKmh(net, mode, road.edges[i], own || ownLane(rr, road, i, back));
     t += ((road.ends[i] - prev) / 1000 / v) * 60 * edgeRatio(rr, road, i, back);
     prev = road.ends[i];
     T[i] = t;
@@ -521,8 +533,9 @@ function roadTimes(net, sv, dir, rr) {
   const mode = net.lines[sv.line].mode;
   const m = MODE[mode];
   const back = dir.roadAt.length > 1 && dir.roadAt[0] > dir.roadAt[dir.roadAt.length - 1];
-  const T = roadClock(net, sv.road, mode, rr, back);
-  const cum = waitsAlong(net, sv.road, mode, rr, back, ownWay(net.lines[sv.line]) ? TURN_SEC : 0);
+  const own = ownWay(net.lines[sv.line]);
+  const T = roadClock(net, sv.road, mode, rr, back, own);
+  const cum = waitsAlong(net, sv.road, mode, rr, back, own ? TURN_SEC : 0);
   const arrive = [0];
   const depart = [0];
   for (let k = 1; k < dir.stops.length; k++) {
@@ -1018,15 +1031,14 @@ export function applyPriority(P, streets, priority) {
 // Minutes a bus takes along a stretch of road (ways: city edge × 2 + 1 going against a->b, in order) at a period's
 // transit slowdowns (rr: the worker's transitRatio, null for empty roads), with the signals' average waits. [now, on empty roads].
 export function busStretchMinutes(net, rr, ways) {
-  const { len, kmh, a, b } = net.streets;
+  const { len, a, b } = net.streets;
   const P = net.signals;
-  const { maxKmh: max, cruise } = MODE.bus.road;
   let now = 0;
   let free = 0;
   for (const w of ways) {
     const k = w >> 1;
     const fwd = (w & 1) === 0;
-    const run = (len[k] / 1000 / (Math.min(max, (kmh[k] || DEFAULT_KMH) * cruise) * paceOn(net, 'bus', k))) * 60;
+    const run = (len[k] / 1000 / runKmh(net, 'bus', k, false)) * 60;
     const slow = rr ? (fwd ? rr.F : rr.B)[k] : 1;
     let sig = 0;
     let queued = 0;
@@ -1181,11 +1193,9 @@ export function roadSignals(net, road) {
   return sig;
 }
 
-// Minutes driving a road from metres a to b (a < b), going along it (back: the other way). rr: see edgeRatio.
-function driveMin(net, road, mode, rr, a, b, back = false) {
-  const { kmh } = net.streets;
+// Minutes driving a road from metres a to b (a < b), going along it (back: the other way). rr, own: see roadClock.
+function driveMin(net, road, mode, rr, a, b, back = false, own = false) {
   roadFwd(net, road);
-  const { maxKmh: max, cruise } = MODE[mode].road;
   const { edges, ends } = road;
   let lo = 0;
   let hi = ends.length - 1;
@@ -1194,9 +1204,8 @@ function driveMin(net, road, mode, rr, a, b, back = false) {
   for (let i = lo; i < edges.length; i++) {
     const s = i ? ends[i - 1] : 0;
     if (s >= b) break;
-    const e = edges[i];
     const over = Math.min(b, ends[i]) - Math.max(a, s);
-    if (over > 0) t += (over / 1000 / (Math.min(max, (kmh[e] || DEFAULT_KMH) * cruise) * paceOn(net, mode, e))) * 60 * edgeRatio(rr, road, i, back);
+    if (over > 0) t += (over / 1000 / runKmh(net, mode, edges[i], own || ownLane(rr, road, i, back))) * 60 * edgeRatio(rr, road, i, back);
   }
   return t;
 }
@@ -1503,7 +1512,7 @@ function legModel(net, sv, leg, p0, p1, t, v0, noise, incident, stopEnd, endCap,
     const d = pts[i + 1] - pts[i];
     const ra = roadOfPath(leg, p0 + sgn * pts[i]);
     const rb = roadOfPath(leg, p0 + sgn * pts[i + 1]);
-    const min = driveMin(net, sv.road, line.mode, rr, Math.min(ra, rb), Math.max(ra, rb), leg.r1 < leg.r0) * noise;
+    const min = driveMin(net, sv.road, line.mode, rr, Math.min(ra, rb), Math.max(ra, rb), leg.r1 < leg.r0, ownWay(line)) * noise;
     caps.push(d > 1e-6 && min > 0 ? Math.min(top, d / min) : top);
   }
   const incAt = what.indexOf(-2);

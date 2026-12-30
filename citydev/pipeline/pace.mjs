@@ -23,7 +23,8 @@ const json = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 if (process.argv[2] === 'part') await part(+process.argv[3], +process.argv[4]);
 else await main();
 
-// One part of the day: {routes: {id: {mode, edges, hours: {hour: [km, vehicle minutes, of them standing]}}}}.
+// One part of the day: {routes: {id: {mode, edges, hours: {hour: [km, vehicle minutes, of them standing, of them moving off the
+// street (an LRT's tunnels)]}}}}.
 async function part(h0, h1) {
   globalThis.localStorage = { getItem: () => null, setItem() {} };
   globalThis.self = { location: { href: 'x' } };
@@ -55,11 +56,14 @@ async function part(h0, h1) {
       if (!sv.road || !tr.live || !(tr.t0 < now - 0.05) || tr.k >= tr.arrive.length) continue;
       const r = routes[line.id] ??= { mode: line.mode, edges: new Set(), hours: {} };
       for (const k of sv.road.edges) r.edges.add(k);
-      const h = r.hours[Math.floor(now / 60) % 24] ??= [0, 0, 0];
-      const m = Math.abs(trains.metresAt(tr, now) - trains.metresAt(tr, now - 0.05));
+      const h = r.hours[Math.floor(now / 60) % 24] ??= [0, 0, 0, 0];
+      const at = trains.metresAt(tr, now);
+      const m = Math.abs(at - trains.metresAt(tr, now - 0.05));
       h[0] += m * 20 * 0.06; // (km/h, a sample a vehicle)
       h[1]++;
+      const { fixed, pos } = sv.dirs[tr.d];
       if (m < 0.02) h[2]++;
+      else if (fixed && pos.some((p, k) => k > 0 && (p - at) * (pos[k - 1] - at) <= 0 && fixed[k - 1] >= 0)) h[3]++;
     }
   }
   for (const r of Object.values(routes)) r.edges = [...r.edges];
@@ -78,18 +82,18 @@ async function main() {
   const all = {};
   for (const [h0] of PARTS) {
     for (const [id, r] of Object.entries(json(path.join(TMP, `${h0}.json`)))) {
-      const a = all[id] ??= { mode: r.mode, edges: new Set(), way: 0, time: 0, still: 0, due: 0 };
+      const a = all[id] ??= { mode: r.mode, edges: new Set(), way: 0, time: 0, still: 0, off: 0, due: 0 };
       for (const k of r.edges) a.edges.add(k);
-      for (const [h, [way, time, still]] of Object.entries(r.hours)) {
+      for (const [h, [way, time, still, off]] of Object.entries(r.hours)) {
         const q = ttc[id.replace(/^TTC|^L/, '')]?.[h];
         if (!q) continue;
-        a.way += way; a.time += time; a.still += still;
+        a.way += way; a.time += time; a.still += still; a.off += off;
         a.due += (way * q[1]) / 60 / q[0];
       }
     }
   }
   const kinds = { 'streetcars in traffic': (id, r) => r.mode === 'streetcar' && !['509', '510', '512'].includes(id),
-    'streetcars on their own tracks': (id) => ['509', '510', '512'].includes(id), 'Line 6': (id) => id === 'L6', buses: (_, r) => r.mode === 'bus' };
+    'streetcars on their own tracks': (id) => ['509', '510', '512'].includes(id), 'Line 5': (id) => id === 'L5', 'Line 6': (id) => id === 'L6', buses: (_, r) => r.mode === 'bus' };
   for (const [name, is] of Object.entries(kinds)) {
     const rs = Object.entries(all).filter(([id, r]) => is(id, r)).map(([, r]) => r);
     const sum = (f) => rs.reduce((t, r) => t + r[f], 0);
@@ -102,10 +106,10 @@ async function main() {
   for (const [m, list] of Object.entries(fs.existsSync(file) ? json(file) : {})) for (const [pct, ks] of Object.entries(list)) for (const k of ks) pace[m].set(k, pct / 100);
   const sums = { bus: new Map(), rail: new Map() };
   for (const [id, r] of Object.entries(all)) {
-    if (r.time < 40 || id === 'L5') continue; // (Line 5 is mostly tunnel)
+    if (r.time < 40) continue;
     const m = r.mode === 'bus' ? 'bus' : 'rail';
-    const moving = r.time - r.still;
-    const change = Math.min(1.6, Math.max(0.6, moving / Math.max(0.4 * moving, r.due - r.still)));
+    const moving = r.time - r.still - r.off;
+    const change = Math.min(1.6, Math.max(0.6, moving / Math.max(0.4 * moving, r.due - r.still - r.off)));
     for (const k of r.edges) {
       const s = sums[m].get(k) ?? [0, 0];
       sums[m].set(k, [s[0] + r.way * Math.log((pace[m].get(k) ?? 1) * change), s[1] + r.way]);
