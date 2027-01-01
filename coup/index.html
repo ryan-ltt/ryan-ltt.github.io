@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>coup</title>
+	<script src="/theme.js"></script>
+	<link rel="stylesheet" href="coup.css">
+</head>
+<body>
+	<header>
+		<h1>coup</h1>
+		<nav class="nav-buttons">
+			<a href="/" class="button">home</a>
+			<a href="/projects/" class="button">projects</a>
+			<button class="button" id="themeToggle" onclick="toggleTheme()" title="toggle dark mode" aria-label="toggle dark mode">◑</button>
+		</nav>
+	</header>
+
+	<main>
+		<div id="app"></div>
+
+		<details class="rules">
+			<summary>rules and cards</summary>
+			<table>
+				<tr><th>card</th><th>on your turn</th><th>blocks</th></tr>
+				<tr><td>J duke</td><td>tax: +3 coins</td><td>foreign aid</td></tr>
+				<tr><td>A assassin</td><td>pay 3: a player loses a card</td><td>-</td></tr>
+				<tr><td>K captain</td><td>steal 2 coins from a player</td><td>stealing</td></tr>
+				<tr><td>10 ambassador</td><td>draw 2 cards, put 2 back</td><td>stealing</td></tr>
+				<tr><td>Q contessa</td><td>-</td><td>assassination</td></tr>
+				<tr><td>no card needed</td><td>income: +1, foreign aid: +2, coup: pay 7, a player loses a card</td><td>-</td></tr>
+			</table>
+			<ul>
+				<li>three of each card, two each to start, and the rest are the deck.</li>
+				<li>you may claim any card, whether or not you hold it. anyone may challenge a claim.</li>
+				<li>caught bluffing: you lose a card and the claim fails. telling the truth: the challenger loses a card and you swap yours for a fresh one.</li>
+				<li>anyone can block foreign aid. only the target can block a steal or an assassination. blocks can be challenged too.</li>
+				<li>a blocked assassination still costs 3. a coup cannot be blocked or challenged.</li>
+				<li>with 10 or more coins you must coup.</li>
+				<li>with two players, whoever goes first starts with 1 coin instead of 2.</li>
+			</ul>
+		</details>
+	</main>
+
+	<script type="module" src="js/transport.js"></script>
+	<script src="js/game.js"></script>
+	<script src="js/bot.js"></script>
+	<script src="js/room.js"></script>
+	<script src="js/view.js"></script>
+	<script src="js/main.js"></script>
+</body>
+</html>

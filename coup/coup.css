@@ -1,0 +1,425 @@
+/* The site's look: lightblue paper, Monaco, 2px black borders, hover inverts. */
+
+*
+{
+	box-sizing: border-box;
+}
+body
+{
+	background-color: lightblue;
+	margin: 0;
+	font-family: Monaco, monospace;
+	line-height: 1.5;
+	color: black;
+}
+header, main
+{
+	max-width: 1000px;
+	margin: 0 auto;
+	padding: 20px;
+}
+header
+{
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	justify-content: space-between;
+	align-items: center;
+}
+main
+{
+	padding-top: 0;
+}
+h1
+{
+	margin: 0;
+	font-size: 32px;
+}
+h2
+{
+	margin: 0 0 10px;
+	font-size: 20px;
+}
+h3
+{
+	margin: 0 0 5px;
+	font-size: 14px;
+}
+.nav-buttons, .btn-row
+{
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+.button, .btn
+{
+	padding: 10px 16px;
+	background-color: white;
+	border: 2px solid black;
+	color: black;
+	text-decoration: none;
+	font: 14px Monaco, monospace;
+	cursor: pointer;
+}
+.btn small
+{
+	display: block;
+	font-size: 12px;
+	opacity: 0.7;
+}
+.btn--hot
+{
+	background-color: #ffe08a;
+}
+.btn--ghost
+{
+	background: none;
+	border-color: transparent;
+	text-decoration: underline;
+}
+.button:hover, .btn:hover:not(:disabled)
+{
+	background-color: black;
+	color: white;
+}
+.btn:disabled
+{
+	opacity: 0.4;
+	cursor: default;
+}
+:focus-visible
+{
+	outline: 3px solid #0066cc;
+	outline-offset: 2px;
+}
+.panel, .foe, .centre, .me, .log, .rules
+{
+	background-color: white;
+	border: 2px solid black;
+	padding: 15px;
+}
+.panel
+{
+	max-width: 520px;
+}
+.panel > *
+{
+	margin: 0 0 15px;
+}
+.hint
+{
+	margin: 5px 0 10px;
+	font-size: 13px;
+	color: #444444;
+	overflow-wrap: anywhere;
+}
+.notice
+{
+	margin: 10px 0;
+	font-size: 14px;
+	color: #a01818;
+}
+label
+{
+	display: block;
+	font-size: 14px;
+}
+input
+{
+	display: block;
+	width: 100%;
+	padding: 10px;
+	border: 2px solid black;
+	font: 16px Monaco, monospace;
+}
+.code
+{
+	font-size: 34px;
+	letter-spacing: 6px;
+}
+.seats
+{
+	padding-left: 20px;
+}
+
+/* -------------------------------------------------------------------- table */
+
+.foes
+{
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+	gap: 10px;
+}
+.foe
+{
+	padding: 10px;
+}
+.foe.is-turn
+{
+	background-color: #fff3cc;
+}
+.foe.is-out
+{
+	opacity: 0.6;
+}
+.foe-head
+{
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 0 10px;
+	margin-bottom: 8px;
+	font-size: 14px;
+}
+.tag
+{
+	margin: 6px 0 0;
+	font-size: 12px;
+}
+.centre
+{
+	margin: 10px 0;
+	min-height: 130px;
+}
+.centre.is-mine
+{
+	box-shadow: inset 0 0 0 4px #ffe08a;
+}
+.bottom
+{
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 10px;
+	margin-bottom: 10px;
+}
+.log ol
+{
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	max-height: 190px;
+	overflow-y: auto;
+	font-size: 13px;
+}
+.log li
+{
+	padding: 3px 0;
+	border-bottom: 1px solid #dddddd;
+}
+.log li:first-child
+{
+	font-weight: bold;
+}
+
+/* -------------------------------------------------------------------- chips */
+
+.coins
+{
+	display: flex;
+	align-items: flex-end;
+	gap: 8px 5px;
+	flex-wrap: wrap;
+	min-height: 44px;
+	margin-bottom: 10px;
+}
+.stack
+{
+	display: flex;
+	flex-direction: column-reverse;
+}
+/* A chip seen edge-on: red with cream stripes. */
+.chip
+{
+	width: 32px;
+	height: 9px;
+	margin-top: -1px;
+	border: 1px solid black;
+	border-radius: 3px;
+	background: linear-gradient(90deg,
+		#c0282d 0 4px, #fff6e0 4px 9px, #c0282d 9px 12px,
+		#fff6e0 12px 18px, #c0282d 18px 21px, #fff6e0 21px 26px, #c0282d 26px);
+}
+/* The top one shows its face. */
+.chip:last-child
+{
+	position: relative;
+}
+.chip:last-child::before
+{
+	content: '';
+	position: absolute;
+	left: -1px;
+	top: -5px;
+	width: 32px;
+	height: 9px;
+	border: 1px solid black;
+	border-radius: 50%;
+	background: radial-gradient(ellipse, #fff6e0 0 35%, #c0282d 38%);
+}
+.coin-count
+{
+	margin-left: 4px;
+	font-size: 13px;
+	line-height: 1;
+	white-space: nowrap;
+}
+
+/* -------------------------------------------------------------------- cards */
+
+.cards
+{
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.card
+{
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	width: 62px;
+	height: 88px;
+	padding: 0;
+	background-color: white;
+	border: 2px solid black;
+	border-radius: 6px;
+	color: black;
+	font: 12px Monaco, monospace;
+}
+.card--red
+{
+	color: #b81c1c;
+}
+.card--back
+{
+	background: repeating-linear-gradient(45deg, #24476b 0 5px, #3a6a99 5px 10px);
+	box-shadow: inset 0 0 0 3px white;
+}
+.card--lost
+{
+	background-color: #cccccc;
+	opacity: 0.65;
+	transform: rotate(-5deg);
+}
+.card-rank
+{
+	position: absolute;
+	top: 3px;
+	left: 5px;
+	line-height: 1.1;
+	text-align: center;
+	font-weight: bold;
+}
+.card-suit
+{
+	font-size: 26px;
+	line-height: 1;
+}
+.card-role
+{
+	position: absolute;
+	bottom: 3px;
+	font-size: 8px;
+}
+.cards--big .card
+{
+	width: 100px;
+	height: 142px;
+	font-size: 18px;
+}
+.cards--big .card-suit
+{
+	font-size: 44px;
+}
+.cards--big .card-role
+{
+	bottom: 6px;
+	font-size: 12px;
+}
+.card--pick
+{
+	cursor: pointer;
+}
+.card--pick:hover
+{
+	transform: translateY(-5px);
+}
+.card--pick, .card.is-on
+{
+	box-shadow: 0 0 0 3px #ffe08a;
+}
+.card.is-on
+{
+	box-shadow: 0 0 0 4px #0066cc;
+}
+
+/* -------------------------------------------------------------------- rules */
+
+.rules
+{
+	margin-top: 20px;
+	font-size: 14px;
+}
+.rules summary
+{
+	cursor: pointer;
+	font-weight: bold;
+}
+.rules table
+{
+	width: 100%;
+	margin-top: 10px;
+	border-collapse: collapse;
+}
+.rules th, .rules td
+{
+	padding: 6px;
+	border: 1px solid black;
+	text-align: left;
+	vertical-align: top;
+}
+
+@media (max-width: 650px)
+{
+	header, main
+	{
+		padding-left: 10px;
+		padding-right: 10px;
+	}
+	.foes
+	{
+		grid-template-columns: 1fr 1fr;
+	}
+	.bottom
+	{
+		grid-template-columns: 1fr;
+	}
+}
+
+/* -------------------------------------------------------------------- dark */
+
+/* Same palette as the rest of the site. Cards stay light, a little dimmed. */
+html.dark { color-scheme: dark; }
+html.dark body { background-color: #0e1824; color: #eaf2f5; }
+html.dark .panel, html.dark .foe, html.dark .centre, html.dark .me, html.dark .log, html.dark .rules
+{
+	background-color: #1e2a38;
+	border-color: #2c3e50;
+}
+html.dark .foe.is-turn { background-color: #3a3520; border-color: #ffe08a; }
+html.dark .button, html.dark .btn { background-color: #1e2a38; border-color: #50677d; color: #eaf2f5; }
+html.dark .btn--hot { background-color: #ffe08a; border-color: #ffe08a; color: black; }
+html.dark .btn--ghost { background: none; border-color: transparent; }
+html.dark .button:hover, html.dark .btn:hover:not(:disabled) { background-color: #eaf2f5; color: #0e1824; }
+html.dark input { background-color: #0e1824; border-color: #50677d; color: #eaf2f5; }
+html.dark .hint { color: #b4c6d0; }
+html.dark .notice { color: #ff9d9d; }
+html.dark .log li { border-bottom-color: #2c3e50; }
+html.dark .rules th, html.dark .rules td { border-color: #50677d; }
+html.dark :focus-visible { outline-color: #6aadff; }
+html.dark .card { background-color: #eee9dd; }
+html.dark .card--back { background-color: transparent; }
+html.dark .card--lost { background-color: #a9a9a4; }
+html.dark .card.is-on { box-shadow: 0 0 0 4px #6aadff; }
