@@ -200,7 +200,7 @@ function autoplay(room) {
 	await until('views', function () { return ann.state().view && ben.state().view; });
 
 	const late = guest('late', 'tab3');
-	await until('late notice', function () { return /already going/.test(late.state().notice); });
+	await until('late notice', function () { return /already started/.test(late.state().notice); });
 	assert.strictEqual(late.state().view, null);
 
 	const seat = ann.state().seat;                                    // a guest refreshes
@@ -212,7 +212,7 @@ function autoplay(room) {
 	const cards = JSON.stringify(ann.state().view.players[seat].cards); // the host refreshes
 	const saved = JSON.parse(disk);
 	host.leave();
-	await until('host lost', function () { return /lost the host/.test(ann.state().notice); });
+	await until('host lost', function () { return /host disconnected/.test(ann.state().notice); });
 	host = FD.host(hostOpts(saved));
 	await until('host back', function () { return ann.state().notice === '' && ben.state().notice === ''; });
 	assert.strictEqual(JSON.stringify(ann.state().view.players[seat].cards), cards);

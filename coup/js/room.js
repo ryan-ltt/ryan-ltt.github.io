@@ -10,7 +10,7 @@
 	'use strict';
 	const FD = globalThis.FD = globalThis.FD || {};
 	const MAX = 6;
-	const BOT_NAMES = ['mabel', 'otis', 'pearl', 'rufus', 'sylvie'];
+	const BOT_NAMES = ['bot 1', 'bot 2', 'bot 3', 'bot 4', 'bot 5'];
 	const AWAY_MS = 10000;      // long enough for a refresh to come back
 	const HELLO_MS = 3000;
 
@@ -80,7 +80,7 @@
 				if (game || seats.length >= MAX) {
 					return net.send('state', {
 						key: opts.key, seat: null,
-						notice: game ? 'a game is already going - you will be seated when it ends' : 'the table is full'
+						notice: game ? "they already started, you'll get in next game" : 'the room is full'
 					}, peer);
 				}
 				seats.push({ name: unique(cleanName(msg.name)), isBot: false });
@@ -229,7 +229,7 @@
 		net.onPeerLeave(function (peer) {
 			if (peer !== hostPeer) return;
 			hostPeer = null;
-			notice = 'lost the host - waiting for them to come back';
+			notice = "the host disconnected. if they don't come back the game is over";
 			opts.onChange();
 		});
 

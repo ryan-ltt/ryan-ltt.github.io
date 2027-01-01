@@ -49,22 +49,29 @@
 
 	/* One sentence: what is being asked, and of whom. */
 	function situation(v) {
-		const n = function (i) { return i === v.seat ? 'you' : esc(v.players[i].name); };
 		const p = v.pending;
-		const who = v.waiting.map(n).join(', ');
-		if (v.phase === 'over') return v.winner === v.seat ? 'you win!' : n(v.winner) + ' wins';
-		if (v.phase === 'action') return v.turn === v.seat ? 'your turn' : n(v.turn) + ' to play';
+		const mine = function (i) { return i === v.seat; };
+		const n = function (i) { return mine(i) ? 'you' : esc(v.players[i].name); };
+		const asked = v.waiting.indexOf(v.seat) >= 0;
+		const first = v.waiting[0];
+
+		if (v.phase === 'over') return mine(v.winner) ? 'you win!' : n(v.winner) + ' wins';
+		if (v.phase === 'action') return mine(v.turn) ? 'your turn' : n(v.turn) + "'s turn";
+		if (v.phase === 'reveal') return n(first) + ' got challenged on ' + (mine(first) ? 'your ' : 'their ') + p.rank;
+		if (v.phase === 'lose') return n(first) + (mine(first) ? ' have' : ' has') + ' to lose a card';
+		if (v.phase === 'exchange') return mine(first) ? 'pick which cards to keep' : n(first) + ' is picking cards';
+
+		const says = function (i, rank) { return n(i) + (mine(i) ? ' said you have ' : ' says they have ') + FD.an(rank); };
+		if (v.phase === 'challengeBlock') {
+			return says(p.blocker, p.blockRank) + ' and ' + (mine(p.blocker) ? 'blocked' : 'blocks') + (asked ? '. challenge?' : '');
+		}
 		const on = p.target === null ? '' : n(p.target);
-		const what = {
-			aid: 'foreign aid', tax: 'tax with J', coup: 'a coup on ' + on,
-			assassinate: 'assassinating ' + on + ' with A', steal: 'stealing from ' + on + ' with K', exchange: 'exchanging with 10'
+		const what = (mine(p.actor) ? ' want ' : ' wants ') + {
+			aid: 'foreign aid', tax: 'tax', assassinate: 'to assassinate ' + on,
+			steal: 'to steal from ' + on, exchange: 'to swap cards'
 		}[p.type];
-		if (v.phase === 'challenge') return n(p.actor) + ': ' + what + '. any challenge?';
-		if (v.phase === 'block') return n(p.actor) + ': ' + what + '. any block?';
-		if (v.phase === 'challengeBlock') return n(p.blocker) + (p.blocker === v.seat ? ' block' : ' blocks') + ' with ' + claim(p.blockRank) + '. any challenge?';
-		if (v.phase === 'reveal') return who + ' must answer the challenge on ' + claim(p.rank);
-		if (v.phase === 'lose') return who + ' must lose a card';
-		return who + (v.waiting[0] === v.seat ? ' choose' : ' chooses') + ' which cards to keep';
+		if (v.phase === 'challenge') return says(p.actor, A[p.type].claim) + ' and' + what + (asked ? '. challenge?' : '');
+		return n(p.actor) + what + (asked ? '. block?' : '');
 	}
 
 	function prompt(v, ui) {
@@ -73,7 +80,7 @@
 		if (v.waiting.indexOf(v.seat) < 0) {
 			if (v.phase === 'over') return '';
 			const out = !me.cards.some(function (c) { return !c.lost; });
-			return '<p class="hint">' + (out ? 'you are out. ' : '') + 'waiting for ' +
+			return '<p class="hint">' + (out ? "you're out. " : '') + 'waiting for ' +
 				v.waiting.map(function (i) { return esc(v.players[i].name); }).join(', ') + '</p>';
 		}
 		if (v.phase === 'action') {
@@ -85,24 +92,24 @@
 					}).join('') + btn('untarget', '', 'back', 'btn--ghost') + '</div>';
 			}
 			const must = me.coins >= FD.MUST_COUP;
-			return (must ? '<p class="hint">10 or more coins: you have to coup</p>' : '') + '<div class="btn-row">' +
+			return (must ? '<p class="hint">you have 10+ coins so you have to coup</p>' : '') + '<div class="btn-row">' +
 				BUTTONS.map(function (b) {
 					const off = (must && b[0] !== 'coup') || (A[b[0]].cost || 0) > me.coins;
 					return btn('action', b[0], b[1] + '<small>' + b[2] + '</small>', '', off);
 				}).join('') + '</div>';
 		}
 		if (v.phase === 'challenge' || v.phase === 'challengeBlock') {
-			return '<div class="btn-row">' + btn('challenge', '', 'challenge', 'btn--hot') + btn('pass', '', 'let it go') + '</div>';
+			return '<div class="btn-row">' + btn('challenge', '', 'challenge', 'btn--hot') + btn('pass', '', 'pass') + '</div>';
 		}
 		if (v.phase === 'block') {
 			return '<div class="btn-row">' + A[p.type].blocks.map(function (r) {
 				return btn('block', r, 'block with ' + r, 'btn--hot');
-			}).join('') + btn('pass', '', 'allow it') + '</div>';
+			}).join('') + btn('pass', '', 'pass') + '</div>';
 		}
 		if (v.phase === 'reveal') {
-			return '<p class="hint">show ' + claim(p.rank) + ' to win the challenge. any other card is lost.</p>';
+			return '<p class="hint">show your ' + p.rank + ' if you actually have it, otherwise pick a card to lose</p>';
 		}
-		if (v.phase === 'lose') return '<p class="hint">pick a card to turn face up</p>';
+		if (v.phase === 'lose') return '<p class="hint">pick a card to lose</p>';
 		const need = me.cards.filter(function (c) { return !c.lost; }).length;
 		return '<p class="hint">keep ' + need + '</p><div class="btn-row">' +
 			btn('keep', '', 'keep these', 'btn--hot', ui.keep.length !== need) + '</div>';
@@ -137,7 +144,7 @@
 			return '<section class="foe' + (v.turn === i && v.phase !== 'over' ? ' is-turn' : '') + (dead ? ' is-out' : '') + '">' +
 				'<div class="foe-head"><b>' + esc(q.name) + '</b></div>' + coins(q.coins) +
 				'<div class="cards">' + q.cards.map(function (c) { return cardMarkup(c); }).join('') + '</div>' +
-				'<p class="tag">' + (gone ? 'away' : dead ? 'out' : v.waiting.indexOf(i) >= 0 ? 'deciding...' : '&nbsp;') + '</p></section>';
+				'<p class="tag">' + (gone ? 'away' : dead ? 'out' : v.waiting.indexOf(i) >= 0 ? 'thinking...' : '&nbsp;') + '</p></section>';
 		}).join('') + '</div>';
 
 		out += '<section class="centre' + (my ? ' is-mine' : '') + '" aria-live="polite"><h2>' + situation(v) + '</h2>' + prompt(v, ui);
@@ -147,14 +154,14 @@
 			if (v.phase === 'over') {
 				out += '<div class="btn-row">' + btn('again', '', 'play again', 'btn--hot') + btn('lobby', '', 'back to the room') + '</div>';
 			} else if (ui.slow && v.waiting.some(function (i) { return i > 0; })) {
-				out += btn('nudge', '', 'taking ages? let a bot answer for them', 'btn--ghost');
+				out += btn('nudge', '', "they're taking forever, let a bot go", 'btn--ghost');
 			}
-		} else if (v.phase === 'over') out += '<p class="hint">the host can start another</p>';
+		} else if (v.phase === 'over') out += '<p class="hint">waiting for the host to start another one</p>';
 		out += '</section>';
 
 		out += '<div class="bottom"><section class="me"><div class="foe-head"><b>' + esc(me.name) + ' (you)</b></div>' + coins(me.coins) +
 			'<div class="cards cards--big">' + hand(v, ui) + '</div></section>' +
-			'<section class="log"><h3>what happened</h3><ol>' + v.log.slice().reverse().map(function (l) {
+			'<section class="log"><h3>log</h3><ol>' + v.log.slice().reverse().map(function (l) {
 				return '<li>' + esc(l) + '</li>';
 			}).join('') + '</ol></section></div>';
 		return out;
@@ -165,13 +172,13 @@
 		out += btn('copy', '', 'copy invite link') + '<p class="hint">' + esc(link) + '</p>';
 		out += '<h3>players</h3><ul class="seats">' + s.seats.map(function (e, i) {
 			return '<li>' + esc(e.name) + (i === s.seat ? ' (you)' : '') + (i === 0 ? ' - host' : '') +
-				(e.isBot ? ' - bot' : e.here ? '' : ' - away') +
+				(e.here ? '' : ' - away') +
 				(s.role === 'host' && e.isBot ? ' ' + btn('unbot', i, 'remove', 'btn--ghost') : '') + '</li>';
 		}).join('') + '</ul>';
 		if (s.role === 'host') {
 			out += '<div class="btn-row">' + btn('bot', '', 'add a bot', '', s.seats.length >= FD.MAX_SEATS) +
 				btn('start', '', 'start', 'btn--hot', s.seats.length < 2) + '</div>' +
-				'<p class="hint">2 to 6 players. keep this tab open and in front: it runs the game.</p>';
+				'<p class="hint">don\'t close this tab, the game is running on it</p>';
 		} else {
 			out += '<p class="notice">' + esc(s.notice || 'waiting for the host to start') + '</p>';
 		}
@@ -179,7 +186,7 @@
 	}
 
 	function home(ui) {
-		return '<section class="panel"><p>two cards, a few coins, and no obligation to tell the truth. last player with a card left wins.</p>' +
+		return '<section class="panel"><p>bluffing game for 2-6 people. you get two cards and you can lie about what they are. last person with a card left wins</p>' +
 			'<label>your name<input id="name" maxlength="16" autocomplete="off" value="' + esc(ui.name) + '"></label>' +
 			'<label>room code<input id="code" maxlength="6" autocomplete="off" autocapitalize="characters" value="' + esc(ui.code) + '"></label>' +
 			'<div class="btn-row">' + btn('join', '', 'join room', ui.code ? 'btn--hot' : '') +

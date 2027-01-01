@@ -54,7 +54,7 @@
 
 	function ready() {
 		if (FD.open) return true;
-		ui.message = 'could not load the connection code. check your internet and reload.';
+		ui.message = "something didn't load, try refreshing";
 		draw();
 		return false;
 	}
@@ -88,11 +88,11 @@
 		host: function () { if (named()) host(null); },
 		join: function () {
 			if (!named()) return;
-			if (ui.code.length !== 6) { ui.message = 'a room code has 6 characters'; return draw(); }
+			if (ui.code.length !== 6) { ui.message = 'room codes are 6 characters'; return draw(); }
 			join();
 		},
 		leave: function () {
-			if (!confirm(room.state().role === 'host' ? 'leave? this closes the room for everyone.' : 'leave this room?')) return;
+			if (!confirm(room.state().role === 'host' ? 'leave? this ends the game for everyone' : 'leave this room?')) return;
 			room.leave();
 			room = null;
 			ui.code = '';
@@ -130,7 +130,7 @@
 
 	function named() {
 		ui.name = ui.name.trim();
-		ui.message = ui.name ? '' : 'a name first';
+		ui.message = ui.name ? '' : 'you need a name';
 		if (ui.name) put(localStorage, 'fd-name', ui.name);
 		else draw();
 		return !!ui.name;

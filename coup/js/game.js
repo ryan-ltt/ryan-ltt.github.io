@@ -24,7 +24,7 @@
 		exchange: { claim: '10' }
 	};
 
-	function card(rank) { return rank + ' (' + ROLES[rank] + ')'; }
+	function an(rank) { return (rank === 'A' ? 'an ' : 'a ') + rank; }
 
 	function Game(names, options) {
 		if (!names) return;
@@ -91,7 +91,7 @@
 		const no = function (error) { return { ok: false, error: error }; };
 		if (!move || typeof move !== 'object') return no('bad move');
 		if (s.phase === 'over') return no('the game is over');
-		if (move.step !== s.step) return no('too late - the table moved on');
+		if (move.step !== s.step) return no('too late');
 		if (s.waiting.indexOf(seat) < 0) return no('not your call right now');
 
 		const asking = s.phase === 'challenge' || s.phase === 'block' || s.phase === 'challengeBlock';
@@ -114,7 +114,7 @@
 			p.challenger = seat;
 			p.defender = p.onBlock ? p.blocker : p.actor;
 			p.rank = p.onBlock ? p.blockRank : ACTIONS[p.type].claim;
-			this.note(this.name(seat) + ' challenges ' + this.name(p.defender) + "'s " + card(p.rank));
+			this.note(this.name(seat) + ' challenges ' + this.name(p.defender) + "'s " + p.rank);
 			this.ask('reveal', [p.defender]);
 			return { ok: true };
 		}
@@ -123,7 +123,7 @@
 			if (ACTIONS[s.pending.type].blocks.indexOf(move.rank) < 0) return no('that card does not block this');
 			s.pending.blocker = seat;
 			s.pending.blockRank = move.rank;
-			this.note(this.name(seat) + ' blocks, claiming ' + card(move.rank));
+			this.note(this.name(seat) + ' says ' + move.rank + ', blocks');
 			this.ask('challengeBlock', this.others(seat));
 			return { ok: true };
 		}
@@ -149,7 +149,7 @@
 		const me = s.players[seat];
 		const a = Object.prototype.hasOwnProperty.call(ACTIONS, move.type) ? ACTIONS[move.type] : null;
 		if (!a) return no('no such action');
-		if (me.coins >= MUST_COUP && move.type !== 'coup') return no('with 10 or more coins you must coup');
+		if (me.coins >= MUST_COUP && move.type !== 'coup') return no('you have 10+ coins so you have to coup');
 		if (a.cost && me.coins < a.cost) return no('not enough coins');
 		if (a.target && this.others(seat).indexOf(move.target) < 0) return no('pick a player still in the game');
 
@@ -160,13 +160,13 @@
 
 		const on = target === null ? '' : this.name(target);
 		this.note(me.name + {
-			income: ' takes income (+1)',
-			aid: ' asks for foreign aid (+2)',
-			coup: ' pays 7 for a coup against ' + on,
-			tax: ' claims J (duke) to take tax (+3)',
-			assassinate: ' claims A (assassin) and pays 3 to assassinate ' + on,
-			steal: ' claims K (captain) to steal from ' + on,
-			exchange: ' claims 10 (ambassador) to exchange cards'
+			income: ' takes income',
+			aid: ' wants foreign aid',
+			coup: ' coups ' + on,
+			tax: ' says J, takes tax',
+			assassinate: ' says A, tries to assassinate ' + on,
+			steal: ' says K, tries to steal from ' + on,
+			exchange: ' says 10, swaps cards'
 		}[move.type]);
 
 		if (a.claim) this.ask('challenge', this.others(seat));
@@ -181,7 +181,7 @@
 		const c = me.cards[i];
 
 		if (c.r === p.rank) {
-			this.note(me.name + ' shows the ' + card(c.r) + ' and swaps it for a new card');
+			this.note(me.name + ' actually had the ' + c.r);
 			s.deck.push(c);
 			this.shuffle();
 			me.cards[i] = s.deck.pop();
@@ -189,7 +189,7 @@
 			this.startLoss(p.challenger, p.onBlock ? 'blocked' : 'block');
 			return;
 		}
-		this.note(me.name + ' cannot show ' + card(p.rank));
+		this.note(me.name + ' was lying about the ' + p.rank);
 		if (!p.onBlock && ACTIONS[p.type].cost) {
 			me.coins += ACTIONS[p.type].cost;   // the action never happened
 		}
@@ -210,7 +210,6 @@
 		me.drawn = [];
 		pool.forEach(function (c, i) { if (keep.indexOf(i) < 0) s.deck.push(c); });
 		this.shuffle();
-		this.note(me.name + ' returns two cards to the deck');
 		this.endTurn();
 		return { ok: true };
 	};
@@ -235,7 +234,7 @@
 	};
 
 	P.blocked = function () {
-		this.note('the block stands');
+		this.note('blocked');
 		this.endTurn();
 	};
 
@@ -278,7 +277,7 @@
 		const s = this.s;
 		const me = s.players[seat];
 		me.cards[i].lost = true;
-		this.note(me.name + ' loses a ' + card(me.cards[i].r));
+		this.note(me.name + ' loses ' + an(me.cards[i].r));
 		if (!this.live(seat)) {
 			me.coins = 0;
 			this.note(me.name + ' is out');
@@ -322,5 +321,6 @@
 	FD.ACTIONS = ACTIONS;
 	FD.RANKS = RANKS;
 	FD.ROLES = ROLES;
+	FD.an = an;
 	FD.MUST_COUP = MUST_COUP;
 })();
