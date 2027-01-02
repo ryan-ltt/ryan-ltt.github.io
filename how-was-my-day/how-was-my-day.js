@@ -2198,13 +2198,17 @@ CSV.trim().split('\n').slice(1).forEach(line => {
 });
 
 const FONT = "Monaco, 'JetBrains Mono', monospace";
-const COLORS = ['#d32f2f','#e64a19','#f57c00','#fbc02d','#388e3c','#1976d2','#7b1fa2'];
+// same colours and names as the excel sheet
+const COLORS = ['#ff0000','#ff5a00','#ffce00','#ffff00','#cefb02','#3af901','#00b050'];
+const RATING_NAMES = ['worst','bad','meh','avg','good','great','best'];
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
 let mode = 'week';
 let cursor = null;
 
 function isoDate(d) {
-	return d.toISOString().slice(0, 10);
+	// local parts: toISOString is UTC, which is the day before east of london
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function addDays(d, n) {
@@ -2304,11 +2308,13 @@ function render() {
 	const labels = [];
 	const values = [];
 	const colors = [];
+	const starts = [];
 
 	if (mode === 'year') {
 		const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 		for (let m = 0; m < 12; m++) {
 			labels.push(months[m]);
+			starts.push(new Date(start.getFullYear(), m, 1));
 			const vals = [];
 			let d = new Date(start.getFullYear(), m, 1);
 			while (d.getMonth() === m) {
@@ -2324,6 +2330,7 @@ function render() {
 		for (const d of dates) {
 			const key = isoDate(d);
 			const v = data.get(key) ?? null;
+			starts.push(d);
 			if (mode === 'week') {
 				const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 				labels.push(days[d.getDay()]);
@@ -2335,11 +2342,17 @@ function render() {
 		}
 	}
 
-	drawChart(labels, values, colors);
+	chart = { labels, values, colors, starts, active: -1 };
+	hideTip();
+	drawChart();
 	renderStats(values.filter(v => v !== null));
 }
 
-function drawChart(labels, values, colors) {
+// what the chart is showing, plus where each bar landed
+let chart = null;
+
+function drawChart() {
+	const { labels, values, colors, active } = chart;
 	const canvas = document.getElementById('chart');
 	const dpr = window.devicePixelRatio || 1;
 	const W = canvas.parentElement.clientWidth - 44;
@@ -2377,37 +2390,131 @@ function drawChart(labels, values, colors) {
 	const n = labels.length;
 	const barW = Math.max(2, chartW / n - 2);
 	const gap = chartW / n;
+	chart.padL = padL;
+	chart.gap = gap;
+	chart.tops = [];
 
 	for (let i = 0; i < n; i++) {
 		const x = padL + i * gap + gap / 2 - barW / 2;
 		const v = values[i];
 		if (v === null) continue;
-		const barH = ((v - minR) / (maxR - minR)) * chartH;
+		// never flat, so a day rated 1 still shows
+		const barH = Math.max(4, ((v - minR) / (maxR - minR)) * chartH);
 		const y = padT + chartH - barH;
 		ctx.fillStyle = colors[i];
 		ctx.fillRect(x, y, barW, barH);
+		// an edge, since yellow is hard to see on white
+		ctx.strokeStyle = i === active ? (dark ? '#fff' : '#000') : 'rgba(0, 0, 0, 0.35)';
+		ctx.lineWidth = i === active ? 2 : 1;
+		ctx.strokeRect(x, y, barW, barH);
+		chart.tops[i] = y;
 	}
 
 	ctx.fillStyle = dark ? '#cfe0e8' : '#555';
 	ctx.font = '10px ' + FONT;
 	ctx.textAlign = 'center';
-	const step = n <= 31 ? 1 : Math.ceil(n / 12);
+	// skip labels when they'd run together
+	const step = Math.ceil((n > 12 ? 16 : 20) / gap);
 	for (let i = 0; i < n; i += step) {
 		const x = padL + i * gap + gap / 2;
 		ctx.fillText(labels[i], x, H - padB + 14);
 	}
 }
 
+// --- Stats for one bar ---
+
+function monthRatings(y, m) {
+	const out = [];
+	for (const d of datesInRange(new Date(y, m, 1), new Date(y, m + 1, 0))) {
+		const v = data.get(isoDate(d));
+		if (v !== undefined) out.push(v);
+	}
+	return out;
+}
+
+function signed(n, digits) {
+	const s = n.toFixed(digits);
+	return +s > 0 ? '+' + s : +s === 0 ? 'same' : s;
+}
+
+function tipHtml(i) {
+	const d = chart.starts[i], v = chart.values[i];
+	const y = d.getFullYear(), m = d.getMonth();
+	const rows = [];
+	let title, rating;
+
+	if (mode === 'year') {
+		const vals = monthRatings(y, m);
+		const before = monthRatings(y, m - 1);
+		const counts = COLORS.map((_, r) => vals.filter(x => x === r + 1).length);
+		const most = Math.max(...counts);
+		title = `${MONTHS[m]} ${y}`;
+		rating = `${v.toFixed(2)} average`;
+		rows.push(['low / high', `${Math.min(...vals)} / ${Math.max(...vals)}`]);
+		rows.push(['most common', `${counts.flatMap((c, r) => c === most ? [r + 1] : []).join(' & ')} (${most} days)`]);
+		if (before.length) rows.push([`vs ${MONTHS[(m + 11) % 12]}`, signed(v - avg(before), 2)]);
+		rows.push(['days rated', vals.length]);
+	} else {
+		const yesterday = data.get(isoDate(addDays(d, -1)));
+		const prefix = y + '-';
+		let same = 0;
+		for (const [key, r] of data) if (r === v && key.startsWith(prefix)) same++;
+		title = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+		rating = `${v} ${RATING_NAMES[v - 1]}`;
+		if (yesterday !== undefined) rows.push(['vs day before', signed(v - yesterday, 0)]);
+		rows.push([`vs ${MONTHS[m]} average`, signed(v - avg(monthRatings(y, m)), 2)]);
+		rows.push([`${v}s in ${y}`, same]);
+	}
+
+	return `<div class="tip-title">${title}</div>
+		<div class="tip-rating" style="background:${chart.colors[i]}">${rating}</div>
+		${rows.map(([a, b]) => `<div class="tip-row"><span>${a}</span><span>${b}</span></div>`).join('')}`;
+}
+
+const chartCanvas = document.getElementById('chart');
+const chartTip = document.getElementById('chart-tip');
+
+function hideTip() {
+	chartTip.hidden = true;
+	if (chart.active === -1) return;
+	chart.active = -1;
+	drawChart();
+}
+
+// the whole column counts, so thin or short bars are still easy to hit
+function showTip(e) {
+	const i = Math.floor((e.offsetX - chart.padL) / chart.gap);
+	if (chart.values[i] == null) { hideTip(); return; }
+	if (i === chart.active) return;
+	chart.active = i;
+	drawChart();
+	chartTip.innerHTML = tipHtml(i);
+	chartTip.hidden = false;
+	// above the bar, kept inside the chart's sides
+	const half = chartTip.offsetWidth / 2;
+	const x = chartCanvas.offsetLeft + chart.padL + (i + 0.5) * chart.gap;
+	chartTip.style.left = Math.max(half, Math.min(chartTip.parentElement.clientWidth - half, x)) + 'px';
+	chartTip.style.top = chartCanvas.offsetTop + chart.tops[i] - 8 + 'px';
+}
+
+// mouse: hover. touch: tap a bar or slide across them, tap elsewhere to close
+chartCanvas.addEventListener('pointerdown', showTip);
+chartCanvas.addEventListener('pointermove', showTip);
+chartCanvas.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') hideTip(); });
+document.addEventListener('pointerdown', e => { if (e.target !== chartCanvas) hideTip(); });
+
 function renderStats(vals) {
 	if (!vals.length) { document.getElementById('stats').innerHTML = ''; return; }
 	const a = avg(vals).toFixed(2);
-	const mn = Math.min(...vals);
-	const mx = Math.max(...vals);
+	// year view's values are monthly averages
+	const digits = mode === 'year' ? 2 : 0;
+	const mn = Math.min(...vals).toFixed(digits);
+	const mx = Math.max(...vals).toFixed(digits);
 	document.getElementById('stats').innerHTML = `
 		<div class="stat-box"><div class="stat-label">average</div><div class="stat-value">${a}</div></div>
 		<div class="stat-box"><div class="stat-label">low</div><div class="stat-value">${mn}</div></div>
 		<div class="stat-box"><div class="stat-label">high</div><div class="stat-value">${mx}</div></div>
-		<div class="stat-box"><div class="stat-label">days</div><div class="stat-value">${vals.length}</div></div>
+		<div class="stat-box"><div class="stat-label">${mode === 'year' ? 'months' : 'days'}</div><div class="stat-value">${vals.length}</div></div>
 	`;
 }
 
@@ -2434,8 +2541,6 @@ new MutationObserver(render).observe(document.documentElement, { attributeFilter
 document.fonts.load('11px "JetBrains Mono"').then(render);
 
 // --- Calendar table ---
-
-const RATING_NAMES = ['worst','bad','meh','avg','good','great','best'];
 
 function buildCalTable() {
 	const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];

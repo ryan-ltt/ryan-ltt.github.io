@@ -239,9 +239,42 @@ body.table-fullscreen { overflow: hidden; }
 	padding: 20px;
 	box-sizing: border-box;
 	margin-bottom: 20px;
+	position: relative;
 }
+/* stats for the bar under the mouse or finger */
+.chart-tip
+{
+	position: absolute;
+	z-index: 5;
+	transform: translate(-50%, -100%);
+	padding: 8px 12px;
+	background: white;
+	border: 2px solid black;
+	font-size: 12px;
+	line-height: 1.6;
+	white-space: nowrap;
+	pointer-events: none;
+}
+.chart-tip .tip-title { font-weight: bold; }
+.chart-tip .tip-rating
+{
+	display: inline-block;
+	margin: 4px 0;
+	padding: 0 8px;
+	border: 1px solid black;
+	color: black;
+	font-weight: bold;
+}
+.chart-tip .tip-row
+{
+	display: flex;
+	justify-content: space-between;
+	gap: 16px;
+}
+.chart-tip .tip-row span:first-child { opacity: 0.65; }
 canvas
 {
+	touch-action: pan-y;
 	display: block;
 	width: 100%;
 }
@@ -277,7 +310,8 @@ html.dark .tab { background: #1e2a38; border-color: #2c3e50; color: #eaf2f5; }
 html.dark .tab.active,
 html.dark .button.active { background-color: #eaf2f5; color: #0e1824; }
 html.dark .chart-container,
-html.dark .stat-box { background: #1e2a38; border-color: #2c3e50; }
+html.dark .stat-box,
+html.dark .chart-tip { background: #1e2a38; border-color: #2c3e50; }
 html.dark .stat-label { color: #9fb3c0; }
 html.dark .table-mirror-scroll { background: #0e1824; }
 html.dark .table-mirror-scroll::-webkit-scrollbar-track { background: #1e2a38; border-color: #2c3e50; }
