@@ -84,6 +84,58 @@ assert(!g.act(1, { t: 'card', i: 0, step: g.s.step - 1 }).ok);
 assert.strictEqual(new FD.Game(['a', 'b'], { starter: 1 }).s.players[1].coins, 1);
 console.log('rules ok');
 
+/* -------------------------------------------------------- what bots believe */
+
+/* Share of tries in which any of `seats` answers the open question with `t`. */
+function often(g, seats, t) {
+	let n = 0;
+	for (let i = 0; i < 400; i++) {
+		if (seats.some(function (s) { return FD.botMove(g.viewFor(s)).t === t; })) n++;
+	}
+	return n / 400;
+}
+const four = function () { return deal([['J', 'Q'], ['K', 'A'], ['10', 'K'], ['A', 'Q']]); };
+const odds = function (g, seat, rank) { return FD.odds(g.viewFor(1), seat, rank); };
+/* One unchallenged tax from seat 0, then back round to them. */
+const taxRound = function (g) {
+	go(g, 0, act('tax')); [1, 2, 3].forEach(function (s) { go(g, s, PASS); });
+	[1, 2, 3].forEach(function (s) { go(g, s, act('income')); });
+};
+
+g = four();                                                        // J all game, then a J block
+const cold = odds(g, 0, 'J');
+for (let i = 0; i < 2; i++) taxRound(g);
+assert(odds(g, 0, 'J') > cold + 0.2);
+go(g, 0, act('income')); go(g, 1, act('aid')); go(g, 0, { t: 'block', rank: 'J' });
+for (let i = 0; i < 2; i++) g.saw(0, 'claim', 'J');
+assert.strictEqual(often(g, [1, 2, 3], 'challenge'), 0);
+
+g = four();                                                        // proof means a new card
+for (let i = 0; i < 2; i++) taxRound(g);
+const sure = odds(g, 0, 'J');
+go(g, 0, act('tax')); go(g, 1, CH); go(g, 0, { t: 'card', i: 0 }); go(g, 1, { t: 'card', i: 0 });
+assert(odds(g, 0, 'J') < sure - 0.1);
+
+g = four();                                                        // caught lying
+go(g, 0, act('exchange')); go(g, 1, CH); go(g, 0, { t: 'card', i: 1 });
+assert.strictEqual(odds(g, 0, '10'), 0);
+g.saw(0, 'claim', 'J'); assert(odds(g, 0, 'J') > 0.2);
+
+g = four();                                                        // three stories, two cards
+['J', 'A', 'K'].forEach(function (r) { g.saw(0, 'claim', r); });
+assert(odds(g, 0, 'J') < 0.75);
+
+g = deal([['J', 'Q'], ['J', 'J'], ['10', 'K']]);                   // they hold the other two
+go(g, 0, act('income')); go(g, 1, act('income')); go(g, 2, act('tax'));
+g.s.players[0].cards[0].lost = true;
+assert.strictEqual(often(g, [1], 'challenge'), 1);                  // all three accounted for
+
+g = four();                                                        // and a game saved before this
+delete g.s.history;
+assert(FD.botMove(g.viewFor(0)).t === 'action');
+go(g, 0, act('tax')); assert.strictEqual(g.s.history.length, 1);
+console.log('beliefs ok');
+
 /* -------------------------------------------------------------- full games */
 
 function check(g) {

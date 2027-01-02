@@ -42,7 +42,7 @@
 				return { name: name, coins: names.length === 2 && i === starter ? 1 : 2, cards: [], drawn: [] };
 			}),
 			deck: deck, turn: starter, phase: 'action', waiting: [starter],
-			pending: null, after: null, winner: null, step: 1, log: []
+			pending: null, after: null, winner: null, step: 1, log: [], history: []
 		};
 		this.shuffle();
 		this.s.players.forEach(function (p) { p.cards = [deck.pop(), deck.pop()]; });
@@ -68,6 +68,15 @@
 	P.note = function (text) {
 		this.s.log.push(text);
 		if (this.s.log.length > 80) this.s.log.shift();
+	};
+	/* What the whole table has seen each player do, for bots to reason from:
+	 *   claim r   said they hold r        proved r  showed it, then drew a new card
+	 *   lied r    could not show it       lost r    turned it face up
+	 *   swap      exchanged cards         let type  could have blocked type, did not
+	 *   plain     took income or aid instead of claiming anything */
+	P.saw = function (seat, what, which) {
+		if (!this.s.history) this.s.history = [];   // a game saved before this existed
+		this.s.history.push({ seat: seat, what: what, which: which });
 	};
 	P.name = function (seat) { return this.s.players[seat].name; };
 	P.live = function (seat) {
@@ -99,6 +108,7 @@
 		if (move.t === 'action' && s.phase === 'action') return this.declare(seat, move, no);
 
 		if (move.t === 'pass' && asking) {
+			if (s.phase === 'block') this.saw(seat, 'let', s.pending.type);
 			s.waiting = s.waiting.filter(function (i) { return i !== seat; });
 			if (!s.waiting.length) {
 				if (s.phase === 'challenge') this.toBlock();
@@ -123,6 +133,7 @@
 			if (ACTIONS[s.pending.type].blocks.indexOf(move.rank) < 0) return no('that card does not block this');
 			s.pending.blocker = seat;
 			s.pending.blockRank = move.rank;
+			this.saw(seat, 'claim', move.rank);
 			this.note(this.name(seat) + ' says ' + move.rank + ', blocks');
 			this.ask('challengeBlock', this.others(seat));
 			return { ok: true };
@@ -169,6 +180,9 @@
 			exchange: ' says 10, swaps cards'
 		}[move.type]);
 
+		if (a.claim) this.saw(seat, 'claim', a.claim);
+		else if (!a.cost) this.saw(seat, 'plain');
+
 		if (a.claim) this.ask('challenge', this.others(seat));
 		else this.toBlock();
 		return { ok: true };
@@ -182,6 +196,7 @@
 
 		if (c.r === p.rank) {
 			this.note(me.name + ' actually had the ' + c.r);
+			this.saw(seat, 'proved', c.r);
 			s.deck.push(c);
 			this.shuffle();
 			me.cards[i] = s.deck.pop();
@@ -190,6 +205,7 @@
 			return;
 		}
 		this.note(me.name + ' was lying about the ' + p.rank);
+		this.saw(seat, 'lied', p.rank);
 		if (!p.onBlock && ACTIONS[p.type].cost) {
 			me.coins += ACTIONS[p.type].cost;   // the action never happened
 		}
@@ -210,6 +226,7 @@
 		me.drawn = [];
 		pool.forEach(function (c, i) { if (keep.indexOf(i) < 0) s.deck.push(c); });
 		this.shuffle();
+		this.saw(seat, 'swap');
 		this.endTurn();
 		return { ok: true };
 	};
@@ -277,6 +294,7 @@
 		const s = this.s;
 		const me = s.players[seat];
 		me.cards[i].lost = true;
+		this.saw(seat, 'lost', me.cards[i].r);
 		this.note(me.name + ' loses ' + an(me.cards[i].r));
 		if (!this.live(seat)) {
 			me.coins = 0;
@@ -305,7 +323,7 @@
 		const s = this.s;
 		return JSON.parse(JSON.stringify({
 			seat: seat, turn: s.turn, phase: s.phase, waiting: s.waiting, pending: s.pending,
-			winner: s.winner, step: s.step, log: s.log, deck: s.deck.length,
+			winner: s.winner, step: s.step, log: s.log, history: s.history || [], deck: s.deck.length,
 			players: s.players.map(function (p, i) {
 				const open = i === seat || s.phase === 'over';
 				return {

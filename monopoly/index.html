@@ -4,30 +4,25 @@
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>monopoly</title>
+	<script src="/theme.js"></script>
 	<link rel="stylesheet" href="monopoly.css">
 </head>
 <body>
-	<div class="top-left-buttons">
-		<a href="/">
-			<button class="back-buttons">back to homepage</button>
-		</a>
-		<a href="/projects/">
-			<button class="back-buttons">back to projects</button>
-		</a>
-	</div>
-	<div class="top-right-buttons">
-		<div id="mono-speed-control" class="mono-speed-control"></div>
-		<button class="theme-toggle-btn" id="theme-toggle">🌙 dark mode</button>
-	</div>
+	<header>
+		<h1>monopoly</h1>
+		<nav class="nav-buttons">
+			<label class="speed">bots <select id="mono-speed">
+				<option value="1400">slow</option>
+				<option value="650" selected>normal</option>
+				<option value="150">fast</option>
+			</select></label>
+			<a href="/" class="button">home</a>
+			<a href="/projects/" class="button">projects</a>
+			<button class="button" id="themeToggle" onclick="toggleTheme()" title="toggle dark mode" aria-label="toggle dark mode">◑</button>
+		</nav>
+	</header>
 
-	<div class="mono-wrapper">
-		<template id="mono-about-text">
-			A browser clone (original property names, not the trademarked ones) with 3 AI
-			opponents whose strategy was reverse-engineered from ~415,000 simulated games.
-			<a href="strategy.html">Read the strategy writeup</a>.
-		</template>
-		<div id="mono-app"></div>
-	</div>
+	<main id="mono-app"></main>
 
 	<script src="js/board.js"></script>
 	<script src="js/game.js"></script>
@@ -35,34 +30,7 @@
 	<script src="js/human-agent.js"></script>
 	<script src="js/ui.js"></script>
 	<script>
-		const app = document.getElementById('mono-app');
-		const ui = new window.MonopolyUI.MonopolyUI(app);
-		window.__ui = ui;
-
-		(function () {
-			const root = document.documentElement;
-			const toggleBtn = document.getElementById('theme-toggle');
-			const stored = localStorage.getItem('monopoly-theme');
-			function applyTheme(theme) {
-				if (theme === 'dark') {
-					root.setAttribute('data-theme', 'dark');
-					toggleBtn.textContent = '☀️ light mode';
-				} else {
-					root.setAttribute('data-theme', 'light');
-					toggleBtn.textContent = '🌙 dark mode';
-				}
-			}
-			const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-			applyTheme(stored || (prefersDark ? 'dark' : 'light'));
-			toggleBtn.addEventListener('click', () => {
-				const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-				applyTheme(next);
-				localStorage.setItem('monopoly-theme', next);
-				if (window.__ui && typeof window.__ui.refreshDiceTheme === 'function') {
-					window.__ui.refreshDiceTheme();
-				}
-			});
-		})();
+		window.__ui = new window.MonopolyUI.MonopolyUI(document.getElementById('mono-app'));
 	</script>
 </body>
 </html>

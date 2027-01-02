@@ -11,9 +11,20 @@
 	const { HumanAgent } = window.MonopolyHumanAgent;
 
 	const PLAYER_COLORS = ['#e63946', '#457b9d', '#2a9d8f', '#e9c46a'];
-	// Distinct game-piece per seat (still color-ringed via PLAYER_COLORS) so tokens are easy to tell
-	// apart at a glance rather than four near-identical colored dots.
-	const PLAYER_TOKENS = ['🎩', '🚗', '🐕', '🚢'];
+	// Game pieces, drawn as pixels to go with the board icons: hat, car, dog, ship.
+	const PIECES = [
+		['...######...', '...######...', '...######...', '...######...', '............', '...######...', '.##########.', '.##########.'],
+		['....#####...', '...#..#..#..', '..##..#..##.', '############', '############', '############', '..##....##..', '..##....##..'],
+		['........#...', '#.......###.', '#.......####', '.##########.', '..########..', '..########..', '..##...##...', '..##...##...'],
+		['....#.......', '....#.##....', '..######.#..', '..######.#..', '############', '.##########.', '..########..', '............']
+	].map(rows => {
+		let d = '';
+		rows.forEach((row, y) => [...row].forEach((c, x) => { if (c === '#') d += `M${x} ${y}h1v1h-1z`; }));
+		return `<svg viewBox="0 0 12 8" aria-hidden="true" shape-rendering="crispEdges"><path d="${d}"/></svg>`;
+	});
+	// The board is small, so it gets the short form of a name.
+	const SHORT = { Street: 'St', Avenue: 'Ave', Road: 'Rd', Boulevard: 'Blvd', Court: 'Ct', Lane: 'Ln', Place: 'Pl' };
+	const shortName = name => name.replace(/\w+$/, w => SHORT[w] || w).replace('Jail / Just Visiting', 'Jail');
 	// Kept in sync with the --group-* tokens in monopoly.css (tuned for consistent saturation +
 	// AA contrast on the tile face). These drive board color bars, owner chips, mini deed cards,
 	// and flying-property cards, so they must match the CSS the tiles use.
@@ -21,23 +32,14 @@
 		brown: '#955436', lightblue: '#7cc4e8', pink: '#d955a3', orange: '#e8811f',
 		red: '#d92d3a', yellow: '#f2c018', green: '#1f9d63', darkblue: '#2555c7'
 	};
+	const RAIL_COLOR = '#777';
+	const UTILITY_COLOR = '#b5b5b5';
+	const barColorOf = space => GROUP_COLORS[space.group] || (space.type === 'rail' ? RAIL_COLOR : UTILITY_COLOR);
 	const TYPE_ICONS = {
 		go: 'art/icon-go.png', jail: 'art/icon-jail.png', freeparking: 'art/icon-parking.png',
 		gotojail: 'art/icon-gotojail.png', tax: 'art/icon-tax.png', chest: 'art/icon-chest.png',
 		fate: 'art/icon-fate.png', rail: 'art/icon-rail.png', utility: 'art/icon-utility.png'
 	};
-	// Seat-facing rotation for each dock slot's property row AND cash pile row: top faces the human
-	// straight across the board (180deg); left/right get a quarter turn each, in opposite
-	// directions, so text/bills face toward that seat rather than away from it - the standard
-	// tabletop convention for cards/money dealt to a side seat. Bottom (human) stays upright. `dir`
-	// (0/180/90/-90) drives which generic rotate-* class gets applied, shared by both element kinds.
-	const DOCK_ROTATE = {
-		top: { dir: 180, assetsClass: 'mono-dock-assets-180' },
-		left: { dir: 90, assetsClass: 'mono-dock-assets-left' },
-		right: { dir: -90, assetsClass: 'mono-dock-assets-right' },
-		bottom: { dir: 0, assetsClass: '' }
-	};
-
 	// Maps board position (0-39) to a {row, col} on an 11x11 grid (standard Monopoly layout,
 	// 0 = bottom-right corner = Start, going counter-clockwise).
 	function posToGrid(pos) {
@@ -73,7 +75,6 @@
 			// stale-position safety net skips these so it can't snap a walking token mid-stride.
 			this._walkingTokens = new Set();
 			this._build();
-			this._preloadDiceArt();
 		}
 
 		_build() {
@@ -81,89 +82,45 @@
 				<div class="mono-table">
 					<div class="mono-board-wrap">
 						<div id="mono-board" class="mono-board"></div>
-						<div class="mono-dock mono-dock-top" id="mono-dock-top"></div>
-						<div class="mono-dock mono-dock-left" id="mono-dock-left"></div>
-						<div class="mono-dock mono-dock-right" id="mono-dock-right"></div>
+						<div id="mono-modal-backdrop" class="mono-modal-backdrop" style="display:none;">
+							<div id="mono-modal" class="mono-modal"></div>
+						</div>
+						<div id="mono-auction-backdrop" class="mono-modal-backdrop" style="display:none;">
+							<div id="mono-auction-room" class="mono-modal"></div>
+						</div>
+						<div id="mono-props-modal-backdrop" class="mono-modal-backdrop" style="display:none;">
+							<div id="mono-props-modal" class="mono-modal"></div>
+						</div>
 					</div>
-					<div class="mono-dock mono-dock-bottom" id="mono-dock-bottom">
-						<div id="mono-human-dock-card"></div>
-						<div class="mono-action-bar" id="mono-action-bar"></div>
-						<div class="mono-controls" id="mono-controls"></div>
-					</div>
-				</div>
-				<div id="mono-trade-tray" class="mono-trade-tray" style="display:none;"></div>
-				<div class="mono-toggle-row">
-					<button class="mono-log-toggle" id="mono-about-toggle" title="About this game">ℹ️ Read more</button>
-					<button class="mono-log-toggle" id="mono-log-toggle" title="Show event log">📜 Log</button>
-					<button class="mono-log-toggle mono-log-toggle-icon" id="mono-debug-toggle" title="Show animation debug log" aria-label="Animation debug log">🐞</button>
-				</div>
-				<div class="mono-log-panel collapsed" id="mono-about-panel">
-					<div class="mono-log-panel-head">
-						<div class="mono-about-body" id="mono-about-body"></div>
-						<button class="mono-log-close" id="mono-about-close" title="Hide" aria-label="Hide">&times;</button>
-					</div>
-				</div>
-				<div class="mono-log-panel collapsed" id="mono-log-panel">
-					<div class="mono-log-panel-head">
-						<div class="mono-log-tabs" id="mono-log-tabs"></div>
-						<button class="mono-log-close" id="mono-log-close" title="Hide log" aria-label="Hide log">&times;</button>
-					</div>
-					<div class="mono-log" id="mono-log"></div>
-				</div>
-				<div class="mono-log-panel collapsed" id="mono-debug-panel">
-					<div class="mono-log-panel-head">
-						<span style="font-size:11px;font-weight:bold;flex:1;">Animation debug log</span>
-						<button class="mono-log-close" id="mono-debug-clear" title="Clear" aria-label="Clear" style="font-size:11px;width:auto;padding:2px 8px;">Clear</button>
-						<button class="mono-log-close" id="mono-debug-copy" title="Copy to clipboard" aria-label="Copy" style="font-size:11px;width:auto;padding:2px 8px;">Copy</button>
-						<button class="mono-log-close" id="mono-debug-close" title="Hide" aria-label="Hide">&times;</button>
-					</div>
-					<textarea class="mono-debug-text" id="mono-debug-text" readonly wrap="off"></textarea>
-				</div>
-				<div id="mono-modal-backdrop" class="mono-modal-backdrop" style="display:none;">
-					<div id="mono-modal" class="mono-modal"></div>
-				</div>
-				<div id="mono-props-modal-backdrop" class="mono-modal-backdrop" style="display:none;">
-					<div id="mono-props-modal" class="mono-modal"></div>
-				</div>
-				<div id="mono-fx-layer" class="mono-fx-layer"></div>
-				<div id="mono-auction-backdrop" class="mono-modal-backdrop" style="display:none;">
-					<div id="mono-auction-room" class="mono-auction-room"></div>
-				</div>
-				<div id="mono-deed-tip" class="mono-deed-tip" style="display:none;"></div>
-				<div id="mono-tour" class="mono-tour" style="display:none;">
-					<div class="mono-tour-spotlight" id="mono-tour-spotlight"></div>
-					<div class="mono-tour-card" id="mono-tour-card">
-						<div class="mono-tour-text" id="mono-tour-text"></div>
-						<div class="mono-tour-foot">
-							<span class="mono-tour-progress" id="mono-tour-progress"></span>
-							<span class="mono-tour-btns">
-								<button class="mono-btn secondary" id="mono-tour-skip">Skip</button>
-								<button class="mono-btn" id="mono-tour-next">Next</button>
-							</span>
+					<div class="mono-side">
+						<div class="mono-players" id="mono-players">
+							<div id="mono-seat-0"></div>
+							<div id="mono-seat-1"></div>
+							<div id="mono-seat-2"></div>
+							<div id="mono-seat-3"></div>
+						</div>
+						<div class="mono-dock">
+							<div class="mono-action-bar" id="mono-action-bar"></div>
+							<div class="mono-controls" id="mono-controls"></div>
+						</div>
+						<div id="mono-trade-tray" class="mono-trade-tray" style="display:none;"></div>
+						<div class="mono-log-panel">
+							<div class="mono-log-tabs" id="mono-log-tabs"></div>
+							<div class="mono-log" id="mono-log"></div>
 						</div>
 					</div>
 				</div>
+				<div id="mono-fx-layer" class="mono-fx-layer"></div>
+				<div id="mono-deed-tip" class="mono-deed-tip" style="display:none;"></div>
 			`;
+			this.tableEl = this.root.querySelector('.mono-table');
 			this.boardEl = this.root.querySelector('#mono-board');
-			this.dockEls = {
-				top: this.root.querySelector('#mono-dock-top'),
-				left: this.root.querySelector('#mono-dock-left'),
-				right: this.root.querySelector('#mono-dock-right'),
-				bottom: this.root.querySelector('#mono-human-dock-card')
-			};
+			this.seatEls = [0, 1, 2, 3].map(i => this.root.querySelector('#mono-seat-' + i));
 			this.controlsEl = this.root.querySelector('#mono-controls');
 			this.actionBarEl = this.root.querySelector('#mono-action-bar');
 			this.tradeTrayEl = this.root.querySelector('#mono-trade-tray');
-			this.logPanelEl = this.root.querySelector('#mono-log-panel');
-			this.logToggleEl = this.root.querySelector('#mono-log-toggle');
 			this.logTabsEl = this.root.querySelector('#mono-log-tabs');
 			this.logEl = this.root.querySelector('#mono-log');
-			this.aboutPanelEl = this.root.querySelector('#mono-about-panel');
-			this.aboutToggleEl = this.root.querySelector('#mono-about-toggle');
-			this.debugPanelEl = this.root.querySelector('#mono-debug-panel');
-			this.debugToggleEl = this.root.querySelector('#mono-debug-toggle');
-			this.debugTextEl = this.root.querySelector('#mono-debug-text');
-			this._debugLog = []; // ring buffer of log lines - see _dlog
 			this.modalBackdrop = this.root.querySelector('#mono-modal-backdrop');
 			this.modalEl = this.root.querySelector('#mono-modal');
 			this.propsModalBackdrop = this.root.querySelector('#mono-props-modal-backdrop');
@@ -172,116 +129,42 @@
 			this.deedTipEl = this.root.querySelector('#mono-deed-tip');
 			this.auctionBackdrop = this.root.querySelector('#mono-auction-backdrop');
 			this.auctionRoomEl = this.root.querySelector('#mono-auction-room');
-			this.tourEl = this.root.querySelector('#mono-tour');
+			// A rival's row opens a trade with them on your turn. Any other time, and always for
+			// your own, it lists what that player owns.
+			this.root.querySelector('#mono-players').onclick = (e) => {
+				const row = e.target.closest('.mono-player');
+				if (!row || !this.game) return;
+				const id = Number(row.dataset.playerId);
+				if (id !== this.humanId && this._canProposeTradeNow()) this._onDockClick(id);
+				else this._modalPlayerProperties(id);
+			};
+			const speedEl = document.getElementById('mono-speed');
+			if (speedEl) speedEl.onchange = () => { this.speed = Number(speedEl.value); };
 			this._eventQueue = []; // pending {html} notifications not yet shown
 			this._eventShowing = false; // true while a notification is on screen awaiting its auto-dismiss timer
 			this._eventDismissTimer = null; // setTimeout handle for the currently-showing notice's auto-dismiss
 			this.activeLogTab = 'all'; // 'all' or a player id
-			this.logToggleEl.onclick = () => { this._toggleAboutPanel(false); this._toggleLogPanel(true); };
-			this.root.querySelector('#mono-log-close').onclick = () => this._toggleLogPanel(false);
-			const aboutTemplate = document.getElementById('mono-about-text');
-			if (aboutTemplate) this.root.querySelector('#mono-about-body').appendChild(aboutTemplate.content.cloneNode(true));
-			this.aboutToggleEl.onclick = () => { this._toggleLogPanel(false); this._toggleAboutPanel(true); };
-			this.root.querySelector('#mono-about-close').onclick = () => this._toggleAboutPanel(false);
-			this.debugToggleEl.onclick = () => { this._toggleLogPanel(false); this._toggleAboutPanel(false); this._toggleDebugPanel(true); };
-			this.root.querySelector('#mono-debug-close').onclick = () => this._toggleDebugPanel(false);
-			this.root.querySelector('#mono-debug-clear').onclick = () => { this._debugLog = []; this._renderDebugLog(); };
-			this.root.querySelector('#mono-debug-copy').onclick = () => this._copyDebugLog();
 			this._renderBoardSkeleton();
-			// dice area is built as part of the board skeleton (it lives in .mono-center, overlaid on
-			// the board itself), so these queries must happen after _renderBoardSkeleton(), not before
-			this.diceAreaEl = this.root.querySelector('#mono-dice-area');
-			this.die1El = this.root.querySelector('#mono-die-1');
-			this.die2El = this.root.querySelector('#mono-die-2');
-			this.rollBtnEl = this.root.querySelector('#mono-roll-btn');
 			this.bankEl = this.root.querySelector('#mono-bank');
 			this.bankCashEl = this.root.querySelector('#mono-bank-cash');
 			this.bankPropsEl = this.root.querySelector('#mono-bank-props');
 			this.deckFateEl = this.root.querySelector('#mono-deck-fate');
 			this.deckChestEl = this.root.querySelector('#mono-deck-chest');
 			this.eventNoticeEl = this.root.querySelector('#mono-event-notice');
+			window.addEventListener('resize', () => {
+				if (this.game) this.game.players.forEach(p => { if (!this._walkingTokens.has(p.id)) this._placeTokenInstant(p.id, p.pos); });
+			});
 			this._renderControls();
 		}
 
-		_toggleLogPanel(open) {
-			this.logPanelEl.classList.toggle('collapsed', !open);
-			this.logToggleEl.classList.toggle('active', open);
-		}
 
-		_toggleAboutPanel(open) {
-			this.aboutPanelEl.classList.toggle('collapsed', !open);
-			this.aboutToggleEl.classList.toggle('active', open);
-		}
 
-		_toggleDebugPanel(open) {
-			this.debugPanelEl.classList.toggle('collapsed', !open);
-			this.debugToggleEl.classList.toggle('active', open);
-			if (open) this._renderDebugLog();
-		}
 
-		/** Appends one timestamped line to the animation debug ring buffer (capped at 500 lines, oldest
-		 * dropped first) - temporary instrumentation for diagnosing why a flying-bill/property
-		 * animation didn't show up for a given transaction. Cheap no-op when the panel is closed
-		 * (only re-renders the textarea while it's open); safe to call from hot paths like
-		 * _diffAndAnimate/_flyBills without needing to gate every call site on a debug flag. */
-		_dlog(...parts) {
-			const t = (performance.now() / 1000).toFixed(3);
-			this._debugLog.push(`[${t}] ${parts.map(p => typeof p === 'object' ? JSON.stringify(p) : String(p)).join(' ')}`);
-			if (this._debugLog.length > 500) this._debugLog.shift();
-			if (!this.debugPanelEl.classList.contains('collapsed')) this._renderDebugLog();
-		}
 
-		_renderDebugLog() {
-			this.debugTextEl.value = this._debugLog.join('\n');
-			this.debugTextEl.scrollTop = this.debugTextEl.scrollHeight;
-		}
 
-		async _copyDebugLog() {
-			const text = this._debugLog.join('\n');
-			try {
-				await navigator.clipboard.writeText(text);
-				const btn = this.root.querySelector('#mono-debug-copy');
-				const orig = btn.textContent;
-				btn.textContent = 'Copied!';
-				setTimeout(() => { btn.textContent = orig; }, 1200);
-			} catch (err) {
-				// clipboard API can be blocked (permissions, insecure context) - fall back to a
-				// select-all on the textarea so the user can still Ctrl+C manually
-				this.debugTextEl.focus();
-				this.debugTextEl.select();
-			}
-		}
 
-		_diceSrc(face) {
-			const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-			return `art/dice-${isDark ? 'dark-' : ''}${face}.png`;
-		}
 
-		/** Preload all 12 dice face images (light + dark) so the throw animation never has to decode an
-		 * image on first use - an un-decoded <img> can render a frame late, which was one cause of the
-		 * throw occasionally appearing to "not play". Runs once at startup, fire-and-forget. */
-		_preloadDiceArt() {
-			if (this._dicePreloaded) return;
-			this._dicePreloaded = [];
-			for (let f = 1; f <= 6; f++) {
-				for (const dark of ['', 'dark-']) {
-					const img = new Image();
-					img.src = `art/dice-${dark}${f}.png`;
-					this._dicePreloaded.push(img); // keep a ref so the browser keeps them cached
-				}
-			}
-		}
 
-		/** Re-points any currently-displayed dice faces at the correct theme variant.
-		 * Call this after the page theme changes so dice don't stay stuck on the old palette. */
-		refreshDiceTheme() {
-			if (!this.die1El || this.die1El.src.indexOf('.png') === -1) return;
-			const faceOf = (img) => (img.src.match(/dice-(?:dark-)?(\d)\.png/) || [])[1];
-			const f1 = faceOf(this.die1El);
-			const f2 = faceOf(this.die2El);
-			if (f1) this.die1El.src = this._diceSrc(f1);
-			if (f2) this.die2El.src = this._diceSrc(f2);
-		}
 
 		_renderBoardSkeleton() {
 			this.boardEl.innerHTML = '';
@@ -298,28 +181,34 @@
 				if (space.pos === 0 || space.pos === 10 || space.pos === 20 || space.pos === 30) {
 					cell.classList.add('mono-cell-corner');
 				}
-				if (space.group && GROUP_COLORS[space.group]) {
-					const bar = document.createElement('div');
-					bar.className = 'mono-cell-color';
-					bar.style.background = GROUP_COLORS[space.group];
-					cell.appendChild(bar);
+				// Like the real thing, the colour bar is always on the inside edge.
+				cell.classList.add('side-' + (row === 10 ? 'bottom' : row === 0 ? 'top' : col === 0 ? 'left' : 'right'));
+				let band = null;
+				if (space.group) {
+					band = document.createElement('div');
+					band.className = 'mono-cell-band';
+					band.style.background = GROUP_COLORS[space.group];
+					cell.appendChild(band);
 				}
+				const body = document.createElement('div');
+				body.className = 'mono-cell-body';
+				cell.appendChild(body);
 				if (TYPE_ICONS[space.type]) {
-					cell.classList.add('mono-cell-special');
 					const icon = document.createElement('img');
 					icon.className = 'mono-cell-icon';
 					icon.src = TYPE_ICONS[space.type];
-					icon.alt = space.type;
-					cell.appendChild(icon);
+					icon.alt = '';
+					body.appendChild(icon);
 				}
 				const label = document.createElement('div');
 				label.className = 'mono-cell-label';
-				label.textContent = space.name;
-				cell.appendChild(label);
+				label.textContent = shortName(space.name);
+				body.appendChild(label);
 
 				const info = document.createElement('div');
 				info.className = 'mono-cell-info';
-				cell.appendChild(info);
+				if (space.amount) info.textContent = `$${space.amount}`;
+				body.appendChild(info);
 
 				cell.addEventListener('click', () => this._onCellClick(space.pos));
 				// Hover title-deed tooltip: any purchasable space (property/rail/utility) shows its full
@@ -329,49 +218,27 @@
 				cell.addEventListener('mouseleave', () => this._hideDeedTip());
 
 				this.boardEl.appendChild(cell);
-				this.cellEls[space.pos] = { cell, info };
+				this.cellEls[space.pos] = { cell, info, band };
 			}
 			const center = document.createElement('div');
 			center.className = 'mono-center';
 			center.style.gridRow = '2 / 11';
 			center.style.gridColumn = '2 / 11';
 			center.innerHTML = `
-				<div class="mono-center-title" id="mono-center-title">MONOPOLY<br><span>(clone)</span></div>
+				<div class="mono-center-title" id="mono-center-title">monopoly</div>
 				<div class="mono-event-notice" id="mono-event-notice" style="display:none;"></div>
-				<div class="mono-dice-area" id="mono-dice-area" style="display:none;">
-					<div class="mono-dice-pair" id="mono-dice-pair">
-						<img class="mono-die" id="mono-die-1" src="art/dice-1.png" alt="">
-						<img class="mono-die" id="mono-die-2" src="art/dice-1.png" alt="">
-					</div>
-					<button class="mono-btn mono-roll-btn" id="mono-roll-btn">🎲 Roll Dice</button>
+				<div class="mono-bank" id="mono-bank">
+					<div class="mono-bank-cash" id="mono-bank-cash">$</div>
+					<div class="mono-bank-props" id="mono-bank-props"></div>
+					<div class="mono-deck-label">bank</div>
 				</div>
-				<div class="mono-bank" id="mono-bank" title="The Bank">
-					<div class="mono-bank-label">🏦 Bank</div>
-					<div class="mono-bank-piles">
-						<div class="mono-bank-pile mono-bank-cash" id="mono-bank-cash" title="Bank cash">
-							<div class="mono-bank-bill"></div>
-							<div class="mono-bank-bill"></div>
-							<div class="mono-bank-bill"></div>
-							<div class="mono-bank-pile-cap">$</div>
-						</div>
-						<div class="mono-bank-pile mono-bank-props" id="mono-bank-props" title="Unowned properties">
-							<div class="mono-mini-prop mono-deck-card"></div>
-							<div class="mono-mini-prop mono-deck-card"></div>
-							<div class="mono-mini-prop mono-deck-card"></div>
-						</div>
-					</div>
+				<div class="mono-deck mono-deck-fate" id="mono-deck-fate">
+					<div class="mono-card-back"><img src="${TYPE_ICONS.fate}" alt=""></div>
+					<div class="mono-deck-label">wild fate</div>
 				</div>
-				<div class="mono-card-deck mono-deck-fate" id="mono-deck-fate" title="Wild Fate">
-					<div class="mono-card-back"><span>?</span></div>
-					<div class="mono-card-back"><span>?</span></div>
-					<div class="mono-card-back mono-card-back-top"><span>?</span></div>
-					<div class="mono-card-deck-label">Wild Fate</div>
-				</div>
-				<div class="mono-card-deck mono-deck-chest" id="mono-deck-chest" title="Fortune Chest">
-					<div class="mono-card-back chest"><span>🎁</span></div>
-					<div class="mono-card-back chest"><span>🎁</span></div>
-					<div class="mono-card-back chest mono-card-back-top"><span>🎁</span></div>
-					<div class="mono-card-deck-label">Fortune Chest</div>
+				<div class="mono-deck mono-deck-chest" id="mono-deck-chest">
+					<div class="mono-card-back"><img src="${TYPE_ICONS.chest}" alt=""></div>
+					<div class="mono-deck-label">fortune chest</div>
 				</div>
 			`;
 			this.boardEl.appendChild(center);
@@ -396,8 +263,9 @@
 		/** Slightly offsets each player's token within a shared cell so up to 4 tokens on the
 		 * same space don't fully overlap (small fixed offsets in a 2x2 arrangement). */
 		_tokenOffset(playerId) {
-			const dx = (playerId % 2 === 0) ? -7 : 7;
-			const dy = (playerId < 2) ? -7 : 7;
+			const step = this.tokenEls[playerId].offsetWidth / 2;
+			const dx = (playerId % 2 === 0) ? -step : step;
+			const dy = (playerId < 2) ? -step : step;
 			return { dx, dy };
 		}
 
@@ -462,7 +330,7 @@
 			this.humanAgent = new HumanAgent((kind, ctx) => this._onHumanDecisionNeeded(kind, ctx));
 			const agents = [{ name: 'You', agent: this.humanAgent }];
 			for (let i = 0; i < numAIs; i++) {
-				agents.push({ name: `AI ${i + 1}`, agent: makeBotAgent(BEST_GENOME) });
+				agents.push({ name: `Bot ${i + 1}`, agent: makeBotAgent(BEST_GENOME) });
 			}
 			this.humanId = 0;
 			this._lastTradeAttempt = null;
@@ -470,7 +338,7 @@
 			this._humanPhase = null;
 			this._actionCtx = null;
 			this._autoRoll = false;
-			if (this.tradeTrayEl) { this.tradeTrayEl.style.display = 'none'; this.tradeTrayEl.innerHTML = ''; }
+			if (this.tradeTrayEl) { this.tradeTrayEl.style.display = 'none'; this.tradeTrayEl.innerHTML = ''; this.tableEl.classList.remove('is-trading'); }
 			this._tradeSession = null;
 			this._tradePreview = null;
 			this.game = new MonopolyGame(agents, { maxTurns: 600 });
@@ -497,17 +365,16 @@
 			this.game.players.forEach(p => { this.logBuffers[p.id] = []; });
 			this.activeLogTab = 'all';
 			this._renderLogTabs();
-			this._appendLog('New game started. You are Player 1 (red).');
-			this.diceAreaEl.style.display = 'none';
+			this.logEl.innerHTML = '';
+			this._appendLog('New game');
 
 			this.tokenLayerEl.innerHTML = '';
 			this.tokenEls = {};
 			this.game.players.forEach(p => {
 				const token = document.createElement('div');
 				token.className = 'mono-token';
-				token.style.borderColor = PLAYER_COLORS[p.id];
-				token.style.setProperty('--token-color', PLAYER_COLORS[p.id]);
-				token.textContent = PLAYER_TOKENS[p.id] || '●';
+				token.style.setProperty('--c', PLAYER_COLORS[p.id]);
+				token.innerHTML = PIECES[p.id];
 				token.title = p.name;
 				this.tokenLayerEl.appendChild(token);
 				this.tokenEls[p.id] = token;
@@ -521,7 +388,6 @@
 
 			this._runLoop();
 			this._updateWinProbabilities();
-			this._maybeStartTour();
 		}
 
 		async _onGameMove(player, oldPos, newPos, direction) {
@@ -544,10 +410,6 @@
 		/** onRoll hook (awaited by the engine). Plays the physical dice-throw for whoever is rolling -
 		 * human or AI - and only resolves once the dice have settled, so the token move waits for it. */
 		_onGameRoll(player, d1, d2) {
-			this._positionDiceForCurrentPlayer();
-			// hide the static roll panel/button; the thrown dice are their own FX elements
-			this.rollBtnEl.style.display = 'none';
-			this.diceAreaEl.style.display = 'none';
 			return this._animateDiceThrow(player, d1, d2);
 		}
 
@@ -560,7 +422,7 @@
 				// Fallback checkpoint: catches any leftover diff from a turn that produced no notice/
 				// modal at all (e.g. a silent no-op decision, or the last mutation before the turn
 				// just ended) - see _renderAll's comment for why this isn't folded into every render.
-				this._diffAndAnimate('endOfTurn');
+				this._diffAndAnimate();
 				if (this.game.gameOver) break;
 				// small delay so AI turns are watchable, skip delay right before human's turn
 				const next = this.game.players[this.game.currentPlayerIdx];
@@ -572,7 +434,7 @@
 				if (wasHumanTurn) this._updateWinProbabilities();
 			}
 			if (this.game && this.game.gameOver) {
-				this._appendLog(this.game.winner ? `🏆 ${this.game.winner.name} wins the game!` : 'Game ended in a draw.');
+				this._appendLog(this.game.winner ? `${this.game.winner.name} wins the game!` : 'Game ended in a draw.');
 				this._renderControls();
 				this.winProbRunId++; // abandon any in-flight estimate - the game is over, no point finishing it
 				this.winProbs = {};
@@ -628,6 +490,7 @@
 		_sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 		_appendLog(msg) {
+			msg = this._youVerb(msg);
 			if (!this.logBuffers) this.logBuffers = { all: [] }; // before a game exists (e.g. startup message)
 			this.logBuffers.all.push(msg);
 			let mentionsActiveTabPlayer = false;
@@ -675,7 +538,7 @@
 			buffer.forEach(msg => this._appendLogLine(msg));
 		}
 
-		/** Updates every visual (board, docks, controls, dice) from live game state immediately -
+		/** Updates every visual (board, player rows, controls) from live game state immediately -
 		 * deliberately does NOT fire the flying-bill/property animation (see _diffAndAnimate), which
 		 * is instead triggered separately at natural "screen is clear" checkpoints: when the AI
 		 * board notice fades (_drainEventQueue's dismiss) or a human decision modal closes
@@ -691,25 +554,10 @@
 			this._renderPlayers();
 			this._renderControls();
 			this._renderActionBar();
-			this._positionDiceForCurrentPlayer();
 		}
 
-		/** Slides/rotates the dice area (which lives centered on the board, see .mono-center in
-		 * _renderBoardSkeleton) toward whichever seat's turn it currently is, so the dice visually sit
-		 * "in front of" that player rather than always defaulting to the human's own seat. Uses the
-		 * same slot->rotation convention as the player docks (DOCK_ROTATE) so the dice face that seat
-		 * the same way property/cash rows do. */
-		_positionDiceForCurrentPlayer() {
-			if (!this.game || !this.diceAreaEl) return;
-			const assignments = this._dockAssignments();
-			let slot = 'bottom';
-			for (const key of Object.keys(assignments)) {
-				if (assignments[key].id === this.game.currentPlayerIdx) { slot = key; break; }
-			}
-			this.diceAreaEl.className = 'mono-dice-area mono-dice-area-' + slot;
-		}
 
-		/** Effective owner of `pos` to DISPLAY (docks/board), accounting for two independent
+		/** Effective owner of `pos` to DISPLAY (player rows/board), accounting for two independent
 		 * overrides on top of the real game-state owner:
 		 *  1. this._tradePreview - the in-progress, not-yet-sent offer in the trade builder.
 		 *  2. this._pendingPropertyDisplay - a property currently mid-flight in _flyProperty's
@@ -793,12 +641,12 @@
 			const space = this.game ? this.game.getSpace(pos) : Board.SPACES.find(s => s.pos === pos);
 			if (!space || (space.type !== 'property' && space.type !== 'rail' && space.type !== 'utility')) return null;
 			const prop = this.game ? this.game.properties[pos] : null;
-			const barColor = (space.group && GROUP_COLORS[space.group]) || (space.type === 'rail' ? '#555' : (space.type === 'utility' ? '#888' : '#999'));
-			let ownerLine = '<span class="mono-hint">Unowned — bank</span>';
+			const barColor = barColorOf(space);
+			let ownerLine = '<span class="mono-hint">nobody owns this</span>';
 			if (prop && prop.owner !== null) {
 				const owner = this.game.players[prop.owner];
-				const status = prop.mortgaged ? ' (mortgaged)' : (prop.houses >= 5 ? ' · Hotel' : (prop.houses > 0 ? ` · ${prop.houses} house${prop.houses > 1 ? 's' : ''}` : ''));
-				ownerLine = `Owned by <b style="color:${PLAYER_COLORS[owner.id]}">${owner.name}</b>${status}`;
+				const status = prop.mortgaged ? ' (mortgaged)' : (prop.houses >= 5 ? ', Hotel' : (prop.houses > 0 ? `, ${prop.houses} house${prop.houses > 1 ? 's' : ''}` : ''));
+				ownerLine = `Owned by <b class="who" style="--c:${PLAYER_COLORS[owner.id]}">${owner.name}</b>${status}`;
 			}
 			let rentRows = '';
 			if (space.type === 'property') {
@@ -819,7 +667,7 @@
 				<div class="mono-deed-bar" style="background:${barColor}"></div>
 				<div class="mono-deed-body">
 					<div class="mono-deed-name">${space.name}</div>
-					<div class="mono-deed-meta">Price $${space.price} · Mortgage $${Math.floor(space.price / 2)}</div>
+					<div class="mono-deed-meta">Price $${space.price}, Mortgage $${Math.floor(space.price / 2)}</div>
 					<div class="mono-deed-owner">${ownerLine}</div>
 					<div class="mono-deed-rents">${rentRows}</div>
 				</div>
@@ -852,10 +700,12 @@
 		_renderBoardState() {
 			const tradeable = this._canProposeTradeNow();
 			for (const space of Board.SPACES) {
-				const { cell, info } = this.cellEls[space.pos];
-				info.innerHTML = '';
-				if (this.game) {
-					const prop = this.game.properties[space.pos];
+				const { cell, info, band } = this.cellEls[space.pos];
+				const prop = this.game && this.game.properties[space.pos];
+				if (prop) {
+					info.innerHTML = '';
+					if (band) band.innerHTML = '';
+					cell.classList.toggle('is-mortgaged', !!prop.mortgaged);
 					// chip reflects the PREVIEW owner (what an in-progress trade would result in, or -
 					// see _previewOwner - a property mid-flight in _flyProperty still displaying its OLD
 					// owner until the animation lands), but clickability/title stay keyed off the real
@@ -868,21 +718,11 @@
 						const owner = this.game.players[previewOwnerId];
 						const chip = document.createElement('div');
 						chip.className = 'mono-owner-chip' + (previewOwnerId !== prop.owner ? ' mono-owner-chip-preview' : '');
-						chip.style.background = PLAYER_COLORS[owner.id];
-						// chip carries only the mortgage flag now; houses/hotel show as visual pips
-						// alongside it (clearer at a glance than a bare digit)
-						chip.textContent = prop.mortgaged ? 'M' : '';
+						chip.style.setProperty('--c', PLAYER_COLORS[owner.id]);
+						chip.innerHTML = prop.mortgaged ? 'mort.' : PIECES[owner.id];
 						info.appendChild(chip);
-						if (!prop.mortgaged && prop.houses > 0) {
-							const pips = document.createElement('div');
-							pips.className = 'mono-cell-pips';
-							if (prop.houses >= 5) {
-								pips.innerHTML = '<div class="mono-pip-hotel" title="Hotel"></div>';
-							} else {
-								pips.innerHTML = Array.from({ length: prop.houses }, () => '<div class="mono-pip-house"></div>').join('');
-								pips.title = `${prop.houses} house${prop.houses > 1 ? 's' : ''}`;
-							}
-							info.appendChild(pips);
+						if (band && prop.houses > 0) {
+							band.innerHTML = prop.houses >= 5 ? '<i class="mono-pip-hotel"></i>' : '<i class="mono-pip-house"></i>'.repeat(prop.houses);
 						}
 						const realOwner = this.game.players[prop.owner];
 						// A rival's tile is always click-to-trade during your turn. Your OWN tiles become
@@ -917,7 +757,7 @@
 				this.game.players.forEach(p => {
 					const token = this.tokenEls[p.id];
 					if (!token) return;
-					token.style.display = p.bankrupt ? 'none' : 'block';
+					token.style.display = p.bankrupt ? 'none' : '';
 					// safety net: some engine effects (sent to jail, "advance to X" cards) move a
 					// player without going through movePlayer/onMove, so no walking animation fires
 					// for those - snap the token straight there if it's showing a stale position.
@@ -953,84 +793,11 @@
 		}
 
 
-		// ---- First-run coach-mark tour (dismissible, remembered in localStorage). Points at the few
-		// non-obvious things a new player needs: the win bar, click-to-trade, the dice, and the AI
-		// speed control. Each step spotlights a target element and anchors a text card near it. ----
 
-		_maybeStartTour() {
-			let seen = false;
-			try { seen = localStorage.getItem('monopoly-tour-done') === '1'; } catch (e) { /* storage blocked - just show it */ }
-			if (seen) return;
-			// let the board/HUD lay out first so target rects are real
-			requestAnimationFrame(() => requestAnimationFrame(() => this._startTour()));
-		}
 
-		_startTour() {
-			this._tourSteps = [
-				{ sel: '#mono-human-dock-card', text: '<b>This is you.</b> Each player\'s label — around all four edges of the board — shows their <b>live win odds</b> (re-estimated from thousands of simulated games each round) and net worth, right above their cash.' },
-				{ sel: '#mono-board', text: '<b>Hover any property</b> to see its full rent ladder and owner. <b>Click a rival\'s property or their name</b> (any time during your turn) to start a trade for it — then click more tiles to add them to the deal.' },
-				{ sel: '#mono-action-bar', text: '<b>Your action bar.</b> It always shows whose turn it is. On your turn you can <b>Build</b>, <b>Manage</b>, or <b>Trade</b> — then <b>Roll</b>, and later <b>End Turn</b> — all from here, before and after your roll.' },
-				{ sel: '#mono-controls', text: '<b>Set the AI speed</b> here if the opponents move too fast or slow. That\'s it — good luck!' }
-			];
-			this._tourIdx = 0;
-			this.tourEl.style.display = 'block';
-			this.root.querySelector('#mono-tour-next').onclick = () => this._tourAdvance(1);
-			this.root.querySelector('#mono-tour-skip').onclick = () => this._endTour();
-			this._showTourStep();
-			// reposition on resize/scroll while the tour is open
-			this._tourReposition = () => this._showTourStep();
-			window.addEventListener('resize', this._tourReposition);
-			window.addEventListener('scroll', this._tourReposition, true);
-		}
 
-		_tourAdvance(dir) {
-			this._tourIdx += dir;
-			if (this._tourIdx >= this._tourSteps.length) { this._endTour(); return; }
-			this._showTourStep();
-		}
 
-		_showTourStep() {
-			const step = this._tourSteps[this._tourIdx];
-			const target = this.root.querySelector(step.sel);
-			const spot = this.root.querySelector('#mono-tour-spotlight');
-			const card = this.root.querySelector('#mono-tour-card');
-			this.root.querySelector('#mono-tour-text').innerHTML = step.text;
-			this.root.querySelector('#mono-tour-progress').textContent = `${this._tourIdx + 1} / ${this._tourSteps.length}`;
-			this.root.querySelector('#mono-tour-next').textContent = this._tourIdx === this._tourSteps.length - 1 ? 'Done' : 'Next';
-			const r = target ? target.getBoundingClientRect() : null;
-			if (!r || (!r.width && !r.height)) {
-				// target not visible (e.g. dice hidden before first roll) - center the card, no spotlight
-				spot.style.display = 'none';
-				card.style.left = '50%'; card.style.top = '50%'; card.style.transform = 'translate(-50%, -50%)';
-				return;
-			}
-			const pad = 6;
-			spot.style.display = 'block';
-			spot.style.left = (r.left - pad) + 'px';
-			spot.style.top = (r.top - pad) + 'px';
-			spot.style.width = (r.width + pad * 2) + 'px';
-			spot.style.height = (r.height + pad * 2) + 'px';
-			// place the card below the target if there's room, else above; clamp horizontally
-			card.style.transform = 'none';
-			const cardW = 280;
-			let left = r.left + r.width / 2 - cardW / 2;
-			left = Math.max(10, Math.min(left, window.innerWidth - cardW - 10));
-			card.style.left = left + 'px';
-			card.style.width = cardW + 'px';
-			const below = r.bottom + 12;
-			if (below + 130 < window.innerHeight) card.style.top = below + 'px';
-			else card.style.top = Math.max(10, r.top - 142) + 'px';
-		}
 
-		_endTour() {
-			this.tourEl.style.display = 'none';
-			try { localStorage.setItem('monopoly-tour-done', '1'); } catch (e) { /* ignore */ }
-			if (this._tourReposition) {
-				window.removeEventListener('resize', this._tourReposition);
-				window.removeEventListener('scroll', this._tourReposition, true);
-				this._tourReposition = null;
-			}
-		}
 
 		// The real Monopoly bank hands each player this exact bill breakdown at game start (not the
 		// generic greedy change-making below, which would give 3x$500 for $1500 - see
@@ -1071,7 +838,7 @@
 		}
 
 		/** Flat list of individual bill values for `amount` (e.g. 1400 -> [500,500,100,100,100,100,50,50]),
-		 * uncapped - one entry per real physical bill, unlike _cashStackHtml's MAX_STACKED=3 display cap.
+		 * uncapped - one entry per real physical bill.
 		 * The user explicitly asked for every individual bill to fly, no cap, so this reuses
 		 * _denominateCash's breakdown (which already sums exactly to amount) but expands each
 		 * {value,count} pile into `count` separate entries. */
@@ -1093,16 +860,9 @@
 			return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 		}
 
-		/** The on-screen anchor point for player `id`'s dock - bottom uses the human's dock card,
-		 * others use their assigned slot's dock element. Returns null (not throw) if a dock can't be
-		 * resolved (e.g. mid-layout), matching _elCenter's defensive contract. */
+		/** Where money and deeds fly to and from for a player: their row. */
 		_dockAnchor(playerId) {
-			if (!this.game) return null;
-			const assignments = this._dockAssignments();
-			for (const slot of Object.keys(assignments)) {
-				if (assignments[slot] && assignments[slot].id === playerId) return this._elCenter(this.dockEls[slot]);
-			}
-			return null;
+			return this.game ? this._elCenter(this.seatEls[playerId]) : null;
 		}
 
 		/** Bank anchor for flying animations. The bank is now split into a cash pile and a property
@@ -1121,14 +881,12 @@
 		 * rendering hiccup here must never affect the actual game state. */
 		_flyBills(amount, from, to, label) {
 			if (!amount || !from || !to || !this.fxLayerEl) {
-				this._dlog('    _flyBills ABORT', label || '', 'amount=', amount, 'from=', from, 'to=', to, 'fxLayerEl=', !!this.fxLayerEl);
 				return;
 			}
 			const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 			const bills = this._billList(amount);
 			const stagger = reduceMotion ? 0 : 80;
 			const duration = reduceMotion ? 1 : 850;
-			this._dlog('    _flyBills', label || '', 'amount=', amount, 'bills=', bills, 'from=', from, 'to=', to, 'totalStaggerSpan=', (bills.length - 1) * stagger + 'ms', 'reduceMotion=', reduceMotion);
 			bills.forEach((value, i) => {
 				setTimeout(() => {
 					const el = document.createElement('div');
@@ -1137,16 +895,13 @@
 					el.style.left = from.x + 'px';
 					el.style.top = from.y + 'px';
 					this.fxLayerEl.appendChild(el);
-					this._dlog('      bill#' + i, label || '', '$' + value, 'appended, connected=', el.isConnected, 'rect=', el.getBoundingClientRect ? JSON.stringify(el.getBoundingClientRect()) : 'n/a', 'computedDisplay=', getComputedStyle(el).display, 'computedVisibility=', getComputedStyle(el).visibility, 'computedZIndex=', getComputedStyle(el).zIndex, 'computedBg=', getComputedStyle(el).backgroundImage.slice(0, 40));
 					requestAnimationFrame(() => {
 						el.style.transitionDuration = duration + 'ms';
 						el.style.left = to.x + 'px';
 						el.style.top = to.y + 'px';
 						el.style.opacity = '0';
-						this._dlog('      bill#' + i, label || '', '$' + value, 'rAF fired: left=', el.style.left, 'top=', el.style.top);
 					});
 					setTimeout(() => {
-						this._dlog('      bill#' + i, label || '', '$' + value, 'removed after', duration + 60, 'ms, wasConnected=', el.isConnected);
 						el.remove();
 					}, duration + 60);
 				}, i * stagger);
@@ -1175,30 +930,26 @@
 				}
 			};
 			if (!from || !to || !this.fxLayerEl || !this.game) {
-				this._dlog('    _flyProperty ABORT pos=', pos, 'from=', from, 'to=', to, 'fxLayerEl=', !!this.fxLayerEl, 'game=', !!this.game);
 				releasePendingDisplay();
 				return;
 			}
 			const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 			const duration = reduceMotion ? 1 : 900;
 			const space = this.game.getSpace(pos);
-			const barColor = (space.group && GROUP_COLORS[space.group]) || '#999';
+			const barColor = barColorOf(space);
 			const el = document.createElement('div');
 			el.className = 'mono-mini-prop mono-fly-prop';
 			el.innerHTML = `<div class="mono-mini-prop-bar" style="background:${barColor}"></div><div class="mono-mini-prop-name">${space.name}</div>`;
 			el.style.left = from.x + 'px';
 			el.style.top = from.y + 'px';
 			this.fxLayerEl.appendChild(el);
-			this._dlog('    _flyProperty', space.name, 'from=', from, 'to=', to, 'sameSpot=', (from.x === to.x && from.y === to.y), 'duration=', duration, 'connected=', el.isConnected, 'rect=', el.getBoundingClientRect ? JSON.stringify(el.getBoundingClientRect()) : 'n/a');
 			requestAnimationFrame(() => {
 				el.style.transitionDuration = duration + 'ms';
 				el.style.left = to.x + 'px';
 				el.style.top = to.y + 'px';
 				el.style.opacity = '0';
-				this._dlog('    _flyProperty', space.name, 'rAF fired: computedOpacity=', getComputedStyle(el).opacity, 'computedLeft=', el.style.left, 'computedTop=', el.style.top);
 			});
 			setTimeout(() => {
-				this._dlog('    _flyProperty', space.name, 'landed after', duration + 60, 'ms, wasConnected=', el.isConnected, '- releasing pending-display override');
 				el.remove();
 				releasePendingDisplay();
 			}, duration + 60);
@@ -1217,20 +968,20 @@
 				const center = this._elCenter(this.boardEl);
 				// no fx layer / not laid out yet: fall back to a plain notice so the draw is never silent
 				if (!this.fxLayerEl || !from || !center) {
-					const label = deck === 'chest' ? '🎴 Fortune Chest' : '🎴 Wild Fate';
-					const who = player ? `<b style="color:${PLAYER_COLORS[player.id]}">${player.name}</b> draws: ` : '';
-					this._queueEventPopup(`<div class="mono-event-title">${label}</div><p>${who}${text}</p>`, null).then(resolve);
+					const label = deck === 'chest' ? 'Fortune Chest' : 'Wild Fate';
+					const who = player ? `<b class="who" style="--c:${PLAYER_COLORS[player.id]}">${player.name}</b> draws: ` : '';
+					this._queueEventPopup(`<div class="mono-event-title">${label}</div><p>${who}${text}</p>`).then(resolve);
 					return;
 				}
 				const deckName = deck === 'chest' ? 'Fortune Chest' : 'Wild Fate';
-				const backGlyph = deck === 'chest' ? '🎁' : '?';
+				const backGlyph = `<img src="${TYPE_ICONS[deck === 'chest' ? 'chest' : 'fate']}" alt="">`;
 				const card = document.createElement('div');
 				card.className = 'mono-card-draw';
 				card.innerHTML = `
 					<div class="mono-card-draw-inner">
-						<div class="mono-card-face back${deck === 'chest' ? ' chest' : ''}">${backGlyph}</div>
+						<div class="mono-card-face back">${backGlyph}</div>
 						<div class="mono-card-face front">
-							<div class="mono-card-front-head">${deckName}${player ? ' — ' + player.name : ''}</div>
+							<div class="mono-card-front-head">${deckName}${player ? ', ' + player.name : ''}</div>
 							<div class="mono-card-front-text">${text}</div>
 						</div>
 					</div>`;
@@ -1321,10 +1072,9 @@
 		_setTxHint(hint) {
 			if (this._txHint && this._prevMoney) {
 				// give the old hint a chance to claim whatever's moved since it was set
-				this._diffAndAnimate('preHintFlush');
+				this._diffAndAnimate();
 			}
 			this._txHint = hint;
-			this._dlog('  set txHint:', hint);
 		}
 
 		/** game.js's onTransfer: a player-to-player cash payment is about to be applied (rent, a
@@ -1349,7 +1099,6 @@
 		_setTxHintIfNew(hint) {
 			const cur = this._txHint;
 			if (cur && cur.fromId === hint.fromId && cur.toId === hint.toId) {
-				this._dlog('  txHint already tagged for this pair, keeping:', cur);
 				return;
 			}
 			this._setTxHint(hint);
@@ -1388,13 +1137,12 @@
 			return null;
 		}
 
-		_diffAndAnimate(source) {
-			if (!this.game || !this._prevMoney) { this._dlog('diffAndAnimate SKIP', source || '?', 'no game/prevMoney yet'); return; }
+		_diffAndAnimate() {
+			if (!this.game || !this._prevMoney) return;
 			const hint = this._txHint;
 			const active = this.game.players;
 			const bank = this._bankAnchor('cash');       // bills fly to/from the cash pile
 			const bankProps = this._bankAnchor('props');  // deeds fly to/from the property pile
-			this._dlog('diffAndAnimate START', source || '?', 'hint=', hint, 'bankAnchor=', bank ? 'ok' : 'NULL');
 
 			// ---- money diffs ----
 			const gained = []; // {id, delta}
@@ -1404,7 +1152,6 @@
 				if (delta > 0) gained.push({ id: p.id, delta });
 				else if (delta < 0) lost.push({ id: p.id, delta: -delta });
 			});
-			this._dlog('  money diff: prevMoney=', this._prevMoney, 'liveMoney=', Object.fromEntries(active.map(p => [p.id, p.money])), 'gained=', gained, 'lost=', lost);
 			if (gained.length || lost.length) {
 				// First, pull out a hinted player-to-player leg (rent/trade/bankruptcy) if the diff
 				// contains one - this flies directly dock-to-dock and is removed from the lists so it
@@ -1416,7 +1163,6 @@
 					this._txHint = null; // consumed - its transaction has now been animated
 					const fromAnchor = this._dockAnchor(matched.fromId);
 					const toAnchor = this._dockAnchor(matched.toId);
-					this._dlog('  -> HINT-PAIR flight: player', matched.fromId, '-> player', matched.toId, 'amount=', matched.amount, 'fromAnchor=', fromAnchor ? 'ok' : 'NULL', 'toAnchor=', toAnchor ? 'ok' : 'NULL');
 					this._flyBills(matched.amount, fromAnchor, toAnchor, `p${matched.fromId}->p${matched.toId}`);
 				}
 				// Whatever remains after the hinted pair is bank-involved: each gain flies from the bank
@@ -1425,16 +1171,12 @@
 				// legs into one implicit collector (the hinted single-recipient case is handled above).
 				gained.forEach(g => {
 					const toAnchor = this._dockAnchor(g.id);
-					this._dlog('  -> BANK->player flight: bank -> player', g.id, 'amount=', g.delta, 'bankAnchor=', bank ? 'ok' : 'NULL', 'toAnchor=', toAnchor ? 'ok' : 'NULL');
 					this._flyBills(g.delta, bank, toAnchor, `bank->p${g.id}`);
 				});
 				lost.forEach(l => {
 					const fromAnchor = this._dockAnchor(l.id);
-					this._dlog('  -> player->BANK flight: player', l.id, '-> bank amount=', l.delta, 'fromAnchor=', fromAnchor ? 'ok' : 'NULL', 'bankAnchor=', bank ? 'ok' : 'NULL');
 					this._flyBills(l.delta, fromAnchor, bank, `p${l.id}->bank`);
 				});
-			} else {
-				this._dlog('  -> no money diff this pass');
 			}
 
 			// ---- property owner diffs ----
@@ -1447,7 +1189,6 @@
 				propChanges++;
 				const toAnchor = prop.owner !== null ? this._dockAnchor(prop.owner) : bankProps;
 				const fromAnchor = (prevOwner !== null && prevOwner !== undefined) ? this._dockAnchor(prevOwner) : bankProps;
-				this._dlog('  -> property flight: pos', pos, this.game.getSpace(pos).name, 'owner', prevOwner, '->', prop.owner, 'fromAnchor=', fromAnchor ? 'ok' : 'NULL', 'toAnchor=', toAnchor ? 'ok' : 'NULL');
 				// Hold the dock display at the OLD owner until this flight lands - see
 				// _previewOwner's comment for why (otherwise the destination dock already shows the
 				// property before the card even starts flying, and the flight looks like a no-op).
@@ -1462,12 +1203,9 @@
 				// display back to the old owner for the duration of each flight.
 				this._renderPlayers();
 				this._renderBoardState();
-			} else {
-				this._dlog('  -> no property diff this pass');
 			}
 
 			this._snapshotState();
-			this._dlog('diffAndAnimate END', source || '?');
 		}
 
 		/** Captures current money/property-owner state for the next _diffAndAnimate() call to diff
@@ -1482,208 +1220,69 @@
 			});
 		}
 
-		/** Renders one clean (non-fanned, non-rotated) pile per denomination present, side by side,
-		 * like real bank stacks laid out at a seat - one pile per denomination _denominateCash actually
-		 * used, with a "xN" badge when a pile represents more than one bill of that denomination
-		 * (capped at MAX_STACKED bill divs tall for visual sanity - the badge is what keeps the true
-		 * count honest, not the div count). Sized to be a prominent centerpiece (see .mono-cash-piles
-		 * CSS - each row targets about half the board's own side length), tucked partly under the
-		 * board panel's edge - the printed $ total is always the real, exact figure, and now so is
-		 * every individual pile (this used to show a fixed one-of-each-denomination set that didn't
-		 * actually sum to the displayed total).
-		 * Always rendered upright; seat-facing rotation now happens on the whole .mono-dock-assets
-		 * container as a unit (see _renderPlayerCardHtml), so every player's CASH box is identical and
-		 * just reoriented toward their seat. */
-		_cashStackHtml(amount) {
-			const MAX_STACKED = 3; // bill divs drawn per pile, regardless of true count
-			const denoms = this._denominateCash(amount);
-			const piles = denoms.map(({ value, count }) => {
-				const shown = Math.min(count, MAX_STACKED);
-				const billDivs = Array.from({ length: shown }, () => `<div class="mono-bill mono-bill-${value}">${value}</div>`).join('');
-				// the count badge sits OUTSIDE the bill stack itself (its own row below), not as the
-				// last item in the same bottom-aligned flex column - otherwise a pile with a badge has
-				// one more flex child than a pile without one, so their bill stacks' bottom edges (the
-				// actual bills, which is what should visually line up across piles) end up at
-				// different heights depending on whether that pile happens to need a badge.
-				const badge = count > 1 ? `&times;${count}` : '&nbsp;';
-				return `<div class="mono-bill-pile"><div class="mono-bill-stack">${billDivs}</div><div class="mono-bill-count">${badge}</div></div>`;
-			}).join('');
-			return `<div class="mono-cash-piles"><div class="mono-cash-pile-row">${piles}</div><span class="mono-cash-amount">$${amount}</span></div>`;
-		}
 
-		/** The 10 property "groups" that each get a slot in the dock's 2x5 PROPERTIES grid: the 8 color
-		 * groups (board order) + rails + utilities. Fixed order so a group always lands in the same
-		 * grid cell regardless of which/how many a player owns. */
+		/** The 10 sets in board order, so a property is always in the same spot in every row. */
 		_propGroupSlots() {
 			if (!this._propGroupSlotsCache) {
 				this._propGroupSlotsCache = [
-					...Object.keys(Board.GROUP_MEMBERS).map(key => ({ key, kind: 'color', members: Board.GROUP_MEMBERS[key], color: GROUP_COLORS[key], icon: null })),
-					{ key: 'rail', kind: 'rail', members: Board.RAIL_POSITIONS, color: '#555', icon: TYPE_ICONS.rail },
-					{ key: 'utility', kind: 'utility', members: Board.UTILITY_POSITIONS, color: '#888', icon: TYPE_ICONS.utility }
+					...Object.keys(Board.GROUP_MEMBERS).map(key => ({ members: Board.GROUP_MEMBERS[key], color: GROUP_COLORS[key] })),
+					{ members: Board.RAIL_POSITIONS, color: RAIL_COLOR },
+					{ members: Board.UTILITY_POSITIONS, color: UTILITY_COLOR }
 				];
 			}
 			return this._propGroupSlotsCache;
 		}
 
-		/** Groups a player's owned properties by the fixed 10-slot group order, omitting groups with no
-		 * owned members. Returns [{key, kind, color, icon, positions:[pos,...], full:bool}]. */
-		_groupedOwnedProperties(playerId) {
-			const out = [];
-			for (const slot of this._propGroupSlots()) {
-				const owned = slot.members.filter(pos => this._previewOwner(pos) === playerId);
-				if (!owned.length) continue;
-				out.push({ key: slot.key, kind: slot.kind, color: slot.color, icon: slot.icon, positions: owned, full: owned.length === slot.members.length });
-			}
-			return out;
-		}
-
-		/** House/hotel/mortgage marker for a property, or '' if none. */
-		_propMark(pos) {
-			const prop = this.game.properties[pos];
-			if (prop.mortgaged) return 'M';
-			if (prop.houses >= 5) return 'H';
-			if (prop.houses > 0) return String(prop.houses);
-			return '';
-		}
-
-		/** One group cell in the PROPERTIES grid. A group with a SINGLE property shows as a normal mini
-		 * card (color bar + name), so a lone holding is still identifiable. A group with 2+ properties
-		 * stacks them vertically so only the top card's color is fully visible (the rest peek out
-		 * behind), with a count badge - the compact "you own several of this group" look. A completed
-		 * set gets a gold ring. */
-		_propGroupCellHtml(g) {
-			const n = g.positions.length;
-			if (n === 1) {
-				const pos = g.positions[0];
-				const space = this.game.getSpace(pos);
-				const prop = this.game.properties[pos];
-				const mark = this._propMark(pos);
-				const iconBg = g.icon ? `background-image:url(${g.icon});background-size:12px 12px;background-repeat:no-repeat;background-position:center;` : '';
-				return `<div class="mono-pg-cell single${g.full ? ' full' : ''}" data-group="${g.key}" title="${space.name}">
-						<div class="mono-mini-prop${prop.mortgaged ? ' mortgaged' : ''}">
-							<div class="mono-mini-prop-bar" style="background:${g.color};${iconBg}"></div>
-							<div class="mono-mini-prop-name">${space.name}</div>
-							${mark ? `<div class="mono-mini-prop-mark">${mark}</div>` : ''}
-						</div>
-					</div>`;
-			}
-			// build the stack top-card-first (card 0 is frontmost/fully visible - see .mono-pg-card CSS)
-			const cards = g.positions.map((pos, i) => {
-				const space = this.game.getSpace(pos);
-				const prop = this.game.properties[pos];
-				const mark = this._propMark(pos);
-				const iconBg = g.icon ? `background-image:url(${g.icon});` : '';
-				return `<div class="mono-pg-card${prop.mortgaged ? ' mortgaged' : ''}" style="--pg-color:${g.color};--pg-i:${i};${iconBg}" title="${space.name}${mark ? ' (' + (prop.mortgaged ? 'mortgaged' : (prop.houses >= 5 ? 'hotel' : prop.houses + ' house' + (prop.houses > 1 ? 's' : ''))) + ')' : ''}">${mark ? `<span class="mono-pg-mark">${mark}</span>` : ''}</div>`;
+		/** Every property on the board as a small square, filled in when this player has it. */
+		_holdingsHtml(playerId) {
+			return this._propGroupSlots().map(slot => {
+				const cells = slot.members.map(pos => {
+					if (this._previewOwner(pos) !== playerId) return '<i></i>';
+					const prop = this.game.properties[pos];
+					const mark = prop.mortgaged ? 'm' : prop.houses >= 5 ? 'h' : prop.houses || '';
+					return `<i class="has${prop.mortgaged ? ' is-mortgaged' : ''}" style="--c:${slot.color}" title="${this.game.getSpace(pos).name}">${mark}</i>`;
+				}).join('');
+				return `<span class="mono-set" style="flex-grow:${slot.members.length}">${cells}</span>`;
 			}).join('');
-			return `<div class="mono-pg-cell${g.full ? ' full' : ''}" data-group="${g.key}" title="${g.key} — ${n} owned${g.full ? ' (full set)' : ''}">
-					<div class="mono-pg-stack" style="--pg-n:${n}">${cards}</div>
-					<span class="mono-pg-count">${n}</span>
-				</div>`;
 		}
 
-		/** The PROPERTIES grid for a dock: up to 10 group cells in a 2-row x 5-col layout (empty when
-		 * the player owns nothing). Rotation is handled by the parent .mono-dock-assets container as a
-		 * whole (see _renderPlayerCardHtml), so this is always built upright. */
-		_propertyRowHtml(playerId) {
-			const groups = this._groupedOwnedProperties(playerId);
-			if (!groups.length) return '';
-			return `<div class="mono-prop-grid">${groups.map(g => this._propGroupCellHtml(g)).join('')}</div>`;
-		}
 
-		/** Assigns each active dock slot (top/left/right = the 3 AI opponents, bottom = the human) a
-		 * player id, in table order starting just after the human - keeps the AI arrangement stable
-		 * around the board regardless of turn order, rather than reshuffling docks every turn. */
-		_dockAssignments() {
-			const order = ['bottom', 'left', 'top', 'right'];
-			const assignments = {};
-			this.game.players.forEach(p => { assignments[order[p.id % order.length]] = p; });
-			return assignments;
-		}
 
-/** Gutted dock: no boxed "player card" anymore - just a small name label (+ turn dot / jail flag),
-		 * with the cash piles and property clusters rendered as bare, unboxed elements tucked right
-		 * under/against the board's own frame on that side (see .mono-dock-* CSS - the whole dock is
-		 * a thin strip hugging the board edge, not a card floating off of it). */
-		_renderPlayerCardHtml(p, slot) {
-			const previewed = !!this._tradePreview && (p.id === this._tradePreview.fromId || p.id === this._tradePreview.toId);
+
+
+
+		_renderPlayerCardHtml(p) {
 			const isHuman = p.id === this.humanId;
-			const classes = 'mono-player-dock' + (p.bankrupt ? ' bankrupt' : '')
-				+ (this.game.currentPlayerIdx === p.id && !this.game.gameOver ? ' active' : '')
-				+ (previewed ? ' mono-player-dock-preview' : '')
-				+ (isHuman ? '' : (this._canProposeTradeNow() && !p.bankrupt ? ' mono-dock-tradeable' : ''));
-			// Win% + net worth used to live in the top HUD scoreboard; they're folded into each dock
-			// label now (see _renderPlayers / _updateWinProbabilities, which re-render docks when a
-			// fresh estimate lands). Win% shows a dash until the first Monte-Carlo estimate completes.
-			const worth = this._netWorth(p.id);
-			const winPct = (this.winProbs && this.winProbs[p.id] != null) ? Math.round(this.winProbs[p.id] * 100) + '%' : '—';
-			// EVERY dock gets the same upright CASH / PROPERTIES boxes; the whole .mono-dock-assets
-			// container is then rotated as a unit to face that seat (top 180deg, left/right 90deg,
-			// bottom upright - see DOCK_ROTATE.assetsClass and .mono-dock-assets-* CSS). Rotating the
-			// container as a whole (rather than the inner rows individually) means all four players'
-			// asset boxes are identical and just reoriented, so each takes the same footprint. A 90deg
-			// turn swaps width/height without changing the reserved layout box, so left/right are
-			// wrapped in a fixed-size viewport sized for the post-rotation footprint.
-			const cashHtml = this._cashStackHtml(this._previewCash(p.id));
-			const propsHtml = this._propertyRowHtml(p.id);
-			// CARDS box: only shown when the player actually holds Get Out of Jail Free card(s), so it
-			// doesn't add width to every dock in the common case of holding none.
-			const jailCards = this._previewJailCards ? this._previewJailCards(p.id) : p.getOutOfJailFree;
-			const cardsHtml = jailCards > 0
-				? `<div class="mono-asset-box mono-asset-cards"><div class="mono-asset-head">Cards</div>`
-					+ `<div class="mono-jailcard-row">`
-					+ Array.from({ length: Math.min(jailCards, 2) }, () => `<div class="mono-jailcard" title="Get Out of Jail Free">🎟️</div>`).join('')
-					+ (jailCards > 2 ? `<span class="mono-jailcard-count">×${jailCards}</span>` : '')
-					+ `</div></div>`
-				: '';
-			const rotate = DOCK_ROTATE[slot] || DOCK_ROTATE.bottom;
-			const inner = `<div class="mono-dock-assets${rotate.assetsClass ? ' ' + rotate.assetsClass : ''}">
-					<div class="mono-asset-box mono-asset-cash"><div class="mono-asset-head">Cash</div>${cashHtml}</div>
-					${propsHtml ? `<div class="mono-asset-box mono-asset-props"><div class="mono-asset-head">Properties</div>${propsHtml}</div>` : ''}
-					${cardsHtml}
-				</div>`;
-			const needsViewport = rotate.dir === 90 || rotate.dir === -90;
-			const assets = needsViewport ? `<div class="mono-dock-assets-viewport">${inner}</div>` : inner;
+			const turn = this.game.currentPlayerIdx === p.id && !this.game.gameOver;
+			const preview = this._tradePreview && (p.id === this._tradePreview.fromId || p.id === this._tradePreview.toId);
+			const canTrade = !isHuman && !p.bankrupt && this._canProposeTradeNow();
+			const win = this.winProbs && this.winProbs[p.id] != null ? Math.round(this.winProbs[p.id] * 100) + '%' : '-';
+			const cards = this._previewJailCards(p.id);
+			const title = canTrade ? `trade with ${p.name}` : `what ${p.name} ${isHuman ? 'own' : 'owns'}`;
 			return `
-				<div class="${classes}" data-player-id="${p.id}" title="${!isHuman && this._canProposeTradeNow() && !p.bankrupt ? `Click to propose a trade with ${p.name}` : ''}">
-					<div class="mono-player-label">
-						<span class="mono-player-name" style="color:${PLAYER_COLORS[p.id]}">${p.name}${p.bankrupt ? ' (out)' : ''}</span>
-						${this.game.currentPlayerIdx === p.id && !this.game.gameOver ? '<span class="mono-turn-dot" title="Current turn"></span>' : ''}
-						${p.inJail ? '<span class="mono-jail-indicator" title="In Jail">🔒</span>' : ''}
-					</div>
-					<div class="mono-player-stats">
-						<span class="mono-player-win" style="color:${PLAYER_COLORS[p.id]}" title="Live win probability (Monte-Carlo estimate)">${p.bankrupt ? '—' : winPct}</span>
-						<span class="mono-player-worth" title="Net worth (cash + property + houses)">≈$${worth}</span>
-					</div>
-					${assets}
-				</div>
-			`;
+				<button class="mono-player${turn ? ' is-turn' : ''}${p.bankrupt ? ' is-out' : ''}${preview ? ' is-preview' : ''}" data-player-id="${p.id}" title="${title}">
+					<span class="mono-player-head">
+						<span class="mono-piece" style="--c:${PLAYER_COLORS[p.id]}">${PIECES[p.id]}</span>
+						<b>${p.name}</b>
+						${p.bankrupt ? '<span class="mono-tag">out</span>' : ''}
+						${p.inJail ? '<span class="mono-tag">in jail</span>' : ''}
+						${cards > 0 ? `<span class="mono-tag" title="get out of jail free">jail card${cards > 1 ? ' x' + cards : ''}</span>` : ''}
+						<b class="mono-player-cash">$${this._previewCash(p.id)}</b>
+					</span>
+					<span class="mono-player-sub">
+						<span title="cash, property and houses">worth $${this._netWorth(p.id)}</span>
+						<span title="from playing out the rest of the game ${WIN_PROB_ROLLOUTS} times">${p.bankrupt ? '-' : win} to win</span>
+					</span>
+					<span class="mono-holdings">${this._holdingsHtml(p.id)}</span>
+				</button>`;
 		}
 
 		_renderPlayers() {
-			if (!this.game) {
-				Object.values(this.dockEls).forEach(el => { el.innerHTML = ''; });
-				return;
-			}
-			const assignments = this._dockAssignments();
-			Object.keys(this.dockEls).forEach(slot => {
-				const p = assignments[slot];
-				this.dockEls[slot].innerHTML = p ? this._renderPlayerCardHtml(p, slot) : '';
-			});
-			this.root.querySelectorAll('.mono-player-dock').forEach(dock => {
-				const pid = Number(dock.dataset.playerId);
-				if (pid === this.humanId) {
-					// human's own dock isn't a trade target - clicking it instead opens the full
-					// properties list, since the always-visible row can't show rent/mortgage detail
-					dock.addEventListener('click', () => this._modalPlayerProperties(pid));
-				} else {
-					// clicking anywhere on an opponent's dock proposes a trade with them, mirroring
-					// _onCellClick's board-click trade entry point; also doubles as their properties
-					// detail view when a trade can't currently be proposed
-					dock.addEventListener('click', () => {
-						if (this._canProposeTradeNow()) this._onDockClick(pid);
-						else this._modalPlayerProperties(pid);
-					});
-				}
+			this.seatEls.forEach((el, id) => {
+				const p = this.game && this.game.players[id];
+				const html = p ? this._renderPlayerCardHtml(p) : '';
+				// Leave an unchanged row alone so it keeps its hover and focus.
+				if (el._html !== html) { el._html = html; el.innerHTML = html; }
 			});
 		}
 
@@ -1707,7 +1306,7 @@
 			const rows = player.properties.slice().sort((a, b) => a - b).map(pos => {
 				const space = this.game.getSpace(pos);
 				const prop = this.game.properties[pos];
-				const barColor = (space.group && GROUP_COLORS[space.group]) || '#999';
+				const barColor = barColorOf(space);
 				let status;
 				if (prop.mortgaged) status = 'Mortgaged';
 				else if (prop.houses >= 5) status = 'Hotel';
@@ -1722,7 +1321,7 @@
 							<div class="mono-prop-card-name">${space.name}</div>
 							<div class="mono-prop-card-row">
 								<span class="mono-prop-status">${status}</span>
-								<span class="mono-prop-rent">$${rent} rent &middot; $${space.price} price</span>
+								<span class="mono-prop-rent">$${rent} rent, $${space.price} price</span>
 							</div>
 						</div>
 					</div>
@@ -1730,8 +1329,8 @@
 			}).join('');
 			const title = playerId === this.humanId ? 'Your Properties' : `${player.name}'s Properties`;
 			this.propsModalEl.innerHTML = `
-				<h3 style="color:${PLAYER_COLORS[playerId]}">${title}</h3>
-				<p class="mono-hint">${player.properties.length} propert${player.properties.length === 1 ? 'y' : 'ies'} &middot; Cash: $${player.money}</p>
+				<h3>${title}</h3>
+				<p class="mono-hint">${player.properties.length} propert${player.properties.length === 1 ? 'y' : 'ies'}, Cash: $${player.money}</p>
 				<div class="mono-prop-list">${rows || '<p class="mono-hint">No properties owned.</p>'}</div>
 				<div class="mono-modal-actions">
 					<button class="mono-btn secondary" id="mono-props-close">Close</button>
@@ -1744,37 +1343,30 @@
 		}
 
 		_renderControls() {
-			// The AI-speed control lives up in the fixed top-right corner (next to the theme toggle),
-			// out of the normal flow, so it doesn't add to the vertical height that has to fit on screen
-			// without scrolling. The in-flow #mono-controls now only carries the Start/Play-Again CTA.
-			this._renderSpeedControl();
-			this.controlsEl.innerHTML = '';
-			if (!this.game || this.game.gameOver) {
-				const btn = document.createElement('button');
-				btn.className = 'mono-btn';
-				btn.textContent = this.game && this.game.gameOver ? 'Play Again' : 'Start New Game';
-				btn.onclick = () => this.newGame(3);
-				this.controlsEl.appendChild(btn);
-			}
+			const playing = !!this.game && !this.game.gameOver;
+			this.tableEl.classList.toggle('no-game', !this.game);
+			this.controlsEl.style.display = playing ? 'none' : '';
+			if (playing) return;
+			const over = !!this.game;
+			const winner = over && this.game.winner;
+			this.controlsEl.innerHTML = `
+				${over ? `<p><b>${winner ? this._youVerb(`${winner.name} wins`) : 'nobody won'}</b></p>` : `
+				<p>you against 3 bots. they learned to play from about 415,000 simulated games (<a href="strategy.html">what they found</a>)</p>
+				<ul>
+					<li>hover over a property to see its rent</li>
+					<li>on your turn, click a bot's property to trade for it</li>
+				</ul>`}
+				<button class="mono-btn primary" id="mono-start">${over ? 'play again' : 'start game'}</button>`;
+			this.controlsEl.querySelector('#mono-start').onclick = () => this.newGame(3);
 		}
 
-		/** Renders the AI-speed dropdown into the fixed top-right control area (see index.html's
-		 * #mono-speed-control). Only shown while a game is actively in progress. */
-		_renderSpeedControl() {
-			const host = document.getElementById('mono-speed-control');
-			if (!host) return;
-			if (!this.game || this.game.gameOver) { host.innerHTML = ''; return; }
-			host.innerHTML = `<label>AI speed:</label>`;
-			const select = document.createElement('select');
-			[['Fast', 150], ['Normal', 650], ['Slow', 1400]].forEach(([label, val]) => {
-				const opt = document.createElement('option');
-				opt.value = val; opt.textContent = label;
-				if (val === this.speed) opt.selected = true;
-				select.appendChild(opt);
-			});
-			select.onchange = () => { this.speed = Number(select.value); };
-			host.appendChild(select);
+		/** The engine writes "You pays", people don't. */
+		_youVerb(text) {
+			const verb = v => ({ is: 'are', passes: 'pass', goes: 'go' })[v] || v.slice(0, -1);
+			const out = text.replace(/\bYou(<\/b>|<\/h3><p>)? (\w+s)\b/g, (_, tag, v) => `You${tag || ''} ${verb(v)}`);
+			return /^You\b/.test(text) ? out.replace(/, (goes|collects)\b/, (_, v) => ', ' + verb(v)) : out;
 		}
+
 
 		// ---- AI decision / game event notifications (unified queue, centered modal, click X to
 		// dismiss - covers both "an AI decided to do X" and "something automatic just happened,
@@ -1783,7 +1375,6 @@
 		// can be missed. ----
 
 		async _onAgentDecision(player, method, ctx, result) {
-			this._dlog('onAgentDecision:', method, 'player=', player.id, 'result=', result, 'money(all)=', Object.fromEntries(this.game.players.map(p => [p.id, p.money])));
 			// A resolved (accepted) trade is a direct player-to-player transfer of money/properties -
 			// applyTradeEffects has already run by the time this callback fires (see game.js's
 			// callAgent/handleTradeProposal), so tell _diffAndAnimate to fly bills/cards directly
@@ -1809,7 +1400,7 @@
 			try {
 				const html = this._describeAgentDecision(method, ctx, result, player);
 				if (!html) return; // no-op decision (e.g. nothing to build, declined to act) - skip the popup
-				await this._queueEventPopup(html, PLAYER_COLORS[player.id]);
+				await this._queueEventPopup(html);
 			} catch (err) {
 				console.error('AI decision popup failed to render (continuing game):', err);
 			}
@@ -1880,7 +1471,7 @@
 					const { trade, proposer } = ctx;
 					const gets = this._describeTradeSide(trade.offerProps, trade.offerMoney, trade.offerCards);
 					const gives = this._describeTradeSide(trade.requestProps, trade.requestMoney, trade.requestCards);
-					return `<h3>${player.name}</h3><p>${result ? 'Accepts' : 'Rejects'} the trade offer from ${proposer.name}:</p><p><b>Would receive:</b> ${gets}</p><p><b>Would give up:</b> ${gives}</p>`;
+					return `<h3>${player.name}</h3><p>${result ? 'Accepts' : 'Rejects'} the trade offer from ${proposer.name}:</p><p><b>gets:</b> ${gets}</p><p><b>gives up:</b> ${gives}</p>`;
 				}
 				default:
 					return null;
@@ -1914,11 +1505,10 @@
 				// fired (drawCard runs before emitEvent for non-cascading cards - see game.js
 				// drawCardAndNotify), so the card animation finishing is this path's "screen is clear"
 				// checkpoint where those flying bills fire - mirroring _drainEventQueue's dismiss.
-				this._diffAndAnimate('cardDraw');
+				this._diffAndAnimate();
 				return;
 			}
 			const html = this._describeGameEvent(type, data);
-			this._dlog('onGameEvent:', type, 'player=', data.player ? data.player.id : undefined, 'amount=', data.amount, 'money(all)=', Object.fromEntries(this.game.players.map(p => [p.id, p.money])));
 			// Unambiguous player-to-player cases the callback data already tells us directly, so
 			// _diffAndAnimate doesn't have to guess from the money diff alone - see that method's
 			// comment on why pure diffing can occasionally be ambiguous. Both rent and a
@@ -1937,34 +1527,34 @@
 			else if (type === 'bankruptcy' && data.creditor) { this._setTxHintIfNew({ type: 'bankruptcyCreditor', fromId: data.player.id, toId: data.creditor.id }); }
 			this._renderAll(); // reflect this event's already-applied effects (rent, tax, bankruptcy, etc.) in dock numbers/board immediately - flying-bill animation itself waits for a checkpoint (see _renderAll's comment)
 			if (!html) return;
-			await this._queueEventPopup(html, null);
+			await this._queueEventPopup(html);
 		}
 
 		_describeGameEvent(type, data) {
 			const color = (p) => PLAYER_COLORS[p.id];
 			switch (type) {
 				case 'card': {
-					const deckLabel = data.deck === 'chest' ? '🎴 Fortune Chest' : '🎴 Wild Fate';
-					return `<div class="mono-event-title">${deckLabel}</div><p><b style="color:${color(data.player)}">${data.player.name}</b> draws: ${data.card.text}</p>`;
+					const deckLabel = data.deck === 'chest' ? 'Fortune Chest' : 'Wild Fate';
+					return `<div class="mono-event-title">${deckLabel}</div><p><b class="who" style="--c:${color(data.player)}">${data.player.name}</b> draws: ${data.card.text}</p>`;
 				}
 				case 'rent':
-					return `<div class="mono-event-title">💰 Rent</div><p><b style="color:${color(data.player)}">${data.player.name}</b> pays <b>$${data.amount}</b> to <b style="color:${color(data.owner)}">${data.owner.name}</b> for ${data.spaceName}.</p>`;
+					return `<div class="mono-event-title">Rent</div><p><b class="who" style="--c:${color(data.player)}">${data.player.name}</b> pays <b>$${data.amount}</b> to <b class="who" style="--c:${color(data.owner)}">${data.owner.name}</b> for ${data.spaceName}.</p>`;
 				case 'tax':
-					return `<div class="mono-event-title">🧾 Tax</div><p><b style="color:${color(data.player)}">${data.player.name}</b> pays <b>$${data.amount}</b> in ${data.spaceName}.</p>`;
+					return `<div class="mono-event-title">Tax</div><p><b class="who" style="--c:${color(data.player)}">${data.player.name}</b> pays <b>$${data.amount}</b> in ${data.spaceName}.</p>`;
 				case 'passGo':
-					return `<div class="mono-event-title">🏁 Passed Start</div><p><b style="color:${color(data.player)}">${data.player.name}</b> collects $${data.amount}.</p>`;
+					return `<div class="mono-event-title">Passed Start</div><p><b class="who" style="--c:${color(data.player)}">${data.player.name}</b> collects $${data.amount}.</p>`;
 				case 'gotojail':
-					return `<div class="mono-event-title">🚔 Go To Jail</div><p><b style="color:${color(data.player)}">${data.player.name}</b> is sent to jail${data.reason === 'doubles' ? ' (3 doubles in a row)' : ''}.</p>`;
+					return `<div class="mono-event-title">Go To Jail</div><p><b class="who" style="--c:${color(data.player)}">${data.player.name}</b> is sent to jail${data.reason === 'doubles' ? ' (3 doubles in a row)' : ''}.</p>`;
 				case 'jailOutcome':
-					if (data.outcome === 'rolledDoubles') return `<div class="mono-event-title">🔓 Jail</div><p><b style="color:${color(data.player)}">${data.player.name}</b> rolls doubles and gets out of jail free.</p>`;
-					if (data.outcome === 'forcedBail') return `<div class="mono-event-title">🔓 Jail</div><p><b style="color:${color(data.player)}">${data.player.name}</b> failed 3 rolls and is forced to pay bail.</p>`;
+					if (data.outcome === 'rolledDoubles') return `<div class="mono-event-title">Jail</div><p><b class="who" style="--c:${color(data.player)}">${data.player.name}</b> rolls doubles and gets out of jail free.</p>`;
+					if (data.outcome === 'forcedBail') return `<div class="mono-event-title">Jail</div><p><b class="who" style="--c:${color(data.player)}">${data.player.name}</b> failed 3 rolls and is forced to pay bail.</p>`;
 					return null;
 				case 'bankruptcy':
-					return `<div class="mono-event-title">💥 Bankrupt</div><p><b style="color:${color(data.player)}">${data.player.name}</b> is bankrupt${data.creditor ? `, assets go to <b style="color:${color(data.creditor)}">${data.creditor.name}</b>` : ' and is out of the game'}.</p>`;
+					return `<div class="mono-event-title">Bankrupt</div><p><b class="who" style="--c:${color(data.player)}">${data.player.name}</b> is bankrupt${data.creditor ? `, assets go to <b class="who" style="--c:${color(data.creditor)}">${data.creditor.name}</b>` : ' and is out of the game'}.</p>`;
 				case 'auctionResult':
 					return data.winner
-						? `<div class="mono-event-title">🔨 Auction</div><p><b style="color:${color(data.winner)}">${data.winner.name}</b> wins ${data.spaceName} for <b>$${data.amount}</b>.</p>`
-						: `<div class="mono-event-title">🔨 Auction</div><p>No bids for ${data.spaceName} — stays with the bank.</p>`;
+						? `<div class="mono-event-title">Auction</div><p><b class="who" style="--c:${color(data.winner)}">${data.winner.name}</b> wins ${data.spaceName} for <b>$${data.amount}</b>.</p>`
+						: `<div class="mono-event-title">Auction</div><p>No bids for ${data.spaceName}, the bank keeps it.</p>`;
 				default:
 					return null;
 			}
@@ -1979,9 +1569,9 @@
 		 * notices) rather than requiring a click - clicking it just skips the wait early. The caller
 		 * in game.js awaits this (via onAgentDecision/onEvent), so nothing else in the turn proceeds
 		 * until the notice has cleared. */
-		_queueEventPopup(html, borderColor) {
+		_queueEventPopup(html) {
 			return new Promise(resolve => {
-				this._eventQueue.push({ html, borderColor, resolve });
+				this._eventQueue.push({ html: this._youVerb(html), resolve });
 				this._drainEventQueue();
 			});
 		}
@@ -1989,19 +1579,14 @@
 		_drainEventQueue() {
 			if (this._eventShowing || !this._eventQueue.length) return;
 			this._eventShowing = true;
-			const { html, borderColor, resolve } = this._eventQueue.shift();
-			const noticeText = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-			this._dlog('notice SHOW:', noticeText);
-			this.eventNoticeEl.style.borderColor = borderColor || '';
+			const { html, resolve } = this._eventQueue.shift();
 			this.eventNoticeEl.innerHTML = html;
 			this.eventNoticeEl.style.display = 'block';
 			this._centerTitleEl().style.display = 'none';
 			const dismiss = () => {
-				this._dlog('notice DISMISS:', noticeText);
 				if (this._eventDismissTimer) { clearTimeout(this._eventDismissTimer); this._eventDismissTimer = null; }
 				this.eventNoticeEl.style.display = 'none';
 				this.eventNoticeEl.innerHTML = '';
-				this.eventNoticeEl.style.borderColor = '';
 				this.eventNoticeEl.onclick = null;
 				this._centerTitleEl().style.display = '';
 				this._eventShowing = false;
@@ -2010,7 +1595,7 @@
 				// whatever changed while this notice was up (and anything that happened right before
 				// it, still unanimated) actually fires. See _renderAll's comment for why this can't
 				// just live there instead.
-				this._diffAndAnimate('noticeDismiss:' + noticeText.slice(0, 40));
+				this._diffAndAnimate();
 				resolve();
 				this._drainEventQueue(); // show the next queued notification, if any
 			};
@@ -2060,32 +1645,15 @@
 
 		// ---- Dice roll ----
 
-		_showRollButton(ctx) {
-			this._positionDiceForCurrentPlayer();
-			// The static dice panel now only carries the human's Roll button; the actual dice are
-			// thrown as separate FX elements in _animateDiceThrow (fired from onRoll for every player).
-			// Hide the two static die images so they don't sit alongside the thrown ones.
-			this.diceAreaEl.style.display = 'flex';
-			this.die1El.style.display = 'none';
-			this.die2El.style.display = 'none';
-			// _autoRoll: the player already pressed "Roll Dice" in the pre-roll action bar, so don't make
-			// them click again - resolve straight away and let onRoll throw the dice.
+		_showRollButton() {
+			// Already pressed roll (or chose to roll in jail), so don't ask twice.
 			if (this._autoRoll) {
 				this._autoRoll = false;
-				this.rollBtnEl.style.display = 'none';
 				this.humanAgent.resolve('roll', true);
 				return;
 			}
-			this.rollBtnEl.style.display = 'inline-block';
-			this.rollBtnEl.disabled = false;
-			this.rollBtnEl.textContent = '🎲 Roll Dice';
-			this.rollBtnEl.onclick = () => {
-				this.rollBtnEl.disabled = true;
-				this.rollBtnEl.style.display = 'none';
-				// Resolve decideRoll; the engine then computes the real (seeded) roll and fires onRoll,
-				// which runs the throw animation with the true face values.
-				this.humanAgent.resolve('roll', true);
-			};
+			this._humanPhase = 'roll';
+			this._renderActionBar();
 		}
 
 		/** Physical dice-throw: two dice are flung from the active player's edge, tumble/skid across the
@@ -2110,14 +1678,8 @@
 				const boardRect = this.boardEl.getBoundingClientRect();
 				const half = Math.min(boardRect.width, boardRect.height) / 2;
 				const settleSpread = half * 0.28;   // how far from dead-center the dice may settle
-				// throw origin: from the active player's edge (dice come "off" their seat toward center)
-				const slot = this._currentSeatSlot();
-				const edge = half * 0.82;
-				const originByCorner = {
-					bottom: { x: 0, y: edge }, top: { x: 0, y: -edge },
-					left: { x: -edge, y: 0 }, right: { x: edge, y: 0 }
-				};
-				const origin = originByCorner[slot] || { x: 0, y: edge };
+				// thrown in from the side the players are on
+				const origin = { x: half * 0.82, y: (Math.random() - 0.5) * half };
 
 				// The dice come to rest as a neat, centered PAIR in the middle of the board (side by side,
 				// a small gap between them) rather than scattered at random spots - and during the
@@ -2131,9 +1693,9 @@
 
 				const faces = [d1, d2];
 				const dice = faces.map((face, i) => {
-					const el = document.createElement('img');
+					const el = document.createElement('span');
 					el.className = 'mono-die mono-thrown-die';
-					el.src = this._diceSrc(1 + Math.floor(Math.random() * 6)); // start on a random face
+					el.dataset.face = 1 + Math.floor(Math.random() * 6); // start on a random face
 					el.style.left = (boardCenter.x + origin.x) + 'px';
 					el.style.top = (boardCenter.y + origin.y) + 'px';
 					el.style.transform = 'translate(-50%, -50%) rotate(0deg) scale(0.7)';
@@ -2165,7 +1727,7 @@
 
 				if (reduceMotion) {
 					dice.forEach(d => {
-						d.el.src = this._diceSrc(d.face);
+						d.el.dataset.face = d.face;
 						d.el.style.left = d.sx + 'px'; d.el.style.top = d.sy + 'px';
 						d.el.style.transform = 'translate(-50%, -50%) scale(1)';
 					});
@@ -2187,7 +1749,7 @@
 					const elapsed = performance.now() - startT;
 					const locked = elapsed >= tumbleMs - lockMs;
 					dice.forEach(d => {
-						d.el.src = this._diceSrc(locked ? d.face : (1 + Math.floor(Math.random() * 6)));
+						d.el.dataset.face = locked ? d.face : (1 + Math.floor(Math.random() * 6));
 					});
 					if (locked) return; // stop cycling once the true faces are showing; they stay put to rest
 					// ease-out: slow the face changes as the roll winds down
@@ -2224,7 +1786,7 @@
 				setTimeout(() => {
 					tumbling = false;
 					dice.forEach(d => {
-						d.el.src = this._diceSrc(d.face); // belt-and-suspenders: ensure true face shows
+						d.el.dataset.face = d.face; // belt-and-suspenders: ensure true face shows
 						d.el.style.transitionDuration = convergeMs + 'ms';
 						d.el.style.left = d.sx + 'px';
 						d.el.style.top = d.sy + 'px';
@@ -2237,14 +1799,6 @@
 			});
 		}
 
-		/** The active player's seat slot ('bottom'|'top'|'left'|'right'), for aiming the dice throw. */
-		_currentSeatSlot() {
-			const assignments = this._dockAssignments();
-			for (const key of Object.keys(assignments)) {
-				if (assignments[key] && assignments[key].id === this.game.currentPlayerIdx) return key;
-			}
-			return 'bottom';
-		}
 
 		_clearThrownDice() {
 			if (this._thrownDiceEl) { this._thrownDiceEl.remove(); this._thrownDiceEl = null; }
@@ -2267,8 +1821,8 @@
 			// trade/auction) - the modal closing is this path's "board is clear again" checkpoint, so
 			// the flying-bill/property animation for whatever the human's choice just changed fires
 			// here rather than inside _renderAll (see its comment for why).
-			if (deferCheckpoint) setTimeout(() => this._diffAndAnimate('hideModal(deferred)'), 0);
-			else this._diffAndAnimate('hideModal');
+			if (deferCheckpoint) setTimeout(() => this._diffAndAnimate(), 0);
+			else this._diffAndAnimate();
 		}
 
 		/** How many of a purchasable space's "set" the player would own after acquiring `pos`, and the
@@ -2293,16 +1847,16 @@
 			let setCallout = '';
 			if (prog) {
 				const completes = prog.owned === prog.total;
-				setCallout = `<div class="mono-buy-callout${completes ? ' complete' : ''}">${completes ? '🎉 Completes your ' + prog.label + '!' : `You'd own ${prog.owned} of ${prog.total} ${prog.label}`}</div>`;
+				setCallout = `<div class="mono-buy-callout${completes ? ' complete' : ''}">${completes ? 'Completes your ' + prog.label + '!' : `this makes ${prog.owned} of ${prog.total} ${prog.label}`}</div>`;
 			}
 			this._showModal(`
-				<h3>Buy this property?</h3>
+				<h3>Buy ${space.name}?</h3>
 				<div class="mono-deed-card">${this._deedTipHtml(ctx.pos)}</div>
 				${setCallout}
-				<p class="mono-buy-cash">Your cash: <b>$${ctx.player.money}</b> → <b>$${ctx.player.money - space.price}</b> after buying</p>
+				<p class="mono-buy-cash">you have $${ctx.player.money}, $${ctx.player.money - space.price} after</p>
 				<div class="mono-modal-actions">
-					<button class="mono-btn" id="mono-buy-yes" ${afford ? '' : 'disabled title="Not enough cash"'}>Buy for $${space.price}</button>
-					<button class="mono-btn secondary" id="mono-buy-no">Pass (go to auction)</button>
+					<button class="mono-btn primary" id="mono-buy-yes" ${afford ? '' : 'disabled title="Not enough cash"'}>Buy for $${space.price}</button>
+					<button class="mono-btn secondary" id="mono-buy-no">auction it</button>
 				</div>
 			`);
 			// Buying is resolved by the human clicking here, but the actual money/property mutation
@@ -2326,7 +1880,6 @@
 				spaceName: data.spaceName,
 				highBid: 0,
 				highBidder: null,
-				history: [],           // [{playerId, outcome:'raise'|'pass', bid}]
 				out: new Set()         // ids that have withdrawn
 			};
 			this.auctionBackdrop.style.display = 'flex';
@@ -2338,7 +1891,6 @@
 			this._auction.highBid = data.highBid;
 			this._auction.highBidder = data.highBidder;
 			if (data.outcome === 'pass') this._auction.out.add(data.playerId);
-			this._auction.history.push({ playerId: data.playerId, outcome: data.outcome, bid: data.bid });
 			this._renderAuctionRoom(data.playerId);
 			// pace AI raises so the room reads as a live back-and-forth rather than instant; the human's
 			// own bids were already resolved interactively so they don't need an extra pause here
@@ -2356,18 +1908,12 @@
 				const cls = 'mono-auc-seat' + (isOut ? ' out' : '') + (isHigh ? ' high' : '') + (activeId === p.id ? ' pinged' : '') + (p.id === this.humanId ? ' you' : '');
 				const status = p.bankrupt ? 'bankrupt' : (isOut ? 'withdrew' : (isHigh ? `$${a.highBid}` : 'in'));
 				return `<div class="${cls}">
-					<span class="mono-auc-token">${PLAYER_TOKENS[p.id] || '●'}</span>
-					<span class="mono-auc-name" style="color:${PLAYER_COLORS[p.id]}">${p.name}</span>
+					<span class="mono-piece" style="--c:${PLAYER_COLORS[p.id]}">${PIECES[p.id]}</span>
+					<span class="mono-auc-name who" style="--c:${PLAYER_COLORS[p.id]}">${p.name}</span>
 					<span class="mono-auc-status">${status}</span>
 					<span class="mono-auc-cash">$${p.money}</span>
 				</div>`;
 			}).join('');
-			const historyHtml = a.history.slice(-6).map(h => {
-				const name = this.game.players[h.playerId].name;
-				return h.outcome === 'raise'
-					? `<div class="mono-auc-hist-line"><b style="color:${PLAYER_COLORS[h.playerId]}">${name}</b> bids $${h.bid}</div>`
-					: `<div class="mono-auc-hist-line mono-hint">${name} withdraws</div>`;
-			}).join('') || '<div class="mono-hint">No bids yet.</div>';
 			const highName = a.highBidder !== null ? this.game.players[a.highBidder].name : null;
 
 			// human's controls (only interactive while it's the human's turn to bid - see _modalAuctionBid
@@ -2382,19 +1928,18 @@
 			}).join('');
 
 			this.auctionRoomEl.innerHTML = `
-				<h3>🔨 Auction</h3>
+				<h3>Auction</h3>
 				<div class="mono-deed-card">${this._deedTipHtml(a.pos)}</div>
-				<div class="mono-auc-high">High bid: <b>$${a.highBid}</b> ${highName ? `<span style="color:${PLAYER_COLORS[a.highBidder]}">(${highName})</span>` : '<span class="mono-hint">— no bids</span>'}</div>
+				<div class="mono-auc-high">High bid: <b>$${a.highBid}</b> ${highName ? `<span class="who" style="--c:${PLAYER_COLORS[a.highBidder]}">(${highName})</span>` : '<span class="mono-hint">no bids yet</span>'}</div>
 				<div class="mono-auc-seats">${seats}</div>
-				<div class="mono-auc-history">${historyHtml}</div>
 				<div class="mono-auc-controls">
 					<div class="mono-auc-quickrow">${quickBtns}</div>
 					<div class="mono-auc-customrow">
 						<input type="number" id="mono-auc-input" min="${minBid}" max="${human.money}" value="${Math.min(minBid, human.money)}" class="mono-input" ${canBid ? '' : 'disabled'}>
-						<button class="mono-btn" id="mono-auc-bid" ${canBid ? '' : 'disabled'}>Bid</button>
+						<button class="mono-btn primary" id="mono-auc-bid" ${canBid ? '' : 'disabled'}>Bid</button>
 						<button class="mono-btn secondary" id="mono-auc-pass" ${canBid ? '' : 'disabled'}>Withdraw</button>
 					</div>
-					<div class="mono-auc-prompt">${canBid ? `Your turn — min bid $${minBid}` : (a.humanTurn ? '' : 'Waiting for other bidders…')}</div>
+					<div class="mono-auc-prompt">${canBid ? `your bid, at least $${minBid}` : (a.humanTurn ? '' : 'waiting for the others')}</div>
 				</div>
 			`;
 
@@ -2430,8 +1975,8 @@
 		_showAuctionResult(data) {
 			return new Promise(resolve => {
 				const banner = data.winner
-					? `<div class="mono-auc-result win">🔨 <b style="color:${PLAYER_COLORS[data.winner.id]}">${data.winner.name}</b> wins ${data.spaceName} for <b>$${data.amount}</b>!</div>`
-					: `<div class="mono-auc-result">No bids — ${data.spaceName} stays with the bank.</div>`;
+					? `<div class="mono-auc-result win"><b class="who" style="--c:${PLAYER_COLORS[data.winner.id]}">${data.winner.name}</b> wins ${data.spaceName} for <b>$${data.amount}</b>!</div>`
+					: `<div class="mono-auc-result">No bids, the bank keeps ${data.spaceName}.</div>`;
 				const bannerEl = document.createElement('div');
 				bannerEl.innerHTML = banner;
 				this.auctionRoomEl.insertBefore(bannerEl.firstChild, this.auctionRoomEl.firstChild);
@@ -2460,29 +2005,28 @@
 		_modalJail(ctx) {
 			const canCard = ctx.player.getOutOfJailFree > 0;
 			const canPay = ctx.player.money >= Board.JAIL_FINE;
-			const attemptsLeft = 3 - ctx.player.jailTurns;
 			this._showModal(`
-				<h3>🔒 You're in Jail</h3>
-				<p>Roll attempt <b>${ctx.player.jailTurns + 1} of 3</b> — ${attemptsLeft} left. Roll doubles to get out free, or buy your way out now.</p>
+				<h3>You're in Jail</h3>
+				<p>try ${ctx.player.jailTurns + 1} of 3. doubles gets you out free</p>
 				<div class="mono-modal-actions vertical">
-					${canCard ? '<button class="mono-btn" id="mono-jail-card">🎟️ Use Get Out of Jail Free card</button>' : ''}
-					${canPay ? `<button class="mono-btn" id="mono-jail-pay">💵 Pay $${Board.JAIL_FINE} bail</button>` : ''}
-					<button class="mono-btn secondary" id="mono-jail-stay">🎲 Try to roll doubles</button>
+					${canCard ? '<button class="mono-btn" id="mono-jail-card">Use Get Out of Jail Free card</button>' : ''}
+					${canPay ? `<button class="mono-btn" id="mono-jail-pay">Pay $${Board.JAIL_FINE} bail</button>` : ''}
+					<button class="mono-btn secondary" id="mono-jail-stay">Try to roll doubles</button>
 				</div>
 			`);
 			if (canCard) this.modalEl.querySelector('#mono-jail-card').onclick = () => { this._hideModal(); this.humanAgent.resolve('jail', 'card'); };
 			if (canPay) this.modalEl.querySelector('#mono-jail-pay').onclick = () => { this._hideModal(); this.humanAgent.resolve('jail', 'pay'); };
-			this.modalEl.querySelector('#mono-jail-stay').onclick = () => { this._hideModal(); this.humanAgent.resolve('jail', 'stay'); };
+			this.modalEl.querySelector('#mono-jail-stay').onclick = () => { this._autoRoll = true; this._hideModal(); this.humanAgent.resolve('jail', 'stay'); };
 		}
 
 		_modalLiquidation(ctx) {
 			const rows = ctx.sellable.map((s, i) => {
 				const space = this.game.getSpace(s.pos);
 				const label = s.type === 'mortgage' ? `Mortgage ${space.name}` : `Sell house on ${space.name}`;
-				return `<button class="mono-btn small" data-idx="${i}">${label} (+$${s.value})</button>`;
+				return `<button class="mono-btn" data-idx="${i}">${label} (+$${s.value})</button>`;
 			}).join('');
 			this._showModal(`
-				<h3>⚠️ Raise cash</h3>
+				<h3>Raise cash</h3>
 				<p>You need <b>$${ctx.amountNeeded}</b> but only have <b>$${ctx.player.money}</b>. Sell houses or mortgage properties to cover it, or risk bankruptcy.</p>
 				<div class="mono-modal-actions vertical">${rows}
 					<button class="mono-btn danger" id="mono-liq-stop">Stop (risk bankruptcy)</button>
@@ -2496,12 +2040,9 @@
 		}
 
 		// ---- Persistent action bar ----
-		// Replaces the old "choose an action" modal. Lives in the bottom dock, always visible, and
-		// reflects the current turn state (whose turn it is; and when it's the human's action phase,
-		// what they can do). Because it's non-modal, the board and docks stay fully clickable - so
-		// click-to-trade works throughout the human's turn, not just while a modal is up. Two action
-		// phases feed it: 'preRoll' (top of turn, before rolling - primary button rolls the dice) and
-		// 'action' (post-landing - primary button ends the turn). See _onHumanDecisionNeeded.
+		// The buttons beside the board. They are always there and grey out when it isn't your go, so
+		// nothing moves around between turns. 'preRoll' comes before rolling, 'action' after landing,
+		// and 'roll' is the rare case where the engine wants a roll without an action phase first.
 
 		/** Resolve the pending decideAction with `action` and tear down the bar's interactive state.
 		 * Any open Build/Manage popover is closed and the trade preview cleared first. */
@@ -2528,57 +2069,38 @@
 			// Don't blow away an open Build/Manage popover mid-interaction (a stray _renderAll during
 			// the human's own action phase would otherwise close it under them).
 			if (this.actionBarEl.querySelector('.mono-action-popover')) return;
-			if (!this.game || this.game.gameOver) { this.actionBarEl.innerHTML = ''; this.actionBarEl.className = 'mono-action-bar'; return; }
+			if (!this.game || this.game.gameOver) { this.actionBarEl.innerHTML = ''; this.actionBarEl.style.display = 'none'; return; }
+			this.actionBarEl.style.display = '';
 
 			const human = this.game.players[this.humanId];
 			const isHumanTurn = this.game.currentPlayerIdx === this.humanId;
 			const myActionPhase = isHumanTurn && !!this._humanPhase && this._canProposeTradeNow();
 
-			// Status line: unmistakable "whose turn", per the plan's turn-indicator goal.
-			let statusText, statusCls;
-			if (isHumanTurn) {
-				statusText = this._humanPhase === 'preRoll' ? '🎲 Your turn — roll when ready' : (this._humanPhase === 'action' ? '✅ Your turn — manage, trade, or end' : '⏳ Your turn…');
-				statusCls = 'you';
-			} else {
-				const active = this.game.players[this.game.currentPlayerIdx];
-				statusText = `💭 ${active.name} is thinking…`;
-				statusCls = 'ai';
-			}
-
-			if (!myActionPhase) {
-				// Not the human's interactive phase (AI turn, or human turn mid-roll/mid-animation):
-				// just the status line, no buttons.
-				this.actionBarEl.className = 'mono-action-bar ' + statusCls;
-				this.actionBarEl.innerHTML = `<div class="mono-action-status" style="${isHumanTurn ? 'color:' + PLAYER_COLORS[this.humanId] : ''}">${statusText}</div>`;
-				return;
-			}
-
-			// Interactive: primary button + action triggers.
-			const buildable = human.properties.filter(pos => this.game.canBuildOn(human, pos));
-			// Manage covers sell-house / mortgage / unmortgage - available whenever you own anything.
-			const manageable = human.properties;
-			const otherPlayers = this.game.activePlayers().filter(p => p.id !== human.id);
-			// Primary button: "Roll Dice" before the roll, "Roll Again" after a doubles roll (another
-			// roll follows - see rollsAgain), and "End Turn" on a normal post-landing.
+			const mustRoll = isHumanTurn && this._humanPhase === 'roll';
 			const rollAgain = this._humanPhase === 'action' && this._rollsAgain;
-			const primaryLabel = this._humanPhase === 'preRoll' ? '🎲 Roll Dice' : (rollAgain ? '🎲 Roll Again' : 'End Turn ▶');
-			const primaryIsRoll = this._humanPhase === 'preRoll' || rollAgain;
+			const primaryIsRoll = mustRoll || this._humanPhase === 'preRoll' || rollAgain;
+			const primaryLabel = rollAgain ? 'roll again' : (this._humanPhase === 'action' ? 'end turn' : 'roll dice');
+			const active = this.game.players[this.game.currentPlayerIdx];
+			const buildable = human.properties.filter(pos => this.game.canBuildOn(human, pos));
+			const on = ok => (myActionPhase && ok ? '' : 'disabled');
 
-			// No status text/checkbox here - the buttons themselves make it clear it's your turn and
-			// what you can do. The status line only appears in the non-interactive state below (AI
-			// turns / mid-roll), where there are no buttons to convey it.
-			this.actionBarEl.className = 'mono-action-bar you interactive';
+			this.actionBarEl.className = 'mono-action-bar' + (myActionPhase || mustRoll ? ' is-mine' : '');
 			this.actionBarEl.innerHTML = `
+				<div class="mono-action-status">${isHumanTurn ? 'your turn' : `${active.name}'s turn`}</div>
 				<div class="mono-action-btns">
-					<button class="mono-btn small ghost" id="mono-ab-build" ${buildable.length ? '' : 'disabled title="No properties ready to build on"'}>🏠 Build</button>
-					<button class="mono-btn small ghost" id="mono-ab-manage" ${manageable.length ? '' : 'disabled'}>🏦 Manage</button>
-					<button class="mono-btn small ghost" id="mono-ab-trade" ${otherPlayers.length ? '' : 'disabled'}>🤝 Trade</button>
-					<button class="mono-btn ${primaryIsRoll ? 'primary' : ''}" id="mono-ab-primary">${primaryLabel}</button>
+					<button class="mono-btn" id="mono-ab-build" ${on(buildable.length)}>build</button>
+					<button class="mono-btn" id="mono-ab-manage" ${on(human.properties.length)}>manage</button>
+					<button class="mono-btn" id="mono-ab-trade" ${on(true)}>trade</button>
+					<button class="mono-btn primary" id="mono-ab-primary" ${myActionPhase || mustRoll ? '' : 'disabled'}>${primaryLabel}</button>
 				</div>
 			`;
 
 			this.actionBarEl.querySelector('#mono-ab-primary').onclick = () => {
-				if (primaryIsRoll) {
+				if (mustRoll) {
+					this._humanPhase = null;
+					this._renderActionBar();
+					this.humanAgent.resolve('roll', true);
+				} else if (primaryIsRoll) {
 					// preRoll, or a doubles "Roll Again": end this action loop (resolve done); the engine
 					// proceeds to the next roll. Flag _autoRoll so _showRollButton throws the dice
 					// straight away rather than making the player click a second on-board Roll button.
@@ -2613,23 +2135,23 @@
 					const space = this.game.getSpace(pos);
 					const afford = human.money >= space.houseCost;
 					const isHotel = this.game.properties[pos].houses === 4;
-					return `<button class="mono-btn small" data-action="build" data-pos="${pos}" ${afford ? '' : 'disabled title="Need $' + space.houseCost + '"'}>🏠 ${isHotel ? 'Build hotel' : 'Build house'} on ${space.name} <span class="mono-action-cost">$${space.houseCost}</span></button>`;
+					return `<button class="mono-btn" data-action="build" data-pos="${pos}" ${afford ? '' : 'disabled title="Need $' + space.houseCost + '"'}>${isHotel ? 'Build hotel' : 'Build house'} on ${space.name} <span class="mono-action-cost">$${space.houseCost}</span></button>`;
 				}).join('') || '<p class="mono-hint">Nothing to build right now.</p>';
 			} else {
 				const sellableHouses = human.properties.filter(pos => this.game.properties[pos].houses > 0);
 				const mortgageable = human.properties.filter(pos => !this.game.properties[pos].mortgaged && this.game.properties[pos].houses === 0);
 				const unmortgageable = human.properties.filter(pos => this.game.properties[pos].mortgaged);
 				rows = [
-					...sellableHouses.map(pos => `<button class="mono-btn small" data-action="sellHouse" data-pos="${pos}">🔻 Sell house on ${this.game.getSpace(pos).name}</button>`),
+					...sellableHouses.map(pos => `<button class="mono-btn" data-action="sellHouse" data-pos="${pos}">Sell house on ${this.game.getSpace(pos).name}</button>`),
 					...mortgageable.map(pos => {
 						const space = this.game.getSpace(pos);
-						return `<button class="mono-btn small" data-action="mortgage" data-pos="${pos}">🏦 Mortgage ${space.name} <span class="mono-action-cost">+$${Math.floor(space.price / 2)}</span></button>`;
+						return `<button class="mono-btn" data-action="mortgage" data-pos="${pos}">Mortgage ${space.name} <span class="mono-action-cost">+$${Math.floor(space.price / 2)}</span></button>`;
 					}),
 					...unmortgageable.map(pos => {
 						const space = this.game.getSpace(pos);
 						const cost = Math.ceil(space.price / 2 * 1.1);
 						const afford = human.money >= cost;
-						return `<button class="mono-btn small" data-action="unmortgage" data-pos="${pos}" ${afford ? '' : 'disabled title="Need $' + cost + '"'}>🔓 Unmortgage ${space.name} <span class="mono-action-cost">-$${cost}</span></button>`;
+						return `<button class="mono-btn" data-action="unmortgage" data-pos="${pos}" ${afford ? '' : 'disabled title="Need $' + cost + '"'}>Unmortgage ${space.name} <span class="mono-action-cost">-$${cost}</span></button>`;
 					})
 				].join('') || '<p class="mono-hint">Nothing to manage right now.</p>';
 			}
@@ -2668,7 +2190,7 @@
 			if (!el) return;
 			const target = this.game.players[targetId];
 			const empty = !state.offerProps.length && !state.requestProps.length && !state.offerMoney && !state.requestMoney && !state.offerCards && !state.requestCards;
-			if (empty) { el.className = 'mono-trade-fairness'; el.innerHTML = '<span class="mono-hint">Build an offer to see if they\'ll accept.</span>'; return; }
+			if (empty) { el.className = 'mono-trade-fairness'; el.innerHTML = '<span class="mono-hint">nothing in the offer yet</span>'; return; }
 			if (!target.agent || !target.agent.genome) { el.className = 'mono-trade-fairness'; el.innerHTML = ''; return; }
 			const genome = target.agent.genome;
 			const CARD_VAL = 60; // same flat jail-card value strategy.js uses in trade evaluation
@@ -2681,12 +2203,12 @@
 			const required = theyGive * (genome.tradeFairnessMargin || 1);
 			const surplus = theyGet - required;
 			let cls, label;
-			if (surplus >= 0) { cls = 'good'; label = '👍 Likely to accept'; }
-			else if (surplus >= -required * 0.2) { cls = 'close'; label = '🤔 Borderline — sweeten it a little'; }
-			else { cls = 'bad'; label = '👎 Unlikely to accept'; }
+			if (surplus >= 0) { cls = 'good'; label = "they'll probably take it"; }
+			else if (surplus >= -required * 0.2) { cls = 'close'; label = 'close, add a bit'; }
+			else { cls = 'bad'; label = "they won't take it"; }
 			el.className = 'mono-trade-fairness ' + cls;
 			el.innerHTML = `<div class="mono-fairness-label">${label}</div>`
-				+ `<div class="mono-fairness-detail">They receive ≈$${Math.round(theyGet)} · give up ≈$${Math.round(theyGive)}</div>`;
+				+ `<div class="mono-fairness-detail">to them it's getting $${Math.round(theyGet)} for $${Math.round(theyGive)}</div>`;
 		}
 
 		// ---- Trade tray (docked side panel, non-modal) ----
@@ -2719,6 +2241,7 @@
 				rejected: !!(prefill && prefill.rejected)
 			};
 			this.tradeTrayEl.style.display = 'flex';
+			this.tableEl.classList.add('is-trading');
 			this._renderTradeTray();
 		}
 
@@ -2785,34 +2308,34 @@
 			// side as removable chips
 			const chips = (posList, side) => posList.map(pos => {
 				const space = this.game.getSpace(pos);
-				const barColor = (space.group && GROUP_COLORS[space.group]) || (space.type === 'rail' ? '#555' : (space.type === 'utility' ? '#888' : '#999'));
+				const barColor = barColorOf(space);
 				return `<button class="mono-trade-chip" data-side="${side}" data-pos="${pos}" title="Remove"><span class="mono-trade-chip-bar" style="background:${barColor}"></span>${space.name} <span class="mono-trade-chip-x">×</span></button>`;
-			}).join('') || '<span class="mono-hint">Click your board tiles to add</span>';
+			}).join('') || '<span class="mono-hint">click your properties</span>';
 			const theirChips = (posList, side) => posList.map(pos => {
 				const space = this.game.getSpace(pos);
-				const barColor = (space.group && GROUP_COLORS[space.group]) || (space.type === 'rail' ? '#555' : (space.type === 'utility' ? '#888' : '#999'));
+				const barColor = barColorOf(space);
 				const ask = target.agent ? ` <span class="mono-trade-chip-ask" data-pos="${pos}" title="Estimated asking value"></span>` : '';
 				return `<button class="mono-trade-chip" data-side="${side}" data-pos="${pos}" title="Remove"><span class="mono-trade-chip-bar" style="background:${barColor}"></span>${space.name} <span class="mono-trade-chip-x">×</span>${ask}</button>`;
-			}).join('') || `<span class="mono-hint">Click ${target.name}'s tiles to add</span>`;
+			}).join('') || `<span class="mono-hint">click ${target.name}'s properties</span>`;
 
 			this.tradeTrayEl.innerHTML = `
 				<div class="mono-trade-tray-head">
-					<h3>🤝 Propose Trade</h3>
+					<h3>Propose Trade</h3>
 					<button class="mono-tray-close" id="mono-trade-close" title="Cancel" aria-label="Cancel">×</button>
 				</div>
-				${s.rejected ? `<p class="mono-hint" style="color:var(--accent-red,#e63946)">${target.name} rejected your last offer — adjust it and resend.</p>` : ''}
+				${s.rejected ? `<p class="mono-hint bad">${target.name} rejected your last offer.</p>` : ''}
 				<label class="mono-trade-target-row">Trade with:
 					<select id="mono-trade-target">
 						${s.otherPlayers.map(p => `<option value="${p.id}" ${p.id === s.targetId ? 'selected' : ''}>${p.name}</option>`).join('')}
 					</select>
 				</label>
-				<p class="mono-hint mono-trade-help">Click properties on the board (or the chips below) to add or remove them.${target.agent ? ' Or pick just one of theirs and <b>ask what they want for it</b>.' : ''}</p>
+				<div class="mono-trade-sides">
 				<div class="mono-trade-side-panel give">
 					<div class="mono-trade-side-head">You give</div>
 					<div class="mono-trade-chips">${chips(s.state.offerProps, 'offer')}</div>
 					<div class="mono-trade-extras">
 						<label>Cash $<input type="number" id="mono-trade-offer-money" value="${s.state.offerMoney}" min="0" max="${player.money}" class="mono-input small"></label>
-						<label class="mono-trade-cardbox"><input type="checkbox" id="mono-trade-offer-card" ${s.state.offerCards ? 'checked' : ''} ${player.getOutOfJailFree > 0 ? '' : 'disabled'}> 🎟️ Jail card</label>
+						<label class="mono-trade-cardbox"><input type="checkbox" id="mono-trade-offer-card" ${s.state.offerCards ? 'checked' : ''} ${player.getOutOfJailFree > 0 ? '' : 'disabled'}> Jail card</label>
 					</div>
 				</div>
 				<div class="mono-trade-side-panel get">
@@ -2820,15 +2343,16 @@
 					<div class="mono-trade-chips">${theirChips(s.state.requestProps, 'request')}</div>
 					<div class="mono-trade-extras">
 						<label>Cash $<input type="number" id="mono-trade-request-money" value="${s.state.requestMoney}" min="0" max="${target.money}" class="mono-input small"></label>
-						<label class="mono-trade-cardbox"><input type="checkbox" id="mono-trade-request-card" ${s.state.requestCards ? 'checked' : ''} ${target.getOutOfJailFree > 0 ? '' : 'disabled'}> 🎟️ Jail card</label>
+						<label class="mono-trade-cardbox"><input type="checkbox" id="mono-trade-request-card" ${s.state.requestCards ? 'checked' : ''} ${target.getOutOfJailFree > 0 ? '' : 'disabled'}> Jail card</label>
 					</div>
+				</div>
 				</div>
 				<div class="mono-trade-fairness" id="mono-trade-fairness"></div>
 				<div class="mono-trade-tray-actions">
-					<button class="mono-btn" id="mono-trade-send">Send Offer</button>
+					<button class="mono-btn primary" id="mono-trade-send">Send Offer</button>
 					<button class="mono-btn secondary" id="mono-trade-cancel">Cancel</button>
 				</div>
-				${target.agent ? `<button class="mono-btn secondary mono-trade-ask" id="mono-trade-ask" ${s.state.requestProps.length === 1 ? '' : 'disabled title="Pick exactly one of their properties to ask about"'}>🗣️ Ask what they want for it</button>` : ''}
+				${target.agent ? `<button class="mono-btn secondary mono-trade-ask" id="mono-trade-ask" ${s.state.requestProps.length === 1 ? '' : 'disabled title="Pick exactly one of their properties to ask about"'}>Ask what they want for it</button>` : ''}
 			`;
 
 			// chip clicks remove that property from its side
@@ -2844,7 +2368,7 @@
 			// asking-value hints for the target's properties (AI targets only)
 			this.tradeTrayEl.querySelectorAll('.mono-trade-chip-ask').forEach(el => {
 				const est = this._estimateAskingPrice(target, Number(el.dataset.pos));
-				if (est != null) el.textContent = `≈$${est}`;
+				if (est != null) el.textContent = `$${est}`;
 			});
 			this.tradeTrayEl.querySelector('#mono-trade-target').onchange = (e) => {
 				this._readTradeInputs();
@@ -2946,7 +2470,7 @@
 		 * Counter drops the human into the trade builder prefilled with these terms to adjust. Reject
 		 * returns to the action bar. @param trade proposer-framed (seller gives offer*, wants request*). */
 		_showAskedOffer(ctx, seller, trade, source) {
-			const header = `🗣️ ${seller.name} says they'd trade it for:`;
+			const header = `${seller.name} says they'd trade it for:`;
 			// human-framed conversion for readouts/prefill: human RECEIVES the seller's offer* side,
 			// GIVES the seller's request* side.
 			const humanReceives = this._describeTradeSide(trade.offerProps, trade.offerMoney, trade.offerCards);
@@ -2964,8 +2488,8 @@
 					</div>
 				</div>
 				<div class="mono-modal-actions">
-					<button class="mono-btn" id="mono-ask-accept">Accept</button>
-					<button class="mono-btn secondary" id="mono-ask-counter">Counter…</button>
+					<button class="mono-btn primary" id="mono-ask-accept">Accept</button>
+					<button class="mono-btn secondary" id="mono-ask-counter">Counter</button>
 					<button class="mono-btn secondary" id="mono-ask-reject">Reject</button>
 				</div>
 			`);
@@ -3019,7 +2543,7 @@
 		_closeTradeTray() {
 			this._tradeSession = null;
 			this._tradePreview = null;
-			if (this.tradeTrayEl) { this.tradeTrayEl.style.display = 'none'; this.tradeTrayEl.innerHTML = ''; }
+			if (this.tradeTrayEl) { this.tradeTrayEl.style.display = 'none'; this.tradeTrayEl.innerHTML = ''; this.tableEl.classList.remove('is-trading'); }
 			this._renderBoardState();
 			this._renderPlayers();
 		}
@@ -3046,8 +2570,8 @@
 			const roundNote = this._negotiationRound > 0
 				? `<p class="mono-hint">Negotiation round ${this._negotiationRound} of ${MonopolyUI.MAX_COUNTER_ROUNDS}</p>` : '';
 			const header = source === 'aiCounter'
-				? `🤝 ${proposer.name} counters with:`
-				: `🤝 ${proposer.name} offers a trade`;
+				? `${proposer.name} counters with:`
+				: `${proposer.name} offers a trade`;
 			this._showModal(`
 				<h3>${header}</h3>
 				${roundNote}
@@ -3062,8 +2586,8 @@
 					</div>
 				</div>
 				<div class="mono-modal-actions">
-					<button class="mono-btn" id="mono-trade-accept">Accept</button>
-					<button class="mono-btn secondary" id="mono-trade-counter">Counter…</button>
+					<button class="mono-btn primary" id="mono-trade-accept">Accept</button>
+					<button class="mono-btn secondary" id="mono-trade-counter">Counter</button>
 					<button class="mono-btn secondary" id="mono-trade-reject">Reject</button>
 				</div>
 			`);
@@ -3121,24 +2645,24 @@
 			const render = () => {
 				this._showModal(`
 					<h3>Counter ${proposer.name}'s offer</h3>
-					<p class="mono-hint">Adjust the deal and send it back. They'll accept, decline, or counter.</p>
+					<p class="mono-hint">change whatever you want and send it back</p>
 					<div class="mono-trade-cols">
 						<div>
 							<h4>You receive</h4>
 							${propRow(proposer.properties, 'receive', state.offerProps)}
 							<label>Cash: <input type="number" id="mono-counter-receive-money" value="${state.offerMoney}" min="0" max="${proposer.money}" class="mono-input small"></label>
-							<label class="mono-checkbox-row"><input type="checkbox" id="mono-counter-receive-card" ${state.offerCards ? 'checked' : ''} ${proposer.getOutOfJailFree > 0 ? '' : 'disabled'}> Get Out of Jail Free card</label>
+							<label class="mono-checkbox-row"><input type="checkbox" id="mono-counter-receive-card" ${state.offerCards ? 'checked' : ''} ${proposer.getOutOfJailFree > 0 ? '' : 'disabled'}> jail card</label>
 						</div>
 						<div>
 							<h4>You give up</h4>
 							${propRow(me.properties, 'give', state.requestProps)}
 							<label>Cash: <input type="number" id="mono-counter-give-money" value="${state.requestMoney}" min="0" max="${me.money}" class="mono-input small"></label>
-							<label class="mono-checkbox-row"><input type="checkbox" id="mono-counter-give-card" ${state.requestCards ? 'checked' : ''} ${me.getOutOfJailFree > 0 ? '' : 'disabled'}> Get Out of Jail Free card</label>
+							<label class="mono-checkbox-row"><input type="checkbox" id="mono-counter-give-card" ${state.requestCards ? 'checked' : ''} ${me.getOutOfJailFree > 0 ? '' : 'disabled'}> jail card</label>
 						</div>
 					</div>
 					<div class="mono-trade-fairness" id="mono-counter-fairness"></div>
 					<div class="mono-modal-actions">
-						<button class="mono-btn" id="mono-counter-send">Send counter</button>
+						<button class="mono-btn primary" id="mono-counter-send">Send counter</button>
 						<button class="mono-btn secondary" id="mono-counter-back">Back</button>
 					</div>
 				`);
@@ -3175,7 +2699,7 @@
 			const counter = this._proposerFramedFromState(ctx, state);
 			const accepts = this._aiWouldAccept(proposer, counter);
 			el.className = 'mono-trade-fairness ' + (accepts ? 'good' : 'bad');
-			el.innerHTML = `<div class="mono-fairness-label">${accepts ? '👍 They\'d likely accept this' : '👎 They\'d likely decline this'}</div>`;
+			el.innerHTML = `<div class="mono-fairness-label">${accepts ? 'they\'ll probably take it' : 'they won\'t take it'}</div>`;
 		}
 
 		/** Builds a proposer-framed trade object from the human's counter-builder state (which is
@@ -3221,7 +2745,7 @@
 			if (this._aiWouldAccept(proposer, counter)) {
 				this._commitTradeTerms(ctx.trade, counter);
 				this._hideModal();
-				this._queueEventPopup(`<h3>${proposer.name}</h3><p>Accepts your counteroffer.</p>`, PLAYER_COLORS[proposer.id]);
+				this._queueEventPopup(`<h3>${proposer.name}</h3><p>Accepts your counteroffer.</p>`);
 				this.humanAgent.resolve('tradeResponse', true);
 				return;
 			}
@@ -3229,7 +2753,7 @@
 			// take-it-or-leave-it (they can still Accept their own terms won't apply - so just reject).
 			if (this._negotiationRound >= MonopolyUI.MAX_COUNTER_ROUNDS) {
 				this._hideModal();
-				this._queueEventPopup(`<h3>${proposer.name}</h3><p>Rejects your counteroffer — negotiation over.</p>`, PLAYER_COLORS[proposer.id]).then(() => {
+				this._queueEventPopup(`<h3>${proposer.name}</h3><p>Rejects your counteroffer.</p>`).then(() => {
 					this.humanAgent.resolve('tradeResponse', false);
 				});
 				return;
@@ -3238,7 +2762,7 @@
 			const reCounter = this._aiReCounter(ctx, counter);
 			if (!reCounter) {
 				this._hideModal();
-				this._queueEventPopup(`<h3>${proposer.name}</h3><p>Can't find a deal — negotiation over.</p>`, PLAYER_COLORS[proposer.id]).then(() => {
+				this._queueEventPopup(`<h3>${proposer.name}</h3><p>Can't find a deal.</p>`).then(() => {
 					this.humanAgent.resolve('tradeResponse', false);
 				});
 				return;
