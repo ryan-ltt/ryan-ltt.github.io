@@ -1952,7 +1952,244 @@ const CSV = `date,rating
 2026-05-05,6
 2026-05-06,5
 2026-05-07,4
-2026-05-08,6`;
+2026-05-08,6
+2026-05-09,5
+2026-05-10,4
+2026-05-11,5
+2026-05-12,5
+2026-05-13,5
+2026-05-14,3
+2026-05-15,6
+2026-05-16,6
+2026-05-17,4
+2026-05-18,5
+2026-05-19,4
+2026-05-20,3
+2026-05-21,4
+2026-05-22,4
+2026-05-23,6
+2026-05-24,4
+2026-05-25,5
+2026-05-26,4
+2026-05-27,6
+2026-05-28,5
+2026-05-29,4
+2026-05-30,5
+2026-05-31,6
+2026-06-01,5
+2026-06-02,4
+2026-06-03,6
+2026-06-04,5
+2026-06-05,5
+2026-06-06,6
+2026-06-07,6
+2026-06-08,5
+2026-06-09,4
+2026-06-10,5
+2026-06-11,4
+2026-06-12,6
+2026-06-13,5
+2026-06-14,6
+2026-06-15,4
+2026-06-16,5
+2026-06-17,6
+2026-06-18,5
+2026-06-19,6
+2026-06-20,6
+2026-06-21,5
+2026-06-22,6
+2026-06-23,4
+2026-06-24,7
+2026-06-25,4
+2026-06-26,5
+2026-06-27,5
+2026-06-28,4
+2026-06-29,5
+2026-06-30,5
+2026-07-01,6
+2026-07-02,5
+2026-07-03,7
+2026-07-04,6
+2026-07-05,5
+2026-07-06,4
+2026-07-07,6
+2026-07-08,5
+2026-07-09,4
+2026-07-10,5
+2026-07-11,6
+2026-07-12,5
+2026-07-13,4
+2026-07-14,3
+2026-07-15,4
+2026-07-16,4
+2026-07-17,5
+2026-07-18,6
+2026-07-19,6
+2026-07-20,6
+2026-07-21,5
+2026-07-22,6
+2026-07-23,4
+2026-07-24,7
+2026-07-25,5
+2026-07-26,5
+2026-07-27,4
+2026-07-28,4
+2026-07-29,5
+2026-07-30,5
+2026-07-31,5
+2026-08-01,4
+2026-08-02,4
+2026-08-03,5
+2026-08-04,4
+2026-08-05,6
+2026-08-06,4
+2026-08-07,5
+2026-08-08,7
+2026-08-09,4
+2026-08-10,5
+2026-08-11,4
+2026-08-12,6
+2026-08-13,3
+2026-08-14,5
+2026-08-15,6
+2026-08-16,4
+2026-08-17,5
+2026-08-18,5
+2026-08-19,6
+2026-08-20,6
+2026-08-21,5
+2026-08-22,3
+2026-08-23,4
+2026-08-24,5
+2026-08-25,6
+2026-08-26,4
+2026-08-27,4
+2026-08-28,6
+2026-08-29,5
+2026-08-30,4
+2026-08-31,5
+2026-09-01,5
+2026-09-02,4
+2026-09-03,6
+2026-09-04,6
+2026-09-05,5
+2026-09-06,5
+2026-09-07,6
+2026-09-08,5
+2026-09-09,6
+2026-09-10,4
+2026-09-11,5
+2026-09-12,4
+2026-09-13,4
+2026-09-14,5
+2026-09-15,5
+2026-09-16,6
+2026-09-17,4
+2026-09-18,6
+2026-09-19,6
+2026-09-20,5
+2026-09-21,5
+2026-09-22,6
+2026-09-23,6
+2026-09-24,5
+2026-09-25,6
+2026-09-26,6
+2026-09-27,4
+2026-09-28,5
+2026-09-29,3
+2026-09-30,5
+2026-10-01,4
+2026-10-02,5
+2026-10-03,6
+2026-10-04,5
+2026-10-05,4
+2026-10-06,5
+2026-10-07,5
+2026-10-08,5
+2026-10-09,4
+2026-10-10,6
+2026-10-11,6
+2026-10-12,5
+2026-10-13,5
+2026-10-14,4
+2026-10-15,5
+2026-10-16,5
+2026-10-17,6
+2026-10-18,6
+2026-10-19,4
+2026-10-20,5
+2026-10-21,5
+2026-10-22,5
+2026-10-23,4
+2026-10-24,2
+2026-10-25,3
+2026-10-26,6
+2026-10-27,5
+2026-10-28,4
+2026-10-29,5
+2026-10-30,5
+2026-10-31,5
+2026-11-01,4
+2026-11-02,5
+2026-11-03,4
+2026-11-04,5
+2026-11-05,6
+2026-11-06,5
+2026-11-07,4
+2026-11-08,4
+2026-11-09,5
+2026-11-10,4
+2026-11-11,4
+2026-11-12,5
+2026-11-13,5
+2026-11-14,5
+2026-11-15,4
+2026-11-16,5
+2026-11-17,5
+2026-11-18,4
+2026-11-19,4
+2026-11-20,6
+2026-11-21,3
+2026-11-22,2
+2026-11-23,4
+2026-11-24,5
+2026-11-25,6
+2026-11-26,4
+2026-11-27,5
+2026-11-28,5
+2026-11-29,5
+2026-11-30,4
+2026-12-01,6
+2026-12-02,5
+2026-12-03,4
+2026-12-04,6
+2026-12-05,4
+2026-12-06,5
+2026-12-07,6
+2026-12-08,4
+2026-12-09,4
+2026-12-10,5
+2026-12-11,4
+2026-12-12,5
+2026-12-13,4
+2026-12-14,5
+2026-12-15,7
+2026-12-16,4
+2026-12-17,5
+2026-12-18,6
+2026-12-19,4
+2026-12-20,5
+2026-12-21,6
+2026-12-22,6
+2026-12-23,5
+2026-12-24,4
+2026-12-25,5
+2026-12-26,4
+2026-12-27,5
+2026-12-28,4
+2026-12-29,4
+2026-12-30,4
+2026-12-31,6`;
 
 const data = new Map();
 CSV.trim().split('\n').slice(1).forEach(line => {
@@ -1960,6 +2197,7 @@ CSV.trim().split('\n').slice(1).forEach(line => {
 	data.set(date, +rating);
 });
 
+const FONT = "Monaco, 'JetBrains Mono', monospace";
 const COLORS = ['#d32f2f','#e64a19','#f57c00','#fbc02d','#388e3c','#1976d2','#7b1fa2'];
 
 let mode = 'week';
@@ -2122,10 +2360,11 @@ function drawChart(labels, values, colors) {
 
 	ctx.clearRect(0, 0, W, H);
 
-	ctx.strokeStyle = '#ddd';
+	const dark = document.documentElement.classList.contains('dark');
+	ctx.strokeStyle = dark ? '#2c3e50' : '#ddd';
 	ctx.lineWidth = 1;
-	ctx.font = '11px Monaco';
-	ctx.fillStyle = '#999';
+	ctx.font = '11px ' + FONT;
+	ctx.fillStyle = dark ? '#9fb3c0' : '#999';
 	for (let r = minR; r <= maxR; r++) {
 		const y = padT + chartH - ((r - minR) / (maxR - minR)) * chartH;
 		ctx.beginPath();
@@ -2149,8 +2388,8 @@ function drawChart(labels, values, colors) {
 		ctx.fillRect(x, y, barW, barH);
 	}
 
-	ctx.fillStyle = '#555';
-	ctx.font = '10px Monaco';
+	ctx.fillStyle = dark ? '#cfe0e8' : '#555';
+	ctx.font = '10px ' + FONT;
 	ctx.textAlign = 'center';
 	const step = n <= 31 ? 1 : Math.ceil(n / 12);
 	for (let i = 0; i < n; i += step) {
@@ -2189,8 +2428,14 @@ function setMode(m) {
 initCursor();
 render();
 window.addEventListener('resize', render);
+// theme.js flips the class on <html>; the chart's colours are drawn, so redraw it
+new MutationObserver(render).observe(document.documentElement, { attributeFilter: ['class'] });
+// the chart's text is drawn once, so redraw it when the web font arrives
+document.fonts.load('11px "JetBrains Mono"').then(render);
 
 // --- Calendar table ---
+
+const RATING_NAMES = ['worst','bad','meh','avg','good','great','best'];
 
 function buildCalTable() {
 	const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
@@ -2270,8 +2515,7 @@ function buildCalTable() {
 					td.textContent = 'n/a';
 				} else {
 					td.textContent = v;
-					td.style.backgroundColor = colorForRating(v);
-					td.style.color = v >= 5 ? '#fff' : '#111';
+					td.className = 'r' + v;
 				}
 			}
 		}
@@ -2293,14 +2537,80 @@ function buildCalTable() {
 			if (v !== undefined) vals.push(v);
 		}
 		if (vals.length) {
-			const a = avg(vals);
-			td.textContent = a.toFixed(2);
-			td.style.backgroundColor = colorForRating(Math.round(a));
-			td.style.color = Math.round(a) >= 5 ? '#fff' : '#111';
+			td.textContent = avg(vals).toFixed(2);
 		} else {
 			td.textContent = '';
 		}
 	}
+
+	// heavier line after the day column and after each december
+	for (const tr of table.rows) {
+		if (tr === yearRow) {
+			for (const th of tr.cells) th.classList.add('year-end');
+			continue;
+		}
+		tr.cells[0].classList.add('year-end');
+		cols.forEach(({ m }, i) => {
+			if (m === 11) tr.cells[i + 1].classList.add('year-end');
+		});
+	}
+
+	document.getElementById('legend').innerHTML = RATING_NAMES
+		.map((name, i) => `<span class="r${i + 1}">${i + 1} ${name}</span>`).join('');
+}
+
+// --- Fullscreen ---
+
+const tableFrame = document.getElementById('table-frame');
+const fullscreenBtn = document.getElementById('fullscreen-btn');
+
+function setFullscreen(on) {
+	tableFrame.classList.toggle('fullscreen', on);
+	document.body.classList.toggle('table-fullscreen', on);
+	fullscreenBtn.textContent = on ? '✕' : '⛶';
+	fullscreenBtn.title = on ? 'Exit fullscreen' : 'Enter fullscreen';
+	syncMirror();
+	showLatest();
+}
+
+fullscreenBtn.addEventListener('click', () => setFullscreen(!tableFrame.classList.contains('fullscreen')));
+document.addEventListener('keydown', e => {
+	if (e.key === 'Escape' && tableFrame.classList.contains('fullscreen')) setFullscreen(false);
+});
+
+function syncMirror() {
+	document.getElementById('table-mirror-inner').style.width =
+		document.getElementById('table-scroll').scrollWidth + 'px';
+}
+
+// start at the newest month
+function showLatest() {
+	const scroll = document.getElementById('table-scroll');
+	scroll.scrollLeft = scroll.scrollWidth;
+}
+
+// --- Drag to move around ---
+
+// Mouse only: touch screens already scroll by dragging, with momentum.
+const tableScroll = document.getElementById('table-scroll');
+let drag = null;
+
+tableScroll.addEventListener('pointerdown', e => {
+	if (e.pointerType !== 'mouse' || e.button !== 0) return;
+	drag = { x: e.clientX, y: e.clientY, left: tableScroll.scrollLeft, top: tableScroll.scrollTop };
+	tableScroll.setPointerCapture(e.pointerId);
+	tableScroll.classList.add('dragging');
+});
+tableScroll.addEventListener('pointermove', e => {
+	if (!drag) return;
+	tableScroll.scrollLeft = drag.left - (e.clientX - drag.x);
+	tableScroll.scrollTop = drag.top - (e.clientY - drag.y);
+});
+for (const type of ['pointerup', 'pointercancel']) {
+	tableScroll.addEventListener(type, () => {
+		drag = null;
+		tableScroll.classList.remove('dragging');
+	});
 }
 
 // --- Tab switching ---
@@ -2325,20 +2635,17 @@ document.getElementById('tab-table').addEventListener('click', () => {
 		tableBuilt = true;
 		const scroll = document.getElementById('table-scroll');
 		const mirror = document.getElementById('table-mirror');
-		const inner = document.getElementById('table-mirror-inner');
-		inner.style.width = scroll.scrollWidth + 'px';
-		let syncing = false;
-		scroll.addEventListener('scroll', () => {
-			if (syncing) return;
-			syncing = true;
-			mirror.scrollLeft = scroll.scrollLeft;
-			syncing = false;
+		// Scroll events arrive late, so skip the ones this caused: otherwise the
+		// bar's old position drags the table back mid-move.
+		let synced = -1;
+		const follow = (from, to) => from.addEventListener('scroll', () => {
+			if (Math.abs(from.scrollLeft - synced) < 1) return;
+			synced = from.scrollLeft;
+			to.scrollLeft = synced;
 		});
-		mirror.addEventListener('scroll', () => {
-			if (syncing) return;
-			syncing = true;
-			scroll.scrollLeft = mirror.scrollLeft;
-			syncing = false;
-		});
+		follow(scroll, mirror);
+		follow(mirror, scroll);
+		syncMirror();
+		showLatest();
 	}
 });

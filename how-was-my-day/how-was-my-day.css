@@ -11,7 +11,7 @@
 	background: white;
 	border: 2px solid black;
 	border-bottom: none;
-	font-family: Monaco;
+	font-family: Monaco, 'JetBrains Mono', monospace;
 	font-size: 14px;
 	cursor: pointer;
 	margin-right: 4px;
@@ -35,8 +35,11 @@
 	overflow-x: scroll;
 	width: 100%;
 	scrollbar-width: none;
+	overscroll-behavior-x: contain;
+	cursor: grab;
 	-ms-overflow-style: none;
 }
+.table-scroll.dragging { cursor: grabbing; }
 .table-scroll::-webkit-scrollbar
 {
 	display: none;
@@ -72,56 +75,131 @@
 }
 #cal-table
 {
-	border-collapse: collapse;
-	font-family: Monaco;
+	border-collapse: separate;
+	border-spacing: 0;
+	border-top: 1px solid black;
+	border-left: 1px solid black;
+	font-family: Monaco, 'JetBrains Mono', monospace;
 	font-size: 13px;
+	line-height: 1.5;
 	white-space: nowrap;
+	color: black;
+	-webkit-user-select: none;
+	user-select: none;
 }
 #cal-table th, #cal-table td
 {
-	border: 1px solid #bbb;
+	box-sizing: border-box;
+	height: 24px;
+	min-width: 42px;
+	padding: 0 4px;
+	border-right: 1px solid rgba(0, 0, 0, 0.25);
+	border-bottom: 1px solid rgba(0, 0, 0, 0.25);
 	text-align: center;
-	padding: 2px 10px;
-	min-width: 44px;
 }
+/* colours from the excel sheet */
+#cal-table td.empty { background: #a6a6a6; }
+#cal-table th.month-header,
+#cal-table td.row-header { background: #00b0f0; }
+#cal-table td.avg-row { background: #4472c4; }
+#cal-table td.avg-row.row-header { background: #8faadc; }
+#cal-table th.year-header { background: white; }
+#cal-table th.month-header { font-weight: normal; }
+/* headers stay put while scrolling */
 #cal-table th
 {
-	background: #222;
-	color: white;
-	font-weight: bold;
 	position: sticky;
 	top: 0;
+	z-index: 2;
 }
+#cal-table thead th.year-header { height: 30px; }
+#cal-table th.month-header { top: 30px; }
 #cal-table td.row-header
 {
-	background: #f0f0f0;
-	font-weight: bold;
-	color: #333;
 	position: sticky;
 	left: 0;
 	z-index: 1;
 }
-#cal-table td.avg-row
+#cal-table th:first-child
 {
-	background: #e0e0e0;
-	font-weight: bold;
+	left: 0;
+	z-index: 3;
 }
-#cal-table td.empty
+/* line between years, and after the day column */
+#cal-table .year-end { border-right: 2px solid black; }
+.legend
 {
-	background: #f8f8f8;
-	color: #bbb;
-}
-#cal-table th.year-header
-{
-	background: #000;
+	display: flex;
+	margin-bottom: 14px;
+	flex-wrap: wrap;
+	color: black;
 	font-size: 12px;
-	padding: 4px 5px;
 }
-#cal-table th.month-header
+.legend span
 {
-	background: #444;
-	font-size: 10px;
+	padding: 3px 8px;
+	border: 2px solid black;
+	margin: 0 -2px -2px 0;
 }
+.r1 { background: #ff0000; }
+.r2 { background: #ff5a00; }
+.r3 { background: #ffce00; }
+.r4 { background: #ffff00; }
+.r5 { background: #cefb02; }
+.r6 { background: #3af901; }
+.r7 { background: #00b050; }
+/* sits over the blank end of the year row */
+.table-frame { position: relative; }
+#fullscreen-btn
+{
+	position: absolute;
+	top: 1px;
+	right: 0;
+	z-index: 4;
+	width: 29px;
+	height: 29px;
+	padding: 0;
+	background: white;
+	border: none;
+	border-left: 2px solid black;
+	color: black;
+	font-size: 16px;
+	line-height: 1;
+	cursor: pointer;
+}
+#fullscreen-btn:hover { background: black; color: white; }
+
+/* Fullscreen, same as walk your city: the table alone fills the window.
+   Cells stay full size, and you drag to move around. */
+body.table-fullscreen { overflow: hidden; }
+.table-frame.fullscreen
+{
+	position: fixed;
+	top: 0;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 500;
+	background: white;
+}
+.fullscreen .table-scroll
+{
+	height: 100%;
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+.fullscreen #cal-table
+{
+	min-width: 100%;
+	height: 100%;
+	font-size: 15px;
+}
+.fullscreen #cal-table th, .fullscreen #cal-table td
+{
+	height: 34px;
+	min-width: 48px;
+}
+.fullscreen #cal-table td.avg-row { font-size: 13px; }
 .controls
 {
 	display: flex;
@@ -143,7 +221,7 @@
 }
 .nav-arrows span
 {
-	font-family: Monaco;
+	font-family: Monaco, 'JetBrains Mono', monospace;
 	font-size: 15px;
 	min-width: 160px;
 	text-align: center;
@@ -178,7 +256,7 @@ canvas
 	background: white;
 	border: 2px solid black;
 	padding: 14px 22px;
-	font-family: Monaco;
+	font-family: Monaco, 'JetBrains Mono', monospace;
 	font-size: 14px;
 	line-height: 1.8;
 }
@@ -192,3 +270,20 @@ canvas
 	font-size: 22px;
 	font-weight: bold;
 }
+
+/* Dark mode. The rating colours stay the same, with black text on them. */
+html.dark .tab-bar { border-bottom-color: #2c3e50; }
+html.dark .tab { background: #1e2a38; border-color: #2c3e50; color: #eaf2f5; }
+html.dark .tab.active,
+html.dark .button.active { background-color: #eaf2f5; color: #0e1824; }
+html.dark .chart-container,
+html.dark .stat-box { background: #1e2a38; border-color: #2c3e50; }
+html.dark .stat-label { color: #9fb3c0; }
+html.dark .table-mirror-scroll { background: #0e1824; }
+html.dark .table-mirror-scroll::-webkit-scrollbar-track { background: #1e2a38; border-color: #2c3e50; }
+html.dark .table-mirror-scroll::-webkit-scrollbar-thumb { background: #9fb3c0; }
+html.dark #cal-table th.year-header { background: #1e2a38; color: #eaf2f5; }
+html.dark #cal-table td.empty { background: #2c3e50; }
+html.dark .table-frame.fullscreen { background: #0e1824; }
+html.dark #fullscreen-btn { background: #1e2a38; color: #eaf2f5; }
+html.dark #fullscreen-btn:hover { background: #eaf2f5; color: #0e1824; }
