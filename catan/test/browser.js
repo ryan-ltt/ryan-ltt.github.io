@@ -24,8 +24,9 @@ const { spawn } = require('child_process');
 const os = require('os');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const CHROME = process.env.CATAN_CHROME ||
-	'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = process.env.CATAN_CHROME || (process.platform === 'win32'
+	? 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+	: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 const MULTI = process.argv[2] === 'multi';
 
 const MIME = {
@@ -205,6 +206,33 @@ async function main() {
 			'settlements got placed');
 		ok(await solo.eval("return document.querySelectorAll('#game-panel .log li').length > 4"),
 			'the log is filling up');
+
+		/* Leave and resume, without reloading. The elements outlive each game,
+		   so this is where a doubled-up click handler would show. */
+		const log = "Array.from(document.querySelectorAll('#game-panel .log li')).map(function(e){return e.textContent;})";
+		await solo.eval("document.querySelector('[data-act=\"quit\"]').click(); return 1;");
+		ok(await solo.eval("return !!document.querySelector('[data-act=\"resume\"]')"), 'the menu offers to continue');
+		await solo.eval("document.querySelector('[data-act=\"resume\"]').click(); return 1;");
+		ok(await solo.eval("return " + log + ".length > 4"), 'continuing brings the game back');
+		await solo.eval(
+			"var clicks = 0, real = window.CatanGame.Game.prototype.rollDice;" +
+			"window.__rolls = function () { return clicks; };" +
+			"window.CatanGame.Game.prototype.rollDice = function () { clicks++; return real.call(this); }; return 1;");
+		let rolled = false;
+		for (let i = 0; i < 40 && !rolled; i++) {
+			rolled = await solo.eval(
+				"var t = document.querySelector('#game-board .c-target-vertex, #game-board .c-target-edge');" +
+				"if (t) { t.dispatchEvent(new MouseEvent('click',{bubbles:true})); return false; }" +
+				"var p = document.querySelector('[data-act=\"offer-respond\"][data-value$=\":no\"]'); if (p) { p.click(); return false; }" +
+				"var b = document.querySelector('[data-act=\"roll\"]:not([disabled])'); if (!b) return false;" +
+				"var before = window.__rolls(); b.click(); return window.__rolls() - before;");
+			await sleep(400);
+		}
+		ok(rolled === 1, 'one click in a second game rolls once', String(rolled));
+		ok(await solo.eval(
+			"var d = document.documentElement, was = getComputedStyle(document.body).backgroundColor;" +
+			"toggleTheme(); var now = getComputedStyle(document.body).backgroundColor; toggleTheme(); return was !== now;"),
+			'the theme toggle repaints the page');
 		ok(solo.errors.length === 0, 'no console errors on the local path',
 			solo.errors.slice(0, 4).join('\n        '));
 
@@ -221,7 +249,7 @@ async function main() {
 			"return document.querySelectorAll('#menu-setup .player-setup').length;") === 6,
 			'the menu seats six');
 		ok(await six.eval(
-			"return /between turns/.test(document.querySelector('#menu-setup').textContent);"),
+			"return /special build/.test(document.querySelector('#menu-setup').textContent);"),
 			'and says the special build phase is on');
 
 		await six.eval("document.querySelector('[data-act=\"start\"]').click(); return 1;");
@@ -232,6 +260,7 @@ async function main() {
 				"var t = document.querySelector('#game-board .c-target-vertex, " +
 				"#game-board .c-target-edge, #game-board .c-target-hex');" +
 				"if (t) { t.dispatchEvent(new MouseEvent('click',{bubbles:true})); return 'board'; }" +
+				"var p = document.querySelector('[data-act=\"offer-respond\"][data-value$=\":no\"]'); if (p) { p.click(); return 'pass'; }" +
 				"var r = document.querySelector('#game-panel [data-act=\"roll\"]');" +
 				"if (r) { r.click(); return 'roll'; }" +
 				"var e = document.querySelector('#game-panel [data-act=\"end-turn\"]');" +
@@ -331,7 +360,8 @@ async function main() {
 						"var t = document.querySelector('#game-board .c-target-vertex, " +
 						"#game-board .c-target-edge, #game-board .c-target-hex');" +
 						"if (t) { t.dispatchEvent(new MouseEvent('click',{bubbles:true})); return 'board'; }" +
-						"var r = document.querySelector('#game-panel [data-act=\"roll\"]');" +
+						"var p = document.querySelector('[data-act=\"offer-respond\"][data-value$=\":no\"]'); if (p) { p.click(); return 'pass'; }" +
+				"var r = document.querySelector('#game-panel [data-act=\"roll\"]');" +
 						"if (r) { r.click(); return 'roll'; }" +
 						"var e = document.querySelector('#game-panel [data-act=\"end-turn\"]');" +
 						"if (e) { e.click(); return 'end'; }" +
@@ -358,7 +388,7 @@ async function main() {
 				// And the reverse direction: the guest sees the host's dice.
 				ok(await guest.eval(
 					"return Array.from(document.querySelectorAll('#game-panel .log li'))" +
-					".some(function(e){ return /you rolls/.test(e.textContent); });"),
+					".some(function(e){ return /host rolls/.test(e.textContent); });"),
 					"the guest's log shows the host's rolls too");
 
 				// Reconnect: the guest refreshes mid-game and should get its seat back.

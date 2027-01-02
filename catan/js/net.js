@@ -63,7 +63,15 @@ window.CatanNet = (function () {
 	/* ---------------------------------------------------------------- local */
 
 	function local(map, playerConfigs, options) {
-		const game = new G.Game(map, playerConfigs, options);
+		return localGame(new G.Game(map, playerConfigs, options));
+	}
+
+	/* Pick a saved game back up. `data` is what Game.toJSON produced. */
+	function resume(data) {
+		return localGame(G.Game.fromJSON(data));
+	}
+
+	function localGame(game) {
 		return {
 			mode: 'local',
 			authoritative: true,
@@ -176,5 +184,5 @@ window.CatanNet = (function () {
 		};
 	}
 
-	return { local: local, host: host, guest: guest, apply: apply, senderFor: senderFor };
+	return { local: local, resume: resume, host: host, guest: guest, apply: apply, senderFor: senderFor };
 })();

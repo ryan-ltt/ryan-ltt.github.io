@@ -37,7 +37,8 @@ window.CatanEditor = (function () {
 			number: 6,
 			portType: '3:1',
 			modal: null,
-			message: ''
+			message: '',
+			clean: JSON.stringify(map)   // what the map looked like when last saved
 		};
 		els = {
 			board: document.getElementById('editor-board'),
@@ -49,6 +50,11 @@ window.CatanEditor = (function () {
 			els.panel.addEventListener('click', onPanelClick);
 			els.panel.addEventListener('input', onPanelInput);
 			els.modal.addEventListener('click', onModalClick);
+			document.addEventListener('keydown', function (event) {
+				if (event.key !== 'Escape' || !state || !state.modal) return;
+				state.modal = null;
+				render();
+			});
 			els.board.dataset.wired = 'yes';
 		}
 		render();
@@ -99,9 +105,17 @@ window.CatanEditor = (function () {
 		render();
 	}
 
+	/* A port takes over its edge, and the edges either side: two ports sharing a
+	 * corner would overlap, and a corner can only hold one. */
 	function setPort(q, r, edge) {
+		const mine = H.edgeEnds(H.hexEdgeKey(q, r, edge));
+		const removing = state.portType === 'none';
 		state.map.ports = state.map.ports.filter(function (p) {
-			return H.hexEdgeKey(p.q, p.r, p.edge) !== H.hexEdgeKey(q, r, edge);
+			const key = H.hexEdgeKey(p.q, p.r, p.edge);
+			if (removing) return key !== H.hexEdgeKey(q, r, edge);
+			return !H.edgeEnds(key).some(function (vk) {
+				return mine.indexOf(vk) >= 0;
+			});
 		});
 		if (state.portType !== 'none') state.map.ports.push({ q: q, r: r, edge: edge, type: state.portType });
 		render();
@@ -113,6 +127,9 @@ window.CatanEditor = (function () {
 		if (event.target.id === 'map-name') state.map.name = event.target.value.slice(0, 60) || 'untitled map';
 	}
 
+	/* Everything that replaces the map on the table. */
+	const REPLACES = { back: 1, load: 1, preset: 1, blank: 1, import: 1 };
+
 	function onPanelClick(event) {
 		const button = event.target.closest('[data-act]');
 		if (!button || !state) return;
@@ -120,6 +137,15 @@ window.CatanEditor = (function () {
 		const value = button.dataset.value;
 		state.message = '';
 
+		const unsaved = REPLACES[act] && JSON.stringify(state.map) !== state.clean;
+		if (unsaved || act === 'delete') {
+			state.modal = { kind: 'confirm', act: act, value: value };
+			return render();
+		}
+		run(act, value);
+	}
+
+	function run(act, value) {
 		if (act === 'back') {
 			if (hooks.onExit) hooks.onExit();
 			return;
@@ -181,12 +207,14 @@ window.CatanEditor = (function () {
 		if (act === 'save') {
 			const record = M.saveMap(state.map, state.savedId);
 			state.savedId = record.id;
+			state.clean = JSON.stringify(state.map);
 			state.message = 'saved "' + record.name + '"';
 			return render();
 		}
 		if (act === 'save-copy') {
 			const record = M.saveMap(state.map, null);
 			state.savedId = record.id;
+			state.clean = JSON.stringify(state.map);
 			state.message = 'saved a copy';
 			return render();
 		}
@@ -195,6 +223,7 @@ window.CatanEditor = (function () {
 			if (record) {
 				state.map = M.clone(record.map);
 				state.savedId = record.id;
+				state.clean = JSON.stringify(state.map);
 			}
 			return render();
 		}
@@ -251,6 +280,12 @@ window.CatanEditor = (function () {
 		if (!button || !state) return;
 		const act = button.dataset.modal;
 
+		if (act === 'confirm') {
+			const wanted = state.modal;
+			state.modal = null;
+			render();
+			return run(wanted.act, wanted.value);
+		}
 		if (act === 'close') {
 			state.modal = null;
 			return render();
@@ -277,7 +312,8 @@ window.CatanEditor = (function () {
 				state.modal = null;
 				state.message = 'imported "' + imported.name + '"';
 			} catch (err) {
-				state.message = 'could not read that map - ' + err.message;
+				state.modal.text = field.value;
+				state.modal.error = 'that does not look like a shared map. check you copied all of it.';
 			}
 			return render();
 		}
@@ -317,8 +353,6 @@ window.CatanEditor = (function () {
 		out += '<div class="block"><label class="field">map name' +
 			'<input id="map-name" type="text" value="' + esc(state.map.name) + '" maxlength="60"></label></div>';
 
-		if (state.message) out += '<p class="notice">' + esc(state.message) + '</p>';
-
 		out += '<div class="block"><h3>tool</h3><div class="btn-row btn-row--wrap">';
 		TOOLS.forEach(function (t) {
 			out += '<button class="btn btn--small' + (state.tool === t.id ? ' is-active' : '') +
@@ -348,7 +382,9 @@ window.CatanEditor = (function () {
 
 		out += '<div class="block"><h3>saved maps</h3>' + savedMarkup() + '</div>';
 
-		out += '<div class="block"><div class="btn-row btn-row--wrap">' +
+		out += '<div class="panel-foot">' +
+			(state.message ? '<p class="notice">' + esc(state.message) + '</p>' : '') +
+			'<div class="btn-row btn-row--wrap">' +
 			'<button class="btn btn--small" data-act="save">' + (state.savedId ? 'save' : 'save to this browser') + '</button>' +
 			(state.savedId ? '<button class="btn btn--small" data-act="save-copy">save a copy</button>' : '') +
 			'<button class="btn btn--small" data-act="share">share / export</button>' +
@@ -418,6 +454,15 @@ window.CatanEditor = (function () {
 
 	function modalMarkup() {
 		if (!state.modal) return '';
+		if (state.modal.kind === 'confirm') {
+			const deleting = state.modal.act === 'delete';
+			const record = deleting && M.getMap(state.modal.value);
+			return '<div class="dialog"><h2>' + (deleting ? 'delete this map?' : 'discard your changes?') + '</h2><p>' +
+				(deleting ? '"' + esc(record ? record.name : 'this map') + '" will be gone from this browser.'
+					: 'this map has edits you have not saved.') + '</p>' +
+				'<div class="btn-row"><button class="btn" data-modal="close">' + (deleting ? 'keep it' : 'keep editing') + '</button>' +
+				'<button class="btn btn--primary" data-modal="confirm">' + (deleting ? 'delete' : 'discard') + '</button></div></div>';
+		}
 		if (state.modal.kind === 'share') {
 			const code = M.encode(state.map);
 			const link = location.origin + location.pathname + '#map=' + code;
@@ -430,7 +475,8 @@ window.CatanEditor = (function () {
 		if (state.modal.kind === 'import') {
 			return '<div class="dialog"><h2>import a map</h2>' +
 				'<p class="hint">paste a shared link, its code, or raw map JSON.</p>' +
-				'<textarea id="import-text" rows="5" placeholder="paste here"></textarea>' +
+				(state.modal.error ? '<p class="notice">' + esc(state.modal.error) + '</p>' : '') +
+				'<textarea id="import-text" rows="5" placeholder="paste here">' + esc(state.modal.text || '') + '</textarea>' +
 				'<div class="btn-row"><button class="btn btn--primary" data-modal="do-import">import</button>' +
 				'<button class="btn" data-modal="close">close</button></div></div>';
 		}

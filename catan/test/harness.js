@@ -554,6 +554,135 @@ function testSpecialBuild() {
 	}
 }
 
+/* Rules that were wrong once, found by people playing the thing. */
+function readyGame() {
+	const game = new G.Game(M.standardMap(), [{ name: 'a' }, { name: 'b' }, { name: 'c' }], {});
+	while (game.phase === 'setup') {
+		if (game.setupStep === 'settlement') game.placeSetupSettlement(AI.setupSettlement(game));
+		else game.placeSetupRoad(AI.setupRoad(game));
+	}
+	return game;
+}
+
+function testRules() {
+	section('rules found wrong in play');
+
+	const knight = readyGame();
+	knight.players[1].resources.ore = 9;
+	knight.players[0].dev.knight = 1;
+	ok(knight.playDev('knight').ok, 'a knight can be played before the roll');
+	ok(knight.phase === 'robber' && !Object.keys(knight.pendingDiscards).length,
+		'a knight makes nobody discard', knight.phase);
+
+	const seven = readyGame();
+	seven.players[1].resources = { brick: 0, lumber: 0, wool: 0, grain: 0, ore: 9 };
+	const random = Math.random;
+	const rolls = [0, 0.99];   // 1 + 6
+	Math.random = function () { return rolls.length ? rolls.shift() : random(); };
+	seven.rollDice();
+	Math.random = random;
+	ok(seven.phase === 'discard' && seven.pendingDiscards[1] === 4, 'but a rolled 7 does', seven.phase);
+
+	const roads = readyGame();
+	const builder = roads.players[0];
+	builder.dev.roadBuilding = 1;
+	const before = JSON.stringify(builder.resources);
+	ok(!roads.buildRoad(roads.legalRoads(0)[0]).ok, 'no ordinary road before the roll');
+	ok(roads.playDev('roadBuilding').ok, 'road building can be played before the roll');
+	ok(roads.buildRoad(roads.legalRoads(0)[0]).ok && roads.buildRoad(roads.legalRoads(0)[0]).ok,
+		'and both roads go down');
+	ok(!roads.buildRoad(roads.legalRoads(0)[0]).ok && JSON.stringify(builder.resources) === before,
+		'free of charge, and no third');
+
+	const late = readyGame();
+	late.rollDice();
+	late.phase = 'main';
+	late.pendingDiscards = {};
+	late.players[1].dev.victoryPoint = 8;   // plus two settlements
+	late.endTurn();
+	ok(late.phase === 'over' && late.winner === 1, 'points gained off-turn win when your turn starts');
+
+	const bought = new G.Game(M.standardMap(), [{ name: 'a' }, { name: 'b' }], { specialBuild: true });
+	while (bought.phase === 'setup') {
+		if (bought.setupStep === 'settlement') bought.placeSetupSettlement(AI.setupSettlement(bought));
+		else bought.placeSetupRoad(AI.setupRoad(bought));
+	}
+	bought.phase = 'main';
+	bought.endTurn();
+	bought.devDeck.push('knight');
+	bought.players[1].resources = { brick: 0, lumber: 0, wool: 1, grain: 1, ore: 1 };
+	bought.buyDev();
+	ok(!bought.playDev('knight').ok, 'a card bought in a special build is not playable there');
+	bought.endTurn();
+	ok(bought.current().id === 1 && bought.playDev('knight').ok, 'but is on your next turn');
+
+	const steal = readyGame();
+	steal.phase = 'robber';
+	steal.awaitingSteal = [1, 2];
+	const elsewhere = Object.keys(steal.board.hexes).filter(function (k) { return k !== steal.robber; })[0];
+	ok(!steal.moveRobber(elsewhere).ok, 'the robber cannot move again while a steal is pending');
+}
+
+/* Bots offering trades, with seat 0 a human who says yes, no, or nothing. */
+function testBotOffers(count) {
+	section('bots offering trades');
+	let offers = 0, deals = 0, human = 0, waits = 0, bad = 0, finished = 0;
+
+	for (let n = 0; n < count; n++) {
+		const game = new G.Game(M.standardMap(), [{ name: 'h' }, { name: 'b', isBot: true }, { name: 'c', isBot: true }], {});
+		const total = function () {
+			return M.RESOURCES.reduce(function (sum, res) {
+				return sum + game.bank[res] + game.players.reduce(function (s, p) { return s + p.resources[res]; }, 0);
+			}, 0);
+		};
+		const cards = total();
+		let offered = -1;
+		let steps = 0;
+		for (let i = 0; i < MAX_ACTIONS && game.phase !== 'over'; i++) {
+			if (game.phase === 'setup') {
+				if (game.setupStep === 'settlement') game.placeSetupSettlement(AI.setupSettlement(game));
+				else game.placeSetupRoad(AI.setupRoad(game));
+			} else if (game.phase === 'discard') {
+				const id = Number(Object.keys(game.pendingDiscards)[0]);
+				game.discard(id, AI.discard(game, id));
+			} else if (game.phase === 'robber') {
+				const choice = AI.robberChoice(game);
+				game.moveRobber(choice.hex, choice.victim);
+			} else {
+				const offer = game.current().isBot && offered !== game.turn ? AI.proposal(game) : null;
+				if (offer) {
+					offered = game.turn;
+					offers++;
+					if (!game.openOffer(offer.give, offer.want).ok) { bad++; continue; }
+					if (AI.answerOffer(game)) {
+						waits++;
+						if (!G.canAfford(game.players[0].resources, offer.want)) bad++;
+						if (n % 3 === 2) AI.answerOffer(game, true);
+						else if (!game.respondToOffer(0, n % 3 === 0).ok) bad++;
+					}
+					if (Object.keys(game.offer.responses).some(function (id) { return game.offer.responses[id] === 'pending'; })) bad++;
+					const mine = JSON.stringify(game.players[0].resources);
+					if (AI.closeOffer(game)) deals++;
+					if (JSON.stringify(game.players[0].resources) !== mine) {
+						human++;
+						if (n % 3 !== 0) bad++;   // it never agreed to that
+					}
+					if (game.offer || total() !== cards) bad++;
+				}
+				if (++steps > MAX_BOT_STEPS || !AI.step(game)) {
+					steps = 0;
+					if (game.canBuildNow()) game.endTurn();
+				}
+			}
+		}
+		if (game.phase === 'over') finished++;
+	}
+	console.log('  ' + offers + ' offers, ' + deals + ' deals, ' + human + ' with the human, ' + waits + ' waits');
+	ok(bad === 0, 'every offer is legal, answered, settled and fair', String(bad));
+	ok(finished === count, 'every game with offers finishes', finished + '/' + count);
+	ok(deals > 0 && human > 0, 'and some of them come off');
+}
+
 /* -------------------------------------------- 5. wrong sender is refused */
 
 function testWrongSender() {
@@ -807,6 +936,8 @@ testRoundTrip(Math.max(20, Math.round(count / 10)));
 testRedaction();
 testAuthorisation();
 testSpecialBuild();
+testRules();
+testBotOffers(Math.max(30, Math.round(count / 10)));
 testWrongSender();
 testHostGuest();
 

@@ -15,12 +15,12 @@ window.CatanMap = (function () {
 	const H = window.CatanHex;
 
 	const TERRAINS = {
-		forest:    { label: 'forest',    resource: 'lumber', color: '#4a7c59' },
-		hills:     { label: 'hills',     resource: 'brick',  color: '#b5651d' },
-		pasture:   { label: 'pasture',   resource: 'wool',   color: '#9dc183' },
-		fields:    { label: 'fields',    resource: 'grain',  color: '#e3c565' },
-		mountains: { label: 'mountains', resource: 'ore',    color: '#8f99a3' },
-		desert:    { label: 'desert',    resource: null,     color: '#e8dcb5' }
+		forest:    { label: 'forest',    resource: 'lumber', color: 'var(--t-forest)' },
+		hills:     { label: 'hills',     resource: 'brick',  color: 'var(--t-hills)' },
+		pasture:   { label: 'pasture',   resource: 'wool',   color: 'var(--t-pasture)' },
+		fields:    { label: 'fields',    resource: 'grain',  color: 'var(--t-fields)' },
+		mountains: { label: 'mountains', resource: 'ore',    color: 'var(--t-mountains)' },
+		desert:    { label: 'desert',    resource: null,     color: 'var(--t-desert)' }
 	};
 
 	const TERRAIN_ORDER = ['forest', 'hills', 'pasture', 'fields', 'mountains', 'desert'];
@@ -28,11 +28,11 @@ window.CatanMap = (function () {
 	const RESOURCES = ['brick', 'lumber', 'wool', 'grain', 'ore'];
 
 	const RESOURCE_META = {
-		brick:  { label: 'brick',  short: 'B', color: '#b5651d' },
-		lumber: { label: 'lumber', short: 'L', color: '#4a7c59' },
-		wool:   { label: 'wool',   short: 'W', color: '#9dc183' },
-		grain:  { label: 'grain',  short: 'G', color: '#e3c565' },
-		ore:    { label: 'ore',    short: 'O', color: '#8f99a3' }
+		brick:  { label: 'brick',  short: 'B', color: 'var(--t-hills)' },
+		lumber: { label: 'lumber', short: 'L', color: 'var(--t-forest)' },
+		wool:   { label: 'wool',   short: 'W', color: 'var(--t-pasture)' },
+		grain:  { label: 'grain',  short: 'G', color: 'var(--t-fields)' },
+		ore:    { label: 'ore',    short: 'O', color: 'var(--t-mountains)' }
 	};
 
 	const PORT_TYPES = ['3:1', 'brick', 'lumber', 'wool', 'grain', 'ore'];

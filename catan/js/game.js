@@ -196,6 +196,42 @@ window.CatanGame = (function () {
 		return this.phase === 'main' || this.phase === 'build';
 	};
 
+	/* Whether a player can pay for something and has somewhere to put it. Needs a
+	 * real hand, so only ask about a seat you can see. */
+	Game.prototype.canBuy = function (playerId, what) {
+		const player = this.players[playerId];
+		if (!canAfford(player.resources, COSTS[what])) return false;
+		if (what === 'dev') return this.deckCount() > 0;
+		return this.hasSpotFor(playerId, what);
+	};
+
+	/* Pieces left in the box and a legal place on the board. */
+	Game.prototype.hasSpotFor = function (playerId, what) {
+		const player = this.players[playerId];
+		if (this.piecesLeft(playerId, what) <= 0) return false;
+		if (what === 'road') return this.legalRoads(player.id).length > 0;
+		if (what === 'settlement') return this.legalSettlements(player.id).length > 0;
+		return this.legalCities(player.id).length > 0;
+	};
+
+	Game.prototype.piecesLeft = function (playerId, what) {
+		const player = this.players[playerId];
+		const used = { road: player.roads, settlement: player.settlements, city: player.cities }[what];
+		return LIMITS[what] - Object.keys(used).length;
+	};
+
+	Game.prototype.canBuyAnything = function (playerId) {
+		return Object.keys(COSTS).some(function (what) {
+			return this.canBuy(playerId, what);
+		}, this);
+	};
+
+	/* Cards may be played before the roll, road building included, so its two roads
+	 * are the one thing that can go down that early. */
+	Game.prototype.hasFreeRoad = function () {
+		return this.freeRoads > 0 && (this.phase === 'main' || this.phase === 'roll');
+	};
+
 	Game.prototype.player = function (id) {
 		return this.players[id];
 	};
@@ -333,7 +369,7 @@ window.CatanGame = (function () {
 			// The roll is spent either way, so the robber hands back to the build
 			// phase - only a knight played before rolling returns to 'roll'.
 			this.phase = 'main';
-			this.startRobber('a 7 is rolled');
+			this.startRobber(true);
 			return ok({ roll: total });
 		}
 
@@ -415,20 +451,20 @@ window.CatanGame = (function () {
 
 	/* ------------------------------------------------------------------- robber */
 
-	Game.prototype.startRobber = function (reason) {
+	/* Only a rolled 7 makes anyone discard. A knight just moves the robber. */
+	Game.prototype.startRobber = function (rolledSeven) {
 		this.preRobberPhase = this.phase === 'roll' ? 'roll' : 'main';
 		this.pendingDiscards = {};
 		this.players.forEach(function (p) {
 			const held = countCards(p.resources);
-			if (held > 7) this.pendingDiscards[p.id] = Math.floor(held / 2);
+			if (rolledSeven && held > 7) this.pendingDiscards[p.id] = Math.floor(held / 2);
 		}, this);
 
 		if (Object.keys(this.pendingDiscards).length) {
 			this.phase = 'discard';
-			this.note(reason + ' - players holding more than 7 cards must discard half', 'warn');
+			this.note('players holding more than 7 cards discard half', 'warn');
 		} else {
 			this.phase = 'robber';
-			this.note(reason + ' - ' + this.current().name + ' moves the robber', 'warn');
 		}
 	};
 
@@ -452,7 +488,6 @@ window.CatanGame = (function () {
 
 		if (!Object.keys(this.pendingDiscards).length) {
 			this.phase = 'robber';
-			this.note(this.current().name + ' moves the robber', 'warn');
 		}
 		return ok();
 	};
@@ -491,6 +526,7 @@ window.CatanGame = (function () {
 		if (this.phase !== 'robber') return fail('the robber is not being moved right now');
 		if (!this.board.hexes[hexKey]) return fail('that is not a hex');
 		if (hexKey === this.robber) return fail('the robber must move to a different hex');
+		if (this.awaitingSteal) return fail('choose who to steal from');
 
 		this.robber = hexKey;
 		const player = this.current();
@@ -540,7 +576,7 @@ window.CatanGame = (function () {
 	/* ----------------------------------------------------------------- building */
 
 	Game.prototype.buildRoad = function (edgeKey) {
-		if (!this.canBuildNow()) return fail('you can only build after rolling');
+		if (!this.canBuildNow() && !this.hasFreeRoad()) return fail('you can only build after rolling');
 		const player = this.current();
 		if (Object.keys(player.roads).length >= LIMITS.road) return fail('you have used all 15 roads');
 		if (this.roads[edgeKey] !== undefined) return fail('there is already a road there');
@@ -629,7 +665,7 @@ window.CatanGame = (function () {
 	Game.prototype.playDev = function (type, args) {
 		const player = this.current();
 		if (this.phase === 'build') return fail('no development cards during the special build phase');
-		if (this.phase !== 'main' && !(this.phase === 'roll' && type === 'knight')) {
+		if (this.phase !== 'main' && this.phase !== 'roll') {
 			return fail('you cannot play that card right now');
 		}
 		if (this.playedDevThisTurn) return fail('only one development card per turn');
@@ -642,11 +678,13 @@ window.CatanGame = (function () {
 			this.playedDevThisTurn = true;
 			this.note(player.name + ' plays a knight', 'card');
 			this.updateLargestArmy();
-			this.startRobber(player.name + ' plays a knight');
+			this.startRobber(false);
 			this.checkWin();
 			return ok();
 		}
 		if (type === 'roadBuilding') {
+			if (Object.keys(player.roads).length >= LIMITS.road) return fail('you have used all 15 roads');
+			if (!this.legalRoads(player.id).length) return fail('there is nowhere to put a road');
 			player.dev.roadBuilding--;
 			this.playedDevThisTurn = true;
 			this.freeRoads = 2;
@@ -889,6 +927,9 @@ window.CatanGame = (function () {
 		return this.publicPoints(player) + player.dev.victoryPoint;
 	};
 
+	/* Only ever asks about whoever is acting. Points that arrive while someone else
+	 * acts - longest road falling to you when a rival's is cut - count when your
+	 * turn next starts, which is why beginNextTurn checks too. */
 	Game.prototype.checkWin = function () {
 		const player = this.current();
 		if (this.points(player) >= this.targetVP) {
@@ -907,12 +948,6 @@ window.CatanGame = (function () {
 		if (this.phase === 'setup') return fail('finish setting up first');
 		if (this.phase === 'roll') return fail('roll the dice first');
 		if (this.phase !== 'main') return fail('finish the current action first');
-
-		const player = this.current();
-		Object.keys(player.devPending).forEach(function (key) {
-			player.dev[key] += player.devPending[key];
-			player.devPending[key] = 0;
-		});
 
 		this.offer = null;
 		this.freeRoads = 0;
@@ -948,7 +983,16 @@ window.CatanGame = (function () {
 		this.buildIndex = 0;
 		this.turn++;
 		this.phase = 'roll';
+
+		// Cards come ready at the start of your turn rather than the end of your
+		// last one, so those bought in a special build in between are included.
+		const player = this.current();
+		Object.keys(player.devPending).forEach(function (key) {
+			player.dev[key] += player.devPending[key];
+			player.devPending[key] = 0;
+		});
 		this.note('--- ' + this.current().name + ' to play', 'phase');
+		this.checkWin();
 		return ok();
 	};
 

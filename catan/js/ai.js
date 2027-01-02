@@ -161,6 +161,87 @@ window.CatanAI = (function () {
 		return value > 0.4;
 	}
 
+	/* -------------------------------------------------------------- making offers */
+
+	function canPay(player, cost) {
+		return G.canAfford(player.resources, cost);
+	}
+
+	/* An offer worth interrupting people for, or null: one card short of something
+	 * the bot could build right now, a spare to give for it, and somebody who holds
+	 * it. Never when the card is held by someone about to win. */
+	function proposal(game) {
+		const player = game.current();
+		if (game.phase !== 'main' || game.offer) return null;
+		if (game.canBuy(player.id, 'city') || game.canBuy(player.id, 'settlement')) return null;
+
+		const goals = ['city', 'settlement', 'road', 'dev'].filter(function (what) {
+			if (what === 'dev') return game.deckCount() > 0;
+			// Roads only while there is nowhere to settle; otherwise save up.
+			if (what === 'road' && game.hasSpotFor(player.id, 'settlement')) return false;
+			return game.hasSpotFor(player.id, what);
+		});
+
+		for (let i = 0; i < goals.length; i++) {
+			const cost = G.COSTS[goals[i]];
+			if (shortfall(player.resources, cost) !== 1) continue;
+			const need = M.RESOURCES.filter(function (res) {
+				return (cost[res] || 0) > player.resources[res];
+			})[0];
+			const spare = function (res) {
+				return player.resources[res] - (cost[res] || 0);
+			};
+			const give = best(M.RESOURCES, function (res) {
+				return res === need || spare(res) < 1 ? -Infinity : spare(res) - WEIGHT[res];
+			});
+			if (!give) continue;
+
+			const want = {};
+			want[need] = 1;
+			const holders = game.players.filter(function (p) {
+				return p.id !== player.id && canPay(p, want);
+			});
+			if (!holders.length || holders.some(function (p) {
+				return game.publicPoints(p) >= game.targetVP - 2;
+			})) continue;
+
+			const offer = { give: G.emptyResources(), want: G.emptyResources() };
+			offer.give[give] = spare(give) >= 4 ? 2 : 1;   // drowning in it, so sweeten the deal
+			offer.want[need] = 1;
+			return offer;
+		}
+		return null;
+	}
+
+	/* Fill in every answer nobody needs to think about: the bots', and a no from
+	 * any human who does not hold the cards. Returns true while a human still has
+	 * to decide; `giveUp` stops waiting for them. */
+	function answerOffer(game, giveUp) {
+		const offer = game.offer;
+		let waiting = false;
+		game.players.forEach(function (p) {
+			if (offer.responses[p.id] !== 'pending') return;
+			if (p.isBot) game.respondToOffer(p.id, respond(game, p.id));
+			else if (giveUp || !canPay(p, offer.want)) game.respondToOffer(p.id, false);
+			else waiting = true;
+		});
+		return waiting;
+	}
+
+	/* Everyone has answered: deal with whoever said yes and is furthest behind, or
+	 * drop it. Returns whether a trade happened. */
+	function closeOffer(game) {
+		const offer = game.offer;
+		const partner = best(game.players.filter(function (p) {
+			return offer.responses[p.id] === 'accept';
+		}), function (p) {
+			return -game.publicPoints(p);
+		});
+		if (partner && game.acceptTradeWith(partner.id).ok) return true;
+		game.cancelOffer();
+		return false;
+	}
+
 	/* ------------------------------------------------------------------ main turn */
 
 	function shortfall(resources, cost) {
@@ -390,6 +471,9 @@ window.CatanAI = (function () {
 		setupRoad: setupRoad,
 		robberChoice: robberChoice,
 		respond: respond,
+		proposal: proposal,
+		answerOffer: answerOffer,
+		closeOffer: closeOffer,
 		step: step,
 		discard: discard
 	};

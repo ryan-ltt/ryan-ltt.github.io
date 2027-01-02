@@ -116,7 +116,9 @@ window.CatanLobby = (function () {
 	function host(map, options, name) {
 		if (!available()) return fail('multiplayer could not load - check your connection and reload');
 		const code = newCode();
-		const hostName = (name || savedName() || 'host').slice(0, 16);
+		// "you" is the menu's placeholder, and means somebody else to every guest.
+		const typed = name === 'you' ? '' : name;
+		const hostName = (typed || savedName() || 'host').slice(0, 16);
 		store(NAME_KEY, hostName);
 
 		state = {

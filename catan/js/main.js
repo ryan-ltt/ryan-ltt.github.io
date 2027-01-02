@@ -23,7 +23,8 @@
 		],
 		targetVP: 0,
 		specialBuild: null,   // null = auto (on from five players)
-		message: ''
+		message: '',
+		rulesOpen: false
 	};
 
 	/* How many players a board can actually seat. The two-apart rule means a board
@@ -118,6 +119,7 @@
 		['menu', 'editor', 'lobby', 'game'].forEach(function (key) {
 			els[key].classList.toggle('is-visible', key === name);
 		});
+		document.body.classList.toggle('in-game', name === 'game');
 		window.scrollTo(0, 0);
 	}
 
@@ -214,13 +216,27 @@
 		}
 		if (act === 'add-player') {
 			if (menu.players.length >= 6) return;
-			menu.players.push({ name: BOT_NAMES[(menu.players.length - 1) % BOT_NAMES.length], isBot: true });
+			const free = BOT_NAMES.filter(function (name) {
+				return !menu.players.some(function (p) {
+					return p.name === name;
+				});
+			});
+			menu.players.push({ name: free[0] || 'bot', isBot: true });
 			return renderMenu();
 		}
 		if (act === 'drop-player') {
 			if (menu.players.length <= 2) return;
-			menu.players.pop();
+			menu.players.splice(Number(value), 1);
 			return renderMenu();
+		}
+		if (act === 'rules') {
+			menu.rulesOpen = !menu.rulesOpen;
+			return renderMenu();
+		}
+		if (act === 'resume') {
+			const saved = window.CatanUI.savedGame();
+			if (saved) play(Net.resume(saved));
+			return;
 		}
 		if (act === 'toggle-bot') {
 			const player = menu.players[Number(value)];
@@ -241,11 +257,7 @@
 				menu.message = report.errors[0];
 				return renderMenu();
 			}
-			showScreen('game');
-			const net = Net.local(menu.map, menu.players.map(function (p) {
-				return { name: p.name || 'player', isBot: p.isBot };
-			}), gameOptions());
-			window.CatanUI.start(net, { onExit: toMenu });
+			return startLocal();
 		}
 		if (act === 'host') {
 			const report = M.validate(menu.map);
@@ -256,6 +268,32 @@
 			return Lobby.host(menu.map, gameOptions(), menu.players[0].name);
 		}
 		if (act === 'join') return Lobby.join('', menu.players[0].name);
+	}
+
+	function startLocal() {
+		const people = menu.players.filter(function (p) {
+			return !p.isBot;
+		}).length;
+		play(Net.local(menu.map, menu.players.map(function (p, i) {
+			// "you" stops meaning anything once several people share the screen.
+			const name = p.name.trim();
+			return { name: name && !(name === 'you' && people > 1) ? name : 'player ' + (i + 1), isBot: p.isBot };
+		}), gameOptions()));
+	}
+
+	/* A preset is a recipe, so deal it again. A drawn board is played as drawn. */
+	function playAgain() {
+		if (menu.choice.kind === 'preset') {
+			menu.map = M.PRESETS.filter(function (p) {
+				return p.id === menu.choice.id;
+			})[0].build();
+		}
+		startLocal();
+	}
+
+	function play(net) {
+		showScreen('game');
+		window.CatanUI.start(net, { onExit: toMenu, onAgain: playAgain });
 	}
 
 	function gameOptions() {
@@ -270,101 +308,104 @@
 		els.setup.innerHTML = setupMarkup();
 	}
 
+	function choice(act, value, label, active) {
+		return '<button class="btn btn--small' + (active ? ' is-active' : '') + '" aria-pressed="' + !!active +
+			'" data-act="' + act + '" data-value="' + esc(value) + '">' + esc(label) + '</button>';
+	}
+
 	function setupMarkup() {
+		return resumeMarkup() + boardMarkup() + playersMarkup() + rulesMarkup() + friendsMarkup() + startMarkup();
+	}
+
+	function resumeMarkup() {
+		const saved = window.CatanUI.savedGame();
+		if (!saved) return '';
+		return '<div class="resume"><span>game in progress<small>' + esc(saved.players.map(function (p) {
+			return p.name;
+		}).join(', ')) + '</small></span><button class="btn btn--primary" data-act="resume">continue</button></div>';
+	}
+
+	function boardMarkup() {
 		const saved = M.loadAll();
-		const report = M.validate(menu.map);
-		let out = '';
-
-		out += '<div class="block"><h3>board</h3><div class="btn-row btn-row--wrap">';
+		let out = '<div class="block"><h3>board <small>' + menu.map.hexes.length + ' hexes, ' + menu.map.ports.length + ' ports</small></h3>' +
+			'<div class="btn-row btn-row--wrap">';
 		M.PRESETS.forEach(function (preset) {
-			const active = menu.choice.kind === 'preset' && menu.choice.id === preset.id;
-			out += '<button class="btn btn--small' + (active ? ' is-active' : '') +
-				'" data-act="preset" data-value="' + preset.id + '">' + esc(preset.id) + '</button>';
+			out += choice('preset', preset.id, preset.id, menu.choice.kind === 'preset' && menu.choice.id === preset.id);
 		});
-		out += '</div>';
-		if (saved.length) {
-			out += '<p class="hint">your maps</p><div class="btn-row btn-row--wrap">';
-			saved.forEach(function (record) {
-				const active = menu.choice.kind === 'saved' && menu.choice.id === record.id;
-				out += '<button class="btn btn--small' + (active ? ' is-active' : '') +
-					'" data-act="saved" data-value="' + record.id + '">' + esc(record.name) + '</button>';
-			});
-			out += '</div>';
-		}
-		out += '<p class="hint">' + esc(menu.map.name) + ' &middot; ' + menu.map.hexes.length + ' hexes &middot; ' +
-			menu.map.ports.length + ' ports</p>';
-		out += '<div class="btn-row btn-row--wrap">' +
-			'<button class="btn btn--small" data-act="reroll">reroll the numbers</button>' +
-			'<button class="btn btn--small" data-act="edit">edit this map</button>' +
-			'<button class="btn btn--small" data-act="new-map">draw a new map</button>' +
-			'</div>';
-		if (!report.ok) out += '<p class="hint bad">' + esc(report.errors[0]) + '</p>';
-		out += '</div>';
+		saved.forEach(function (record) {
+			out += choice('saved', record.id, record.name, menu.choice.kind === 'saved' && menu.choice.id === record.id);
+		});
+		if (menu.choice.kind === 'custom') out += '<span class="btn btn--small is-active">' + esc(menu.map.name) + '</span>';
+		return out + '</div><div class="btn-row btn-row--wrap">' +
+			'<button class="btn btn--small btn--ghost" data-act="reroll">shuffle</button>' +
+			'<button class="btn btn--small btn--ghost" data-act="edit">edit</button>' +
+			'<button class="btn btn--small btn--ghost" data-act="new-map">draw a new one</button></div></div>';
+	}
 
-		out += '<div class="block"><h3>players</h3>';
+	function playersMarkup() {
+		const few = menu.players.length <= 2;
+		let out = '<div class="block"><h3>players</h3>';
 		menu.players.forEach(function (player, index) {
 			const color = window.CatanGame.PLAYER_COLORS[index % window.CatanGame.PLAYER_COLORS.length];
 			out += '<div class="player-setup">' +
 				'<span class="swatch" style="background:' + color.fill + '"></span>' +
-				'<input type="text" data-player-name="' + index + '" value="' + esc(player.name) + '" maxlength="16">' +
-				'<button class="btn btn--small" data-act="toggle-bot" data-value="' + index + '">' +
-				(player.isBot ? 'bot' : 'human') + '</button></div>';
+				'<input type="text" data-player-name="' + index + '" value="' + esc(player.name) + '" maxlength="16" aria-label="player ' + (index + 1) + ' name">' +
+				'<button class="btn btn--small btn--kind" data-act="toggle-bot" data-value="' + index + '" title="switch between bot and human">' +
+				(player.isBot ? 'bot' : 'human') + '</button>' +
+				'<button class="btn btn--small" data-act="drop-player" data-value="' + index + '" aria-label="remove ' + esc(player.name) + '"' +
+				(few ? ' disabled' : '') + '>&times;</button></div>';
 		});
-		out += '<div class="btn-row"><button class="btn btn--small" data-act="drop-player"' +
-			(menu.players.length <= 2 ? ' disabled' : '') + '>fewer</button>' +
-			'<button class="btn btn--small" data-act="add-player"' +
-			(menu.players.length >= 6 ? ' disabled' : '') + '>more</button></div>';
+		if (menu.players.length < 6) out += '<button class="btn btn--small btn--ghost" data-act="add-player">+ add a player</button>';
 
 		const seats = seatsFor(menu.map);
 		if (menu.players.length > seats) {
-			out += '<p class="hint warn">this board comfortably seats ' + seats + '. with ' +
-				menu.players.length + ' the spots run out, and a game can stall with everyone ' +
-				'a point or two short - the large board is the one for 5 and 6.</p>';
+			out += '<p class="hint warn">this board fits ' + seats + '. with ' + menu.players.length +
+				' it can fill up before anyone wins' + (seats < 6 ? ' - try the large board.' : '.') + '</p>';
 		}
-		out += '</div>';
+		return out + '</div>';
+	}
 
-		out += '<div class="block"><h3>points to win</h3><div class="btn-row btn-row--wrap">';
-		[0, 8, 10, 12].forEach(function (value) {
-			out += '<button class="btn btn--small' + (menu.targetVP === value ? ' is-active' : '') +
-				'" data-act="vp" data-value="' + value + '">' + (value === 0 ? 'auto (10)' : value) + '</button>';
-		});
-		out += '</div>';
-		if (menu.targetVP === 12 && menu.players.length >= 5) {
-			out += '<p class="hint warn">with five or six players the board fills before anyone ' +
-				'gets near twelve - the game can end up unwinnable. ten is the rule for a big table.</p>';
-		}
-		out += '</div>';
-
+	function rulesMarkup() {
 		// The 5-6 player extension rule. Auto is what you want almost always; the
 		// override is there because it plays well at four too.
 		const autoOn = menu.players.length >= 5;
-		const effective = menu.specialBuild === null ? autoOn : menu.specialBuild;
-		out += '<div class="block"><h3>special build phase</h3><div class="btn-row btn-row--wrap">';
-		[['auto', 'auto (' + (autoOn ? 'on' : 'off') + ')'], ['on', 'always'], ['off', 'never']].forEach(function (pair) {
-			const active = pair[0] === 'auto' ? menu.specialBuild === null : menu.specialBuild === (pair[0] === 'on');
-			out += '<button class="btn btn--small' + (active ? ' is-active' : '') +
-				'" data-act="special-build" data-value="' + pair[0] + '">' + esc(pair[1]) + '</button>';
+		const special = menu.specialBuild === null ? autoOn : menu.specialBuild;
+		let out = '<div class="block"><button class="btn btn--ghost btn--fold" data-act="rules" aria-expanded="' + menu.rulesOpen + '">' +
+			'<span>rules</span><small>first to ' + (menu.targetVP || 10) + (special ? ', special build' : '') + '</small></button>';
+		if (!menu.rulesOpen) return out + '</div>';
+
+		out += '<h4>points to win</h4><div class="btn-row btn-row--wrap">';
+		[8, 10, 12].forEach(function (value) {
+			out += choice('vp', value, String(value), (menu.targetVP || 10) === value);
 		});
-		out += '</div><p class="hint">' + (effective
-			? 'between turns, everyone else may build or buy before the next roll. no trading.'
-			: 'off - you may only build on your own turn.') + '</p></div>';
+		out += '</div>';
+		if (menu.targetVP === 12 && menu.players.length >= 5) {
+			out += '<p class="hint warn">a big table can fill the board before anyone gets to twelve.</p>';
+		}
+		out += '<h4>special build phase</h4><div class="btn-row btn-row--wrap">' +
+			choice('special-build', 'auto', 'auto (' + (autoOn ? 'on' : 'off') + ')', menu.specialBuild === null) +
+			choice('special-build', 'on', 'always', menu.specialBuild === true) +
+			choice('special-build', 'off', 'never', menu.specialBuild === false) +
+			'</div><p class="hint">lets everyone else build between turns. on by default with five or six.</p>';
+		return out + '</div>';
+	}
 
-		if (menu.message) out += '<p class="notice">' + esc(menu.message) + '</p>';
-		out += '<button class="btn btn--primary btn--wide" data-act="start"' + (report.ok ? '' : ' disabled') + '>start the game</button>';
+	/* The map travels with the invite, so a board you drew is the board your
+	 * friends load - nothing to import at the other end. */
+	function friendsMarkup() {
+		return '<div class="block"><h3>play online</h3>' + (Lobby.available()
+			? '<div class="btn-row"><button class="btn btn--small" data-act="host"' + (M.validate(menu.map).ok ? '' : ' disabled') +
+				' title="your browser runs the game, so keep the tab open">host a room</button>' +
+				'<button class="btn btn--small" data-act="join">join with a code</button></div>'
+			: '<p class="hint bad">could not load - check your connection and reload.</p>') + '</div>';
+	}
 
-		// The map travels with the invite, so a board you drew is the board your
-		// friends load - nothing to import at the other end.
-		out += '<div class="block"><h3>play with friends</h3>' +
-			(Lobby.available()
-				? '<div class="btn-row">' +
-					'<button class="btn btn--wide" data-act="host"' + (report.ok ? '' : ' disabled') + '>host a room</button>' +
-					'<button class="btn btn--wide" data-act="join">join with a code</button></div>' +
-					'<p class="hint">hosting sends friends a link with this board baked in. your browser ' +
-					'runs the game, so keep the tab open.</p>'
-				: '<p class="hint bad">multiplayer could not load - it needs a network connection ' +
-					'and a page served over http, not opened from disk.</p>') +
-			'</div>';
-		return out;
+	function startMarkup() {
+		const report = M.validate(menu.map);
+		return '<div class="panel-foot">' +
+			(menu.message ? '<p class="notice">' + esc(menu.message) + '</p>' : '') +
+			(report.ok ? '' : '<p class="hint bad">' + esc(report.errors[0]) + '</p>') +
+			'<button class="btn btn--primary btn--wide" data-act="start"' + (report.ok ? '' : ' disabled') + '>start the game</button></div>';
 	}
 
 	document.addEventListener('DOMContentLoaded', init);

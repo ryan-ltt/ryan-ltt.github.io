@@ -4,6 +4,7 @@
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>catan</title>
+	<script src="/theme.js"></script>
 	<link rel="stylesheet" href="catan.css">
 </head>
 <body>
@@ -12,15 +13,13 @@
 		<nav class="nav-buttons">
 			<a href="/" class="button">home</a>
 			<a href="/projects/" class="button">projects</a>
+			<button class="button" id="themeToggle" onclick="toggleTheme()" title="toggle dark mode" aria-label="toggle dark mode">◑</button>
 		</nav>
 	</header>
 
 	<main>
 		<!-- ------------------------------------------------------------- menu -->
 		<section id="screen-menu" class="screen is-visible">
-			<p>a settlers-style client where the board is yours to draw. play one of the
-			presets, or open the editor and lay out your own hexes, numbers and ports.</p>
-
 			<div class="layout">
 				<div class="board-pane">
 					<svg id="menu-preview" class="board" aria-label="board preview"></svg>
@@ -52,11 +51,16 @@
 
 		<!-- ------------------------------------------------------------- game -->
 		<section id="screen-game" class="screen">
-			<div class="layout">
+			<div id="game-panel" class="game">
+				<div id="game-status" class="game-status"></div>
 				<div class="board-pane">
 					<svg id="game-board" class="board" aria-label="game board"></svg>
 				</div>
-				<aside id="game-panel" class="panel"></aside>
+				<div class="game-side">
+					<div id="game-players" class="game-box game-players"></div>
+					<div id="game-log" class="game-box game-log"></div>
+				</div>
+				<div id="game-dock" class="game-dock"></div>
 			</div>
 			<div id="game-modal" class="modal"></div>
 		</section>
